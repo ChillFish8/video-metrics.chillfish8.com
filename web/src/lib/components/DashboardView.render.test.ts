@@ -435,19 +435,18 @@ describe('DashboardView integration', () => {
     expect(mismatchResult.errors).toHaveLength(1);
     expect(store.datasets).toHaveLength(2);
 
-    // Open Datasets drawer and click Clear all to return to LandingView.
-    const datasetsButton = Array.from(container.querySelectorAll('button')).find((button) =>
-      button.textContent?.includes('Datasets'),
-    );
+    // Open Datasets dropdown popover and click Clear all to return to LandingView.
+    const datasetsButton = container.querySelector<HTMLButtonElement>('[data-datasets-trigger]');
+    expect(datasetsButton).not.toBeNull();
+    expect(datasetsButton?.textContent).toContain('Datasets');
+    expect(datasetsButton?.querySelector('[data-datasets-count]')?.textContent).toBe('(2)');
     datasetsButton?.click();
     flushSync();
 
-    const drawer = container.querySelector('[data-dataset-drawer]');
-    expect(drawer).not.toBeNull();
+    const popover = container.querySelector('[data-datasets-popover]');
+    expect(popover).not.toBeNull();
 
-    const clearButton = Array.from(drawer!.querySelectorAll('button')).find((button) =>
-      button.textContent?.includes('Clear all'),
-    );
+    const clearButton = popover!.querySelector<HTMLButtonElement>('[data-datasets-clear-all]');
     clearButton?.click();
     flushSync();
 
@@ -773,5 +772,110 @@ describe('DashboardView integration', () => {
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
     flushSync();
     expect(container.querySelector('[data-help-popover]')).toBeNull();
+  });
+
+  it('renders Datasets dropdown popover with count badge, inline rename, metric override, tab actions, remove, and click-away/Escape close', () => {
+    const store = new WorkspaceStore();
+    store.loadDemoDatasets();
+
+    const onAddFiles = vi.fn();
+    const container = render(DashboardView, { store, onAddFiles });
+
+    const trigger = container.querySelector<HTMLButtonElement>('[data-datasets-trigger]')!;
+    expect(trigger).not.toBeNull();
+    expect(trigger.getAttribute('aria-expanded')).toBe('false');
+    expect(trigger.querySelector('[data-datasets-count]')?.textContent).toBe('(2)');
+    expect(container.querySelector('[data-datasets-popover]')).toBeNull();
+
+    trigger.click();
+    flushSync();
+
+    expect(trigger.getAttribute('aria-expanded')).toBe('true');
+    const popover = container.querySelector('[data-datasets-popover]')!;
+    expect(popover).not.toBeNull();
+    expect(popover.className).toContain('w-[32rem]');
+    expect(popover.querySelector('[data-datasets-add]')).not.toBeNull();
+
+    const firstId = store.datasets[0].id;
+    const secondId = store.datasets[1].id;
+    const firstRow = popover.querySelector(`[data-drawer-dataset="${firstId}"]`)!;
+    expect(firstRow).not.toBeNull();
+
+    // Start inline rename: Escape cancels rename without closing the popover.
+    const renameButton = firstRow.querySelector<HTMLButtonElement>(`button[aria-label^="Rename "]`)!;
+    renameButton.click();
+    flushSync();
+
+    const renameInput = firstRow.querySelector<HTMLInputElement>('input[aria-label="Dataset name"]')!;
+    expect(renameInput).not.toBeNull();
+    renameInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    flushSync();
+
+    expect(firstRow.querySelector('input[aria-label="Dataset name"]')).toBeNull();
+    expect(container.querySelector('[data-datasets-popover]')).not.toBeNull();
+
+    // Inline rename commit via Enter updates store and keeps popover open.
+    firstRow.querySelector<HTMLButtonElement>(`button[aria-label^="Rename "]`)!.click();
+    flushSync();
+    const editInput = firstRow.querySelector<HTMLInputElement>('input[aria-label="Dataset name"]')!;
+    editInput.value = 'renamed-clip';
+    editInput.dispatchEvent(new Event('input', { bubbles: true }));
+    editInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    flushSync();
+
+    expect(store.datasets[0].name).toBe('renamed-clip');
+    expect(container.querySelector('[data-datasets-popover]')).not.toBeNull();
+
+    // Metric override updates store and keeps popover open.
+    const cvvdpButton = Array.from(firstRow.querySelectorAll('button')).find(
+      (button) => button.textContent?.trim() === 'CVVDP',
+    )!;
+    cvvdpButton.click();
+    flushSync();
+
+    expect(store.datasets[0].metric).toBe('cvvdp');
+    expect(container.querySelector('[data-datasets-popover]')).not.toBeNull();
+
+    // Open Graph & Analytics tabs keep popover open.
+    const initialTabCount = store.panes.reduce((sum, pane) => sum + pane.tabs.length, 0);
+    const graphButton = Array.from(firstRow.querySelectorAll('button')).find(
+      (button) => button.textContent?.trim() === 'Graph',
+    )!;
+    graphButton.click();
+    flushSync();
+
+    const analyticsButton = Array.from(firstRow.querySelectorAll('button')).find(
+      (button) => button.textContent?.trim() === 'Analytics',
+    )!;
+    analyticsButton.click();
+    flushSync();
+
+    const updatedTabCount = store.panes.reduce((sum, pane) => sum + pane.tabs.length, 0);
+    expect(updatedTabCount).toBe(initialTabCount + 2);
+    expect(container.querySelector('[data-datasets-popover]')).not.toBeNull();
+
+    // Removing second dataset updates badge count and keeps popover open.
+    const secondRow = popover.querySelector(`[data-drawer-dataset="${secondId}"]`)!;
+    secondRow.querySelector<HTMLButtonElement>(`button[aria-label^="Remove "]`)!.click();
+    flushSync();
+
+    expect(store.datasets).toHaveLength(1);
+    expect(trigger.querySelector('[data-datasets-count]')?.textContent).toBe('(1)');
+    expect(container.querySelector('[data-datasets-popover]')).not.toBeNull();
+
+    // Clicking outside closes the popover.
+    document.body.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+    flushSync();
+    expect(container.querySelector('[data-datasets-popover]')).toBeNull();
+    expect(trigger.getAttribute('aria-expanded')).toBe('false');
+
+    // Re-open and press Escape (when not editing inline) closes the popover.
+    trigger.click();
+    flushSync();
+    expect(container.querySelector('[data-datasets-popover]')).not.toBeNull();
+
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    flushSync();
+    expect(container.querySelector('[data-datasets-popover]')).toBeNull();
   });
 });

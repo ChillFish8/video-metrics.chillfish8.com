@@ -270,9 +270,11 @@ describe('HeaderBar', () => {
     expect(header?.querySelector('select[aria-label="Timecode FPS"]')).toBeNull();
   });
 
-  it('renders dataset controls, callbacks, sessionsSlot, and shareSlot in dashboard mode', () => {
+  it('renders dataset controls, callbacks, datasetsSlot, sessionsSlot, and shareSlot in dashboard mode', () => {
     const onFpsChange = vi.fn();
-    const onToggleDrawer = vi.fn();
+    const datasetsSlot = createRawSnippet(() => ({
+      render: () => '<button data-datasets-trigger>Datasets</button>',
+    }));
     const sessionsSlot = createRawSnippet(() => ({
       render: () => '<button data-sessions-trigger>Sessions</button>',
     }));
@@ -284,9 +286,8 @@ describe('HeaderBar', () => {
       mode: 'dashboard',
       datasetCount: 3,
       fps: 24,
-      drawerOpen: false,
       onFpsChange,
-      onToggleDrawer,
+      datasetsSlot,
       sessionsSlot,
       shareSlot,
     });
@@ -294,6 +295,7 @@ describe('HeaderBar', () => {
     const header = container.querySelector('header');
     expect(header?.getAttribute('data-header-mode')).toBe('dashboard');
     expect(header?.querySelector('[data-dataset-count]')?.textContent?.trim()).toBe('3 datasets');
+    expect(header?.querySelector('[data-datasets-trigger]')?.textContent).toBe('Datasets');
     expect(header?.querySelector('[data-sessions-trigger]')?.textContent).toBe('Sessions');
     expect(header?.querySelector('[data-share-trigger]')?.textContent).toBe('Share Link');
 
@@ -312,14 +314,7 @@ describe('HeaderBar', () => {
 
     const buttons = Array.from(header?.querySelectorAll('button') ?? []);
     const syncButton = buttons.find((button) => button.textContent?.includes('Sync Zoom'));
-    const drawerButton = buttons.find((button) => button.textContent?.includes('Datasets'));
-
     expect(syncButton).toBeUndefined();
-    expect(drawerButton?.getAttribute('aria-pressed')).toBe('false');
-
-    drawerButton?.click();
-
-    expect(onToggleDrawer).toHaveBeenCalledTimes(1);
   });
 });
 

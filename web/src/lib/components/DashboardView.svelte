@@ -253,6 +253,19 @@
   />
 {/snippet}
 
+{#snippet datasetsTrigger()}
+  <DatasetDrawer
+    datasets={store.datasets}
+    {onAddFiles}
+    onRenameDataset={(datasetId, name) => store.renameDataset(datasetId, name)}
+    onSetMetric={(datasetId, metric) => store.setDatasetMetric(datasetId, metric)}
+    onOpenGraphTab={(datasetId) => store.openGraphTab(datasetId)}
+    onOpenAnalyticsTab={(datasetId) => store.openAnalyticsTab(datasetId)}
+    onRemoveDataset={(datasetId) => store.removeDataset(datasetId)}
+    onClearAll={() => store.clearAll()}
+  />
+{/snippet}
+
 {#snippet helpTrigger()}
   <HelpPopover />
 {/snippet}
@@ -290,20 +303,19 @@
     mode="dashboard"
     datasetCount={store.datasets.length}
     fps={store.fps}
-    drawerOpen={store.drawerOpen}
     paneCount={store.panes.length}
     paneOrientation={store.paneOrientation}
     {isUniformHorizontal}
     {isUniformVertical}
     {onAddFiles}
     onFpsChange={(fps) => store.setFps(fps)}
-    onToggleDrawer={() => store.toggleDrawer()}
     onLayoutSingle={() => store.setSinglePaneLayout()}
     onLayoutHorizontal={() => store.applyLayoutOrientation('horizontal')}
     onLayoutVertical={() => store.applyLayoutOrientation('vertical')}
     onLayoutEqualize={() => store.equalizeLayout()}
     onReset={() => store.clearAll()}
     highlightsSlot={highlightsTrigger}
+    datasetsSlot={datasetsTrigger}
     sessionsSlot={sessionsTrigger}
     shareSlot={shareTrigger}
     helpSlot={helpTrigger}
@@ -436,16 +448,4 @@
       {/if}
     </div>
   </main>
-
-  <DatasetDrawer
-    open={store.drawerOpen}
-    datasets={store.datasets}
-    onClose={() => store.setDrawerOpen(false)}
-    onRenameDataset={(datasetId, name) => store.renameDataset(datasetId, name)}
-    onSetMetric={(datasetId, metric) => store.setDatasetMetric(datasetId, metric)}
-    onOpenGraphTab={(datasetId) => store.openGraphTab(datasetId)}
-    onOpenAnalyticsTab={(datasetId) => store.openAnalyticsTab(datasetId)}
-    onRemoveDataset={(datasetId) => store.removeDataset(datasetId)}
-    onClearAll={() => store.clearAll()}
-  />
 </div>

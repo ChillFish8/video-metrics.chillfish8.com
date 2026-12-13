@@ -1,16 +1,5 @@
 <script lang="ts">
-  import {
-    Check,
-    ChevronDown,
-    Columns2,
-    LayoutGrid,
-    PanelRight,
-    Plus,
-    RotateCcw,
-    Rows2,
-    Square,
-    X,
-  } from '@lucide/svelte';
+  import { Check, ChevronDown, Columns2, LayoutGrid, Plus, RotateCcw, Rows2, Square, X } from '@lucide/svelte';
   import type { Snippet } from 'svelte';
 
   import { clickOutside } from '../clickOutside';
@@ -35,20 +24,19 @@
     mode,
     datasetCount = 0,
     fps = null,
-    drawerOpen = false,
     paneCount = 1,
     paneOrientation = 'horizontal',
     isUniformHorizontal = false,
     isUniformVertical = false,
     onAddFiles,
     onFpsChange,
-    onToggleDrawer,
     onLayoutSingle,
     onLayoutHorizontal,
     onLayoutVertical,
     onLayoutEqualize,
     onReset,
     highlightsSlot,
+    datasetsSlot,
     sessionsSlot,
     shareSlot,
     helpSlot,
@@ -56,20 +44,19 @@
     mode: 'landing' | 'dashboard';
     datasetCount?: number;
     fps?: number | null;
-    drawerOpen?: boolean;
     paneCount?: number;
     paneOrientation?: PaneOrientation;
     isUniformHorizontal?: boolean;
     isUniformVertical?: boolean;
     onAddFiles?: (files: FileList | File[]) => void;
     onFpsChange?: (fps: number | null) => void;
-    onToggleDrawer?: () => void;
     onLayoutSingle?: () => void;
     onLayoutHorizontal?: () => void;
     onLayoutVertical?: () => void;
     onLayoutEqualize?: () => void;
     onReset?: () => void;
     highlightsSlot?: Snippet;
+    datasetsSlot?: Snippet;
     sessionsSlot?: Snippet;
     shareSlot?: Snippet;
     helpSlot?: Snippet;
@@ -368,16 +355,9 @@
         {@render highlightsSlot()}
       {/if}
 
-      <Button
-        variant="outline"
-        size="sm"
-        icon={PanelRight}
-        aria-pressed={drawerOpen}
-        class={drawerOpen ? 'border-accent/60 bg-accent-soft text-accent' : ''}
-        onclick={onToggleDrawer}
-      >
-        Datasets
-      </Button>
+      {#if datasetsSlot}
+        {@render datasetsSlot()}
+      {/if}
 
       {#if sessionsSlot}
         {@render sessionsSlot()}
