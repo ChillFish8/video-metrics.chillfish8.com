@@ -28,6 +28,14 @@ import type {
   SharePrecision,
   WorkspaceDataset,
 } from '../types';
+import {
+  cloneLayoutTree,
+  clonePanes,
+  maxSnapshotIdSuffix,
+  serializeWorkspaceSnapshot,
+  toFloat64Array,
+  type SavedSessionSnapshot,
+} from '../storage/sessionsDb';
 import { extractSharePayloadFromUrl } from '../urlShare';
 import { analyzeSeries, decodeSharePayload, encodeSharePayload, parseFfvshipJson } from '../wasm/client';
 import {
@@ -1012,6 +1020,106 @@ export class WorkspaceStore {
       this.bootError = `Failed to load shared link: ${message}`;
       return false;
     }
+  }
+
+  exportSessionSnapshot(): SavedSessionSnapshot {
+    return serializeWorkspaceSnapshot({
+      datasets: this.datasets,
+      layoutTree: this.layoutTree,
+      panes: this.panes,
+      activePaneId: this.activePaneId,
+      paneOrientation: this.paneOrientation,
+      startFrameOffset: this.startFrameOffset,
+      windowStart: this.windowStart,
+      windowEnd: this.windowEnd,
+      fps: this.fps,
+    });
+  }
+
+  hydrateFromSessionSnapshot(snapshot: SavedSessionSnapshot): void {
+    if (snapshot.datasets.length === 0) {
+      throw new Error('Saved session contains no datasets.');
+    }
+
+    const expectedFrameCount = snapshot.datasets[0].frameCount;
+    for (const entry of snapshot.datasets) {
+      if (entry.frameCount !== expectedFrameCount) {
+        throw new Error(
+          `Saved session has mismatched frame counts: expected ${expectedFrameCount}, got ${entry.frameCount}.`,
+        );
+      }
+    }
+
+    const frameOffset = Number.isFinite(snapshot.startFrameOffset)
+      ? Math.max(0, Math.trunc(snapshot.startFrameOffset))
+      : 0;
+
+    const restoredDatasets: WorkspaceDataset[] = snapshot.datasets.map((entry, index) => {
+      const primary = toFloat64Array(entry.primary);
+      const qnorm = entry.qnorm !== null ? toFloat64Array(entry.qnorm) : null;
+      const infNorm = entry.infNorm !== null ? toFloat64Array(entry.infNorm) : null;
+      const outlierSigma =
+        Number.isFinite(entry.outlierSigma) && entry.outlierSigma > 0 ? entry.outlierSigma : DEFAULT_OUTLIER_SIGMA;
+      const report = this.analyzeForDataset(
+        { primary, qnorm, infNorm },
+        entry.metric,
+        entry.qnormExp,
+        outlierSigma,
+        frameOffset,
+      );
+      const columnCount = 1 + (qnorm !== null ? 1 : 0) + (infNorm !== null ? 1 : 0);
+
+      return {
+        id: entry.id,
+        name: entry.name,
+        metric: entry.metric,
+        metricInferred: entry.metricInferred,
+        frameCount: primary.length,
+        columnCount,
+        primary,
+        qnorm,
+        infNorm,
+        qnormExp: entry.qnormExp,
+        color: overlayColor(index),
+        report,
+        outlierSigma,
+      };
+    });
+
+    this.nextId = Math.max(this.nextId, maxSnapshotIdSuffix(snapshot) + 1);
+    this.colorCursor = restoredDatasets.length;
+    this.startFrameOffset = frameOffset;
+    this.fps = snapshot.fps !== null && Number.isFinite(snapshot.fps) && snapshot.fps > 0 ? snapshot.fps : null;
+    this.datasets = restoredDatasets;
+    this.paneOrientation = snapshot.paneOrientation;
+
+    const clonedPanes = clonePanes(snapshot.panes);
+    if (clonedPanes.length > 0) {
+      const paneMap = new Map(clonedPanes.map((pane) => [pane.id, pane]));
+      const nextTree =
+        cloneLayoutTree(snapshot.layoutTree) ??
+        buildBalancedSplitTree(
+          clonedPanes.map((pane) => pane.id),
+          snapshot.paneOrientation,
+          () => this.createId('split'),
+        );
+      this.syncTreeAndPanes(nextTree, paneMap);
+      this.activePaneId =
+        snapshot.activePaneId !== null && this.panes.some((pane) => pane.id === snapshot.activePaneId)
+          ? snapshot.activePaneId
+          : (this.panes[0]?.id ?? null);
+    } else {
+      const defaultTabs = restoredDatasets.map((dataset) => this.buildGraphTab(dataset));
+      const paneId = this.createId('pane');
+      this.panes = [{ id: paneId, tabs: defaultTabs, activeTabId: defaultTabs[0]?.id ?? null }];
+      this.layoutTree = createLeafNode(paneId);
+      this.activePaneId = paneId;
+    }
+
+    this.setGlobalWindow(snapshot.windowStart, snapshot.windowEnd);
+    this.sharedBanner = null;
+    this.bootError = null;
+    this.drawerOpen = false;
   }
 }
 

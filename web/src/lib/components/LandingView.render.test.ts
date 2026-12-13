@@ -174,6 +174,59 @@ describe('LandingView', () => {
     dismissButton?.click();
     expect(onDismissError).toHaveBeenCalledTimes(1);
   });
+
+  it('hides saved sessions section when empty and renders resume/delete controls when sessions exist', () => {
+    const emptyContainer = render(LandingView, { onFiles: vi.fn(), savedSessions: [] });
+    expect(emptyContainer.querySelector('[data-saved-sessions]')).toBeNull();
+
+    const onLoadSession = vi.fn();
+    const onDeleteSession = vi.fn();
+    const sessions = [
+      {
+        id: 'sess-1',
+        name: 'AV1 CRF 28 Sweep',
+        savedAt: 1_700_000_000_000,
+        datasetCount: 2,
+        frameCount: 480,
+        approxBytes: 12_288,
+      },
+      {
+        id: 'sess-2',
+        name: 'Single Clip Check',
+        savedAt: 1_700_000_100_000,
+        datasetCount: 1,
+        frameCount: 240,
+        approxBytes: 2_048,
+      },
+    ];
+
+    const container = render(LandingView, {
+      onFiles: vi.fn(),
+      savedSessions: sessions,
+      onLoadSession,
+      onDeleteSession,
+    });
+
+    const section = container.querySelector('[data-saved-sessions]');
+    expect(section).not.toBeNull();
+    const normalizedText = section?.textContent?.replace(/\s+/g, ' ').trim();
+    expect(normalizedText).toContain('Saved Sessions');
+    expect(normalizedText).toContain('AV1 CRF 28 Sweep');
+    expect(normalizedText).toContain('2 datasets');
+    expect(normalizedText).toContain('480f');
+    expect(normalizedText).toContain('12.0 KB');
+    expect(normalizedText).toContain('1 dataset');
+
+    const resumeButton = section?.querySelector('[data-resume-session="sess-1"]') as HTMLButtonElement | null;
+    expect(resumeButton).not.toBeNull();
+    resumeButton?.click();
+    expect(onLoadSession).toHaveBeenCalledWith('sess-1');
+
+    const deleteButton = section?.querySelector('[data-delete-session="sess-2"]') as HTMLButtonElement | null;
+    expect(deleteButton).not.toBeNull();
+    deleteButton?.click();
+    expect(onDeleteSession).toHaveBeenCalledWith('sess-2');
+  });
 });
 
 describe('HeaderBar', () => {
@@ -188,9 +241,12 @@ describe('HeaderBar', () => {
     expect(header?.querySelector('select[aria-label="Timecode FPS"]')).toBeNull();
   });
 
-  it('renders dataset controls, callbacks, and shareSlot in dashboard mode', () => {
+  it('renders dataset controls, callbacks, sessionsSlot, and shareSlot in dashboard mode', () => {
     const onFpsChange = vi.fn();
     const onToggleDrawer = vi.fn();
+    const sessionsSlot = createRawSnippet(() => ({
+      render: () => '<button data-sessions-trigger>Sessions</button>',
+    }));
     const shareSlot = createRawSnippet(() => ({
       render: () => '<button data-share-trigger>Share Link</button>',
     }));
@@ -202,12 +258,14 @@ describe('HeaderBar', () => {
       drawerOpen: false,
       onFpsChange,
       onToggleDrawer,
+      sessionsSlot,
       shareSlot,
     });
 
     const header = container.querySelector('header');
     expect(header?.getAttribute('data-header-mode')).toBe('dashboard');
     expect(header?.querySelector('[data-dataset-count]')?.textContent?.trim()).toBe('3 datasets');
+    expect(header?.querySelector('[data-sessions-trigger]')?.textContent).toBe('Sessions');
     expect(header?.querySelector('[data-share-trigger]')?.textContent).toBe('Share Link');
 
     const fpsSelect = header?.querySelector('select[aria-label="Timecode FPS"]') as HTMLSelectElement | null;

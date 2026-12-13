@@ -533,4 +533,69 @@ describe('WorkspaceStore', () => {
     expect(store.panes.some((pane) => pane.id === singleTabSource.id)).toBe(false);
     expect(store.panes[MAX_EDITOR_PANES - 1].tabs.map((tab) => tab.id)).toEqual([singleTabId]);
   });
+
+  it('exports Float32Array session snapshots and hydrates full layout, graph settings, window, and WASM analytics', () => {
+    const source = new WorkspaceStore();
+    source.loadDemoDatasets();
+
+    const [ds0, ds1] = source.datasets;
+    const pane1 = source.panes[0];
+    const graphTab = pane1.tabs[0] as GraphTab;
+
+    source.renameDataset(ds0.id, 'Main SSIMU2');
+    source.setDatasetQnormExp(ds1.id, 6);
+    source.toggleOverlayOnGraphTab(pane1.id, graphTab.id, ds1.id);
+    source.updateGraphTab(pane1.id, graphTab.id, {
+      title: 'Overlay View',
+      invertY: true,
+      showRollingBaseline: true,
+      showShifts: false,
+      showReferenceBands: true,
+      outlierMode: 'prune',
+      showThreeNorm: false,
+      showQnorm: true,
+      showInfNorm: false,
+    });
+    source.setGraphTabOutlierSigma(pane1.id, graphTab.id, 2.75);
+    source.openAnalyticsTab(ds1.id, pane1.id, 'vertical');
+    source.resizeSplit((source.layoutTree as LayoutSplitNode).id, 0.38);
+    source.setFps(23.976);
+    source.startFrameOffset = 100;
+    source.setGlobalWindow(40, 220);
+
+    const snapshot = source.exportSessionSnapshot();
+    expect(snapshot.datasets).toHaveLength(2);
+    expect(snapshot.datasets[0].primary).toBeInstanceOf(Float32Array);
+    expect(snapshot.datasets[1].qnorm).toBeInstanceOf(Float32Array);
+    expect(snapshot.datasets[1].infNorm).toBeInstanceOf(Float32Array);
+
+    const restored = new WorkspaceStore();
+    restored.hydrateFromSessionSnapshot(snapshot);
+
+    expect(restored.datasets).toHaveLength(2);
+    expect(restored.datasets[0].id).toBe(ds0.id);
+    expect(restored.datasets[0].name).toBe('Main SSIMU2');
+    expect(restored.datasets[0].primary).toBeInstanceOf(Float64Array);
+    expect(restored.datasets[0].primary[0]).toBeCloseTo(ds0.primary[0], 4);
+    expect(restored.datasets[1].qnormExp).toBe(6);
+    expect(restored.datasets[1].qnorm).toBeInstanceOf(Float64Array);
+    expect(restored.datasets[1].infNorm).toBeInstanceOf(Float64Array);
+    expect(restored.datasets[0].report.summary.frameCount).toBe(480);
+    expect(restored.datasets[0].report.rollingBaseline.length).toBe(480);
+
+    expect(restored.startFrameOffset).toBe(100);
+    expect(restored.windowStart).toBe(40);
+    expect(restored.windowEnd).toBe(220);
+    expect(restored.fps).toBe(23.976);
+    expect(restored.paneOrientation).toBe('vertical');
+    expect(restored.activePaneId).toBe(source.activePaneId);
+    expect(restored.layoutTree).toEqual(source.layoutTree);
+    expect(restored.panes).toEqual(source.panes);
+
+    // Subsequent mutations generate non-colliding IDs after hydration.
+    const extraTab = restored.openAnalyticsTab(ds0.id);
+    expect(extraTab).not.toBeNull();
+    const allTabIds = restored.panes.flatMap((pane) => pane.tabs.map((tab) => tab.id));
+    expect(new Set(allTabIds).size).toBe(allTabIds.length);
+  });
 });

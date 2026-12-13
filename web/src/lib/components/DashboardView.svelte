@@ -2,6 +2,7 @@
   import { X } from '@lucide/svelte';
 
   import { computeMinLayoutHeight, countVerticalRows, isUniformOrientation, SPLIT_GUTTER_PX } from '../layoutTree';
+  import type { SavedSessionMetadata } from '../storage/sessionsDb';
   import { MAX_EDITOR_PANES, workspace, type WorkspaceStore } from '../store/workspace.svelte';
   import { EDITOR_TAB_DRAG_MIME, tabDrag } from '../tabDrag.svelte';
   import Banner from '../ui/Banner.svelte';
@@ -9,15 +10,26 @@
   import DatasetDrawer from './DatasetDrawer.svelte';
   import GlobalTimelineBar from './GlobalTimelineBar.svelte';
   import HeaderBar from './HeaderBar.svelte';
+  import SessionsPopover from './SessionsPopover.svelte';
   import SharePopover from './SharePopover.svelte';
   import SplitPaneTree from './SplitPaneTree.svelte';
 
   let {
     store = workspace,
     onAddFiles,
+    savedSessions = [],
+    onSaveSession,
+    onLoadSession,
+    onDeleteSession,
+    loading = false,
   }: {
     store?: WorkspaceStore;
     onAddFiles: (files: FileList | File[]) => void;
+    savedSessions?: SavedSessionMetadata[];
+    onSaveSession?: (name: string, overwriteId?: string) => void | Promise<void>;
+    onLoadSession?: (sessionId: string) => void | Promise<void>;
+    onDeleteSession?: (sessionId: string) => void | Promise<void>;
+    loading?: boolean;
   } = $props();
 
   const MIN_MANUAL_ROW_HEIGHT = 260;
@@ -222,6 +234,17 @@
 
 <svelte:window ondragend={() => (bottomDropActive = false)} />
 
+{#snippet sessionsTrigger()}
+  <SessionsPopover
+    sessions={savedSessions}
+    defaultSessionName={store.datasets[0]?.name.replace(/\.json$/i, '') ?? ''}
+    busy={loading}
+    onSave={onSaveSession}
+    onLoad={onLoadSession}
+    onDelete={onDeleteSession}
+  />
+{/snippet}
+
 {#snippet shareTrigger()}
   <SharePopover
     datasets={store.datasets}
@@ -256,6 +279,7 @@
     onLayoutVertical={() => store.applyLayoutOrientation('vertical')}
     onLayoutEqualize={() => store.equalizeLayout()}
     onReset={() => store.clearAll()}
+    sessionsSlot={sessionsTrigger}
     shareSlot={shareTrigger}
   />
 

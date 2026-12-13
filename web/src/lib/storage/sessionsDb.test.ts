@@ -1,0 +1,388 @@
+import { describe, expect, it } from 'vitest';
+
+import type { EditorPaneState, GraphTab, LayoutNode, WorkspaceDataset } from '../types';
+import {
+  createIndexedDbSessionsAdapter,
+  createMemorySessionsAdapter,
+  deleteSavedSession,
+  estimateSnapshotBytes,
+  formatSessionBytes,
+  isSessionsStorageAvailable,
+  listSavedSessions,
+  loadSavedSession,
+  saveWorkspaceSession,
+  serializeWorkspaceSnapshot,
+  toFloat64Array,
+  type SavedSessionSnapshot,
+} from './sessionsDb';
+
+function makeMockDataset(overrides: Partial<WorkspaceDataset> = {}): WorkspaceDataset {
+  const primary = new Float64Array([82.5, 84.125, Number.NaN, 86.75]);
+  const qnorm = new Float64Array([1.25, 1.5, 1.75, 2.0]);
+  const infNorm = new Float64Array([2.5, 3.0, 3.25, 3.5]);
+
+  return {
+    id: 'ds-1',
+    name: 'clip-butteraugli.json',
+    metric: 'butteraugli',
+    metricInferred: false,
+    frameCount: primary.length,
+    columnCount: 3,
+    primary,
+    qnorm,
+    infNorm,
+    qnormExp: 5,
+    color: '#38bdf8',
+    outlierSigma: 4.2,
+    report: {
+      metric: 'butteraugli',
+      anomalySignal: 'frame',
+      summary: {
+        frameCount: 4,
+        finiteCount: 3,
+        missingCount: 1,
+        pooledScore: 84.4,
+        mean: 84.4,
+        std: 1.7,
+        min: 82.5,
+        max: 86.75,
+        p1: 82.5,
+        p5: 82.5,
+        p25: 82.5,
+        median: 84.125,
+        p75: 86.75,
+        p95: 86.75,
+        p99: 86.75,
+        iqr: 4.25,
+        mad: 1.625,
+        tailSpread: 4.25,
+        diffStd: 1.0,
+        meanAbsDiff: 1.0,
+        maxAbsDiff: 2.0,
+        windowStd: 1.0,
+        qnormPooled: 1.6,
+        infMax: 3.5,
+      },
+      rollingBaseline: new Float64Array([82.5, 84.125, Number.NaN, 86.75]),
+      badOutlierCount: 0,
+      goodOutlierCount: 0,
+      outliers: [],
+      worstSpans: [],
+      cadence: {
+        detected: false,
+        detector: 'none',
+        period: null,
+        confidence: 0,
+        r2Adj: 0,
+        acf: 0,
+        peakZ: 0,
+        amplitude: 0,
+        gopShare: 0,
+        consistency: 0,
+        worstPhase: null,
+        bestPhase: null,
+        phaseProfile: [],
+        secondary: null,
+        summary: 'none',
+      },
+      sceneShifts: [],
+    },
+    ...overrides,
+  };
+}
+
+function makeRichSnapshot(): SavedSessionSnapshot {
+  const datasetA = makeMockDataset({
+    id: 'ds-1',
+    name: 'encode-a.json',
+    metric: 'ssimu2',
+    metricInferred: true,
+    qnorm: null,
+    infNorm: null,
+    qnormExp: 0,
+    columnCount: 1,
+    outlierSigma: 3.5,
+  });
+  const datasetB = makeMockDataset({
+    id: 'ds-2',
+    name: 'encode-b.json',
+    metric: 'butteraugli',
+    metricInferred: false,
+    qnormExp: 6,
+    outlierSigma: 2.8,
+  });
+
+  const graphTab: GraphTab = {
+    id: 'tab-1',
+    kind: 'graph',
+    title: 'Custom Overlay Chart',
+    datasetIds: ['ds-1', 'ds-2'],
+    invertY: true,
+    showThreeNorm: false,
+    showQnorm: true,
+    showInfNorm: false,
+    outlierMode: 'prune',
+    showShifts: false,
+    showRollingBaseline: true,
+    showReferenceBands: true,
+    outlierSigma: 2.8,
+  };
+
+  const panes: EditorPaneState[] = [
+    {
+      id: 'pane-1',
+      activeTabId: 'tab-1',
+      tabs: [graphTab],
+    },
+    {
+      id: 'pane-2',
+      activeTabId: 'tab-2',
+      tabs: [
+        {
+          id: 'tab-2',
+          kind: 'analytics',
+          title: 'Butteraugli Summary',
+          datasetId: 'ds-2',
+        },
+      ],
+    },
+  ];
+
+  const layoutTree: LayoutNode = {
+    kind: 'split',
+    id: 'split-1',
+    orientation: 'vertical',
+    ratio: 0.62,
+    first: { kind: 'leaf', paneId: 'pane-1' },
+    second: { kind: 'leaf', paneId: 'pane-2' },
+  };
+
+  return serializeWorkspaceSnapshot({
+    datasets: [datasetA, datasetB],
+    layoutTree,
+    panes,
+    activePaneId: 'pane-2',
+    paneOrientation: 'vertical',
+    startFrameOffset: 120,
+    windowStart: 1,
+    windowEnd: 3,
+    fps: 23.976,
+  });
+}
+
+function createMockIdbFactory(): IDBFactory {
+  const stores = new Map<string, Map<string, unknown>>();
+
+  const makeRequest = <T>(executor: () => T): IDBRequest<T> => {
+    const request = {
+      result: undefined as unknown as T,
+      error: null as DOMException | null,
+      onsuccess: null as ((event: Event) => void) | null,
+      onerror: null as ((event: Event) => void) | null,
+    };
+
+    queueMicrotask(() => {
+      try {
+        request.result = executor();
+        request.onsuccess?.(new Event('success'));
+      } catch (error: unknown) {
+        request.error = error as DOMException;
+        request.onerror?.(new Event('error'));
+      }
+    });
+
+    return request as unknown as IDBRequest<T>;
+  };
+
+  const factory = {
+    open(): IDBOpenDBRequest {
+      const database = {
+        objectStoreNames: {
+          contains: (name: string) => stores.has(name),
+        },
+        createObjectStore: (name: string) => {
+          if (!stores.has(name)) {
+            stores.set(name, new Map());
+          }
+          return {};
+        },
+        transaction: (_names: string | string[]) => {
+          const transaction = {
+            oncomplete: null as (() => void) | null,
+            onerror: null as (() => void) | null,
+            onabort: null as (() => void) | null,
+            error: null as DOMException | null,
+            objectStore: (storeName: string) => {
+              const bucket = stores.get(storeName) ?? new Map<string, unknown>();
+              stores.set(storeName, bucket);
+              return {
+                getAll: () => makeRequest(() => Array.from(bucket.values())),
+                get: (key: string) => makeRequest(() => bucket.get(key)),
+                put: (value: { id: string }) => {
+                  bucket.set(value.id, value);
+                  return makeRequest(() => value.id);
+                },
+                delete: (key: string) => {
+                  bucket.delete(key);
+                  return makeRequest(() => undefined);
+                },
+              };
+            },
+          };
+
+          queueMicrotask(() => {
+            queueMicrotask(() => {
+              transaction.oncomplete?.();
+            });
+          });
+
+          return transaction;
+        },
+        close: () => undefined,
+      };
+
+      const openRequest = {
+        result: database,
+        error: null as DOMException | null,
+        onupgradeneeded: null as (() => void) | null,
+        onsuccess: null as (() => void) | null,
+        onerror: null as (() => void) | null,
+        onblocked: null as (() => void) | null,
+      };
+
+      queueMicrotask(() => {
+        openRequest.onupgradeneeded?.();
+        openRequest.onsuccess?.();
+      });
+
+      return openRequest as unknown as IDBOpenDBRequest;
+    },
+  };
+
+  return factory as unknown as IDBFactory;
+}
+
+describe('sessionsDb', () => {
+  it('stores metric series as Float32Array (halving byte length) and preserves all workspace state on round-trip', async () => {
+    const adapter = createMemorySessionsAdapter();
+    const snapshot = makeRichSnapshot();
+
+    expect(snapshot.datasets[0].primary).toBeInstanceOf(Float32Array);
+    expect(snapshot.datasets[0].primary.BYTES_PER_ELEMENT).toBe(4);
+    expect(snapshot.datasets[1].qnorm).toBeInstanceOf(Float32Array);
+    expect(snapshot.datasets[1].infNorm).toBeInstanceOf(Float32Array);
+    expect(snapshot.datasets[0].nonFiniteCount).toBe(1);
+
+    const saved = await saveWorkspaceSession(
+      {
+        name: 'Encode Comparison',
+        snapshot,
+        now: 1_700_000_000_000,
+      },
+      adapter,
+    );
+
+    expect(saved.name).toBe('Encode Comparison');
+    expect(saved.datasetCount).toBe(2);
+    expect(saved.frameCount).toBe(4);
+    expect(saved.approxBytes).toBe(estimateSnapshotBytes(snapshot));
+
+    const loaded = await loadSavedSession(saved.id, adapter);
+    expect(loaded).not.toBeNull();
+    expect(loaded?.snapshot.startFrameOffset).toBe(120);
+    expect(loaded?.snapshot.windowStart).toBe(1);
+    expect(loaded?.snapshot.windowEnd).toBe(3);
+    expect(loaded?.snapshot.fps).toBe(23.976);
+    expect(loaded?.snapshot.activePaneId).toBe('pane-2');
+    expect(loaded?.snapshot.paneOrientation).toBe('vertical');
+    expect(loaded?.snapshot.layoutTree).toEqual(snapshot.layoutTree);
+    expect(loaded?.snapshot.panes).toEqual(snapshot.panes);
+
+    const restoredPrimary = loaded!.snapshot.datasets[0].primary;
+    expect(restoredPrimary).toBeInstanceOf(Float32Array);
+    const widened = toFloat64Array(restoredPrimary);
+    expect(widened).toBeInstanceOf(Float64Array);
+    expect(widened[0]).toBeCloseTo(82.5, 5);
+    expect(widened[1]).toBeCloseTo(84.125, 5);
+    expect(Number.isNaN(widened[2])).toBe(true);
+    expect(widened[3]).toBeCloseTo(86.75, 5);
+  });
+
+  it('supports list ordering, overwrite by id, and delete', async () => {
+    const adapter = createMemorySessionsAdapter();
+    const snapshot = makeRichSnapshot();
+
+    const first = await saveWorkspaceSession({ name: 'Older run', snapshot, now: 1_000 }, adapter);
+    const second = await saveWorkspaceSession({ name: 'Newer run', snapshot, now: 2_000 }, adapter);
+
+    const listed = await listSavedSessions(adapter);
+    expect(listed.map((item) => item.id)).toEqual([second.id, first.id]);
+
+    const overwritten = await saveWorkspaceSession(
+      {
+        name: 'Older run (updated)',
+        snapshot,
+        overwriteId: first.id,
+        now: 3_000,
+      },
+      adapter,
+    );
+    expect(overwritten.id).toBe(first.id);
+
+    const afterOverwrite = await listSavedSessions(adapter);
+    expect(afterOverwrite.map((item) => item.id)).toEqual([first.id, second.id]);
+    expect(afterOverwrite[0].name).toBe('Older run (updated)');
+
+    await deleteSavedSession(second.id, adapter);
+    const afterDelete = await listSavedSessions(adapter);
+    expect(afterDelete.map((item) => item.id)).toEqual([first.id]);
+    expect(await loadSavedSession(second.id, adapter)).toBeNull();
+  });
+
+  it('round-trips through IndexedDB adapter using a mock IDBFactory', async () => {
+    const adapter = createIndexedDbSessionsAdapter(createMockIdbFactory());
+    expect(isSessionsStorageAvailable(adapter)).toBe(true);
+
+    const snapshot = makeRichSnapshot();
+    const meta = await saveWorkspaceSession({ name: 'IDB Session', snapshot, now: 4_000 }, adapter);
+    const list = await listSavedSessions(adapter);
+    expect(list).toHaveLength(1);
+    expect(list[0].id).toBe(meta.id);
+
+    const record = await loadSavedSession(meta.id, adapter);
+    expect(record?.snapshot.datasets[1].qnorm).toBeInstanceOf(Float32Array);
+    expect(record?.snapshot.fps).toBe(23.976);
+
+    await deleteSavedSession(meta.id, adapter);
+    expect(await listSavedSessions(adapter)).toEqual([]);
+  });
+
+  it('degrades gracefully when indexedDB is unavailable or open fails', async () => {
+    const unavailableAdapter = createIndexedDbSessionsAdapter(null);
+    expect(isSessionsStorageAvailable(unavailableAdapter)).toBe(false);
+    expect(await listSavedSessions(unavailableAdapter)).toEqual([]);
+    expect(await loadSavedSession('missing', unavailableAdapter)).toBeNull();
+
+    const snapshot = makeRichSnapshot();
+    await expect(saveWorkspaceSession({ name: 'Blocked', snapshot }, unavailableAdapter)).rejects.toThrow(/IndexedDB/i);
+    await expect(deleteSavedSession('missing', unavailableAdapter)).rejects.toThrow(/IndexedDB/i);
+
+    const failingFactory = {
+      open() {
+        throw new Error('SecurityError: IndexedDB denied in private mode');
+      },
+    } as unknown as IDBFactory;
+
+    const failingAdapter = createIndexedDbSessionsAdapter(failingFactory);
+    expect(await listSavedSessions(failingAdapter)).toEqual([]);
+    expect(await loadSavedSession('any', failingAdapter)).toBeNull();
+    await expect(saveWorkspaceSession({ name: 'Fail', snapshot }, failingAdapter)).rejects.toThrow(/SecurityError/);
+  });
+
+  it('formats byte sizes cleanly', () => {
+    expect(formatSessionBytes(0)).toBe('0 B');
+    expect(formatSessionBytes(512)).toBe('512 B');
+    expect(formatSessionBytes(2048)).toBe('2.0 KB');
+    expect(formatSessionBytes(1_572_864)).toBe('1.50 MB');
+  });
+});

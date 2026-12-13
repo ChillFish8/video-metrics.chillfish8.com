@@ -32,6 +32,7 @@
     onLayoutVertical,
     onLayoutEqualize,
     onReset,
+    sessionsSlot,
     shareSlot,
   }: {
     mode: 'landing' | 'dashboard';
@@ -50,6 +51,7 @@
     onLayoutVertical?: () => void;
     onLayoutEqualize?: () => void;
     onReset?: () => void;
+    sessionsSlot?: Snippet;
     shareSlot?: Snippet;
   } = $props();
 
@@ -220,6 +222,10 @@
       >
         Datasets
       </Button>
+
+      {#if sessionsSlot}
+        {@render sessionsSlot()}
+      {/if}
 
       {#if shareSlot}
         {@render shareSlot()}

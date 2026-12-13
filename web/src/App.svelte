@@ -6,6 +6,13 @@
   import HeaderBar from './lib/components/HeaderBar.svelte';
   import LandingView from './lib/components/LandingView.svelte';
   import Toaster from './lib/components/Toaster.svelte';
+  import {
+    deleteSavedSession,
+    listSavedSessions,
+    loadSavedSession,
+    saveWorkspaceSession,
+    type SavedSessionMetadata,
+  } from './lib/storage/sessionsDb';
   import { workspace, type WorkspaceStore } from './lib/store/workspace.svelte';
   import { toast } from './lib/toast.svelte';
   import { initWasm } from './lib/wasm/client';
@@ -18,8 +25,17 @@
 
   let loading = $state(false);
   let fileDragDepth = $state(0);
+  let savedSessions = $state<SavedSessionMetadata[]>([]);
 
   const showDropOverlay = $derived(store.hasDatasets && fileDragDepth > 0);
+
+  async function refreshSavedSessions(): Promise<void> {
+    try {
+      savedSessions = await listSavedSessions();
+    } catch {
+      savedSessions = [];
+    }
+  }
 
   function hasFileTransfer(event: DragEvent): boolean {
     const types = event.dataTransfer?.types;
@@ -44,6 +60,7 @@
     };
 
     hydrateCurrentLocation();
+    void refreshSavedSessions();
     window.addEventListener('hashchange', hydrateCurrentLocation);
 
     return () => {
@@ -96,6 +113,51 @@
     }
   }
 
+  async function handleSaveSession(name: string, overwriteId?: string): Promise<void> {
+    try {
+      const snapshot = store.exportSessionSnapshot();
+      const metadata = await saveWorkspaceSession({ name, snapshot, overwriteId });
+      await refreshSavedSessions();
+      const verb = overwriteId ? 'Updated' : 'Saved';
+      toast.ok(`${verb} session "${metadata.name}".`);
+    } catch (error: unknown) {
+      const message = error instanceof Error ? error.message : String(error);
+      toast.error(`Failed to save session: ${message}`);
+    }
+  }
+
+  async function handleLoadSession(sessionId: string): Promise<void> {
+    loading = true;
+    try {
+      await initWasm();
+      const record = await loadSavedSession(sessionId);
+      if (record === null) {
+        toast.error('Saved session could not be loaded.');
+        await refreshSavedSessions();
+        return;
+      }
+
+      store.hydrateFromSessionSnapshot(record.snapshot);
+      toast.ok(`Loaded session "${record.name}".`);
+    } catch (error: unknown) {
+      const message = error instanceof Error ? error.message : String(error);
+      toast.error(`Failed to load session: ${message}`);
+    } finally {
+      loading = false;
+    }
+  }
+
+  async function handleDeleteSession(sessionId: string): Promise<void> {
+    try {
+      await deleteSavedSession(sessionId);
+      await refreshSavedSessions();
+      toast.ok('Deleted saved session.');
+    } catch (error: unknown) {
+      const message = error instanceof Error ? error.message : String(error);
+      toast.error(`Failed to delete session: ${message}`);
+    }
+  }
+
   function handleWindowDragEnter(event: DragEvent): void {
     if (!store.hasDatasets || !hasFileTransfer(event)) return;
     event.preventDefault();
@@ -136,7 +198,15 @@
 />
 
 {#if store.hasDatasets}
-  <DashboardView {store} onAddFiles={handleFiles} />
+  <DashboardView
+    {store}
+    onAddFiles={handleFiles}
+    {savedSessions}
+    onSaveSession={handleSaveSession}
+    onLoadSession={handleLoadSession}
+    onDeleteSession={handleDeleteSession}
+    {loading}
+  />
 {:else}
   <div class="flex min-h-screen flex-col bg-page text-fg">
     <HeaderBar mode="landing" />
@@ -146,6 +216,9 @@
       onFiles={handleFiles}
       onLoadDemo={handleLoadDemo}
       {loading}
+      {savedSessions}
+      onLoadSession={handleLoadSession}
+      onDeleteSession={handleDeleteSession}
     />
   </div>
 {/if}
