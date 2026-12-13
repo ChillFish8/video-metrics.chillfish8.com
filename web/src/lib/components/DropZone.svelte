@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { FileJson, Sparkles, Upload } from '@lucide/svelte';
+  import { FileJson, Upload } from '@lucide/svelte';
 
   import { generateSampleFiles } from '../sampleData';
   import Button from '../ui/Button.svelte';
@@ -150,6 +150,6 @@
 
   <div class="flex flex-wrap items-center justify-center gap-2.5 pt-1">
     <Button variant="primary" icon={FileJson} busy={loading} onclick={handleChooseClick}>Choose JSON files</Button>
-    <Button variant="outline" icon={Sparkles} disabled={loading} onclick={handleDemoClick}>Load demo clip</Button>
+    <Button variant="outline" disabled={loading} onclick={handleDemoClick}>Load demo clip</Button>
   </div>
 </div>

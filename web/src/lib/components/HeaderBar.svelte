@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { Link2, PanelRight, Plus, ShieldCheck } from '@lucide/svelte';
+  import { Link2, PanelRight, Plus } from '@lucide/svelte';
   import type { Snippet } from 'svelte';
 
   import Badge from '../ui/Badge.svelte';
@@ -72,8 +72,7 @@
   class="sticky top-0 z-30 flex h-13 items-center gap-3 border-b border-rule bg-page/95 px-5 backdrop-blur-sm"
 >
   <div class="flex min-w-0 items-center gap-2.5">
-    <span class="font-mono text-xs font-semibold tracking-[0.22em] text-fg uppercase">video-metrics</span>
-    <span class="hidden font-mono text-xs text-hint sm:inline">chillfish8.com</span>
+    <span class="text-sm font-semibold tracking-tight text-fg">Video Metrics</span>
 
     {#if mode === 'dashboard'}
       <Badge tone="neutral" mono data-dataset-count>{datasetLabel}</Badge>
@@ -81,12 +80,7 @@
   </div>
 
   <div class="ml-auto flex items-center gap-2">
-    {#if mode === 'landing'}
-      <Badge tone="neutral">
-        <ShieldCheck size={12} aria-hidden="true" />
-        100% client-side
-      </Badge>
-    {:else}
+    {#if mode === 'dashboard'}
       <input
         bind:this={fileInput}
         type="file"

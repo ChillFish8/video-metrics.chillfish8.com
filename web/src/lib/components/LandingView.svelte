@@ -25,21 +25,18 @@
   <IconButton label="Dismiss error" icon={X} size="sm" onclick={onDismissError} />
 {/snippet}
 
-<main data-landing-view class="mx-auto flex w-full max-w-4xl flex-col gap-8 px-6 py-12">
+<main data-landing-view class="mx-auto flex w-full max-w-6xl flex-col gap-8 px-6 py-12">
   {#if error}
     <Banner tone="error" actions={onDismissError ? dismissError : undefined}>
       {error}
     </Banner>
   {/if}
 
-  <section class="flex flex-col gap-2.5">
-    <h1 class="m-0 font-mono text-2xl font-semibold tracking-tight text-fg sm:text-3xl">
-      video-metrics.chillfish8.com
-    </h1>
+  <section data-landing-hero class="mx-auto flex max-w-2xl flex-col items-center gap-3 text-center">
+    <h1 class="m-0 font-mono text-2xl font-semibold tracking-tight text-fg sm:text-3xl">Video Metrics</h1>
     <p class="m-0 max-w-2xl text-sm leading-relaxed text-muted">
       Inspect FFVship SSIMULACRA2, Butteraugli, and CVVDP JSON metric files with per-frame charts, mini-GOP cadence
-      analysis, outlier detection, and compact shareable URLs. All parsing and computation run locally in your browser
-      with zero uploads.
+      analysis, outlier detection, and compact shareable URLs.
     </p>
   </section>
 

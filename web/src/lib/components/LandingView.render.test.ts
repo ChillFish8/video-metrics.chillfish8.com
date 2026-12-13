@@ -30,13 +30,22 @@ afterEach(() => {
 });
 
 describe('LandingView', () => {
-  it('renders site title, privacy subtitle, dropzone, and FFVship usage examples', () => {
+  it('renders centered Video Metrics branding, wide layout, dropzone, and neutral FFVship usage examples', () => {
     const onFiles = vi.fn();
     const container = render(LandingView, { onFiles });
 
+    const main = container.querySelector('main[data-landing-view]');
+    expect(main?.className).toContain('max-w-6xl');
+
+    const hero = container.querySelector('[data-landing-hero]');
+    expect(hero?.className).toContain('text-center');
+    expect(hero?.className).toContain('items-center');
+
     const heading = container.querySelector('h1');
-    expect(heading?.textContent?.trim()).toBe('video-metrics.chillfish8.com');
-    expect(container.textContent).toContain('zero uploads');
+    expect(heading?.textContent?.trim()).toBe('Video Metrics');
+    expect(container.textContent).not.toContain('video-metrics.chillfish8.com');
+    expect(container.textContent).not.toContain('100% client-side');
+    expect(container.textContent).not.toContain('zero uploads');
 
     const dropzone = container.querySelector('[data-dropzone]');
     expect(dropzone).not.toBeNull();
@@ -46,11 +55,20 @@ describe('LandingView', () => {
     expect(fileInput?.multiple).toBe(true);
     expect(fileInput?.accept).toContain('.json');
 
+    const demoButton = Array.from(container.querySelectorAll('button')).find((button) =>
+      button.textContent?.includes('Load demo clip'),
+    );
+    expect(demoButton).toBeDefined();
+    expect(demoButton?.querySelector('svg')).toBeNull();
+
     for (const example of FFVSHIP_EXAMPLES) {
       const card = container.querySelector(`[data-example="${example.id}"]`);
       expect(card).not.toBeNull();
       expect(card?.textContent).toContain(example.label);
       expect(card?.textContent).toContain(example.command);
+
+      const badge = card?.querySelector('[data-badge]');
+      expect(badge?.getAttribute('data-badge')).toBe('neutral');
     }
   });
 
@@ -133,8 +151,9 @@ describe('HeaderBar', () => {
 
     const header = container.querySelector('header');
     expect(header?.getAttribute('data-header-mode')).toBe('landing');
-    expect(header?.textContent).toContain('video-metrics');
-    expect(header?.textContent).toContain('100% client-side');
+    expect(header?.textContent).toContain('Video Metrics');
+    expect(header?.textContent).not.toContain('chillfish8.com');
+    expect(header?.textContent).not.toContain('100% client-side');
     expect(header?.querySelector('select[aria-label="Timecode FPS"]')).toBeNull();
   });
 

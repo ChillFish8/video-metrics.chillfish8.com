@@ -26,7 +26,7 @@ export interface ExportChartCardOptions {
 export type CopyChartResult = { ok: true } | { ok: false; unsupported: boolean; reason: string };
 
 const PIXEL_RATIO = 2;
-const DEFAULT_WATERMARK = 'video-metrics.chillfish8.com';
+const DEFAULT_WATERMARK = 'Video Metrics';
 const SANS_FONT = "'Inter Variable', ui-sans-serif, system-ui, sans-serif";
 
 export function sanitizeExportFilename(title: string): string {
@@ -122,7 +122,7 @@ export async function renderChartCardCanvas(options: ExportChartCardOptions): Pr
   const badgeText = options.subtitle
     ? `${metricLabel(options.metric)} · ${options.subtitle}`
     : metricLabel(options.metric);
-  ctx.fillStyle = tokens.accent;
+  ctx.fillStyle = tokens.muted;
   ctx.font = `500 ${11 * PIXEL_RATIO}px ${DATA_FONT}`;
   const badgeWidth = ctx.measureText(badgeText).width;
   ctx.fillText(badgeText, totalW - pad - badgeWidth, cursorY);

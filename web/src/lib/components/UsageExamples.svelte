@@ -1,10 +1,7 @@
 <script lang="ts" module>
-  import type { Tone } from '../ui/types';
-
   export interface FfvshipExample {
     id: 'cvvdp' | 'butteraugli' | 'ssimu2';
     label: string;
-    tone: Tone;
     columnsNote: string;
     command: string;
   }
@@ -13,7 +10,6 @@
     {
       id: 'cvvdp',
       label: 'CVVDP',
-      tone: 'info',
       columnsNote: '1 column · cumulative running JOD (0 to 10, higher is better)',
       command:
         'FFVship --source source.mkv --encoded encoded.mkv -m CVVDP --displayModel standard_fhd --json cvvdp.json',
@@ -21,7 +17,6 @@
     {
       id: 'butteraugli',
       label: 'Butteraugli',
-      tone: 'warn',
       columnsNote: '3 columns · Q-norm, 3-norm, inf-norm (lower is better)',
       command:
         'FFVship --source source.mkv --encoded encoded.mkv -m Butteraugli --intensity-target 203 --qnorm 5 --json butteraugli.json',
@@ -29,7 +24,6 @@
     {
       id: 'ssimu2',
       label: 'SSIMULACRA2',
-      tone: 'ok',
       columnsNote: '1 column · per-frame score (higher is better)',
       command: 'FFVship --source source.mkv --encoded encoded.mkv -m SSIMULACRA2 --json ssimu2.json',
     },
@@ -77,7 +71,7 @@
       {@const isCopied = copiedId === example.id}
       <div data-example={example.id} class="flex flex-col gap-2 rounded-md border border-rule bg-page/60 p-3.5">
         <div class="flex flex-wrap items-center gap-2">
-          <Badge tone={example.tone} mono>{example.label}</Badge>
+          <Badge tone="neutral" mono>{example.label}</Badge>
           <span class="text-xs text-muted">{example.columnsNote}</span>
 
           <div class="ml-auto">

@@ -6,6 +6,7 @@ import {
   copyChartCardToClipboard,
   downloadChartCardPng,
   exportChartCardBlob,
+  renderChartCardCanvas,
   sanitizeExportFilename,
   type ExportChartCardOptions,
 } from './exportChart';
@@ -102,6 +103,32 @@ describe('exportChart', () => {
       pixelRatio: 2,
       backgroundColor: CHART_TOKEN_FALLBACKS.well,
     });
+  });
+
+  it('draws Video Metrics watermark and neutral muted metric badge text', async () => {
+    const recordedTextDraws: Array<{ text: string; fillStyle: string }> = [];
+    const mockCtx = makeMockContext();
+    mockCtx.fillText = vi.fn((text: string) => {
+      recordedTextDraws.push({ text, fillStyle: mockCtx.fillStyle });
+    });
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(
+      () => mockCtx as unknown as CanvasRenderingContext2D,
+    );
+
+    await renderChartCardCanvas({
+      chart: makeMockChart(500, 240),
+      title: 'Clip A',
+      metric: 'ssimu2',
+      tokens: CHART_TOKEN_FALLBACKS,
+    });
+
+    const drawnTexts = recordedTextDraws.map((entry) => entry.text);
+    expect(drawnTexts).toContain('Video Metrics');
+    expect(drawnTexts).not.toContain('video-metrics.chillfish8.com');
+
+    const metricBadgeDraw = recordedTextDraws.find((entry) => entry.text === 'SSIMULACRA2');
+    expect(metricBadgeDraw).toBeDefined();
+    expect(metricBadgeDraw?.fillStyle).toBe(CHART_TOKEN_FALLBACKS.muted);
   });
 
   it('rejects cleanly when chart has zero dimensions', async () => {
