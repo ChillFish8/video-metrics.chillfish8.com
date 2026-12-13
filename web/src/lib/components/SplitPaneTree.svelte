@@ -28,6 +28,7 @@
     panesById: ReadonlyMap<string, PaneLookupEntry>;
     paneCount: number;
     activePaneId: string | null;
+    flashedPaneId?: string | null;
     otherPanesFor: (paneId: string) => { id: string; label: string }[];
     datasets: WorkspaceDataset[];
     frameCount: number;
@@ -43,6 +44,7 @@
     onFocusPane: (paneId: string) => void;
     onSelectTab: (paneId: string, tabId: string) => void;
     onOpenGraphTab: (paneId: string, datasetId: string, split?: boolean) => void;
+    onFocusOrOpenGraphTab?: (paneId: string, datasetId: string, duplicate?: boolean) => void;
     onOpenAnalyticsTab: (paneId: string, datasetId: string, split?: boolean) => void;
     onRenameTab: (paneId: string, tabId: string, title: string) => void;
     onDuplicateTab: (paneId: string, tabId: string) => void;
@@ -51,6 +53,7 @@
     onMoveTabToPane: (fromPaneId: string, tabId: string, toPaneId: string) => void;
     onReceiveExternalTab: (fromPaneId: string, tabId: string, toPaneId: string, targetIndex?: number) => void;
     onDockTab: (fromPaneId: string, tabId: string, targetPaneId: string, direction: DropZoneDirection) => void;
+    onDockPane?: (sourcePaneId: string, targetPaneId: string, direction: DropZoneDirection) => void;
     onSplitPane: (paneId: string, orientation: PaneOrientation) => void;
     onClosePane: (paneId: string) => void;
     onUpdateGraphTab: (paneId: string, tabId: string, patch: Partial<Omit<GraphTab, 'id' | 'kind'>>) => void;
@@ -68,6 +71,7 @@
     panesById,
     paneCount,
     activePaneId,
+    flashedPaneId = null,
     otherPanesFor,
     datasets,
     frameCount,
@@ -83,6 +87,7 @@
     onFocusPane,
     onSelectTab,
     onOpenGraphTab,
+    onFocusOrOpenGraphTab,
     onOpenAnalyticsTab,
     onRenameTab,
     onDuplicateTab,
@@ -91,6 +96,7 @@
     onMoveTabToPane,
     onReceiveExternalTab,
     onDockTab,
+    onDockPane,
     onSplitPane,
     onClosePane,
     onUpdateGraphTab,
@@ -239,6 +245,7 @@
       paneIndex={leafEntry.paneIndex}
       {paneCount}
       isActivePane={activePaneId === pane.id}
+      flashed={flashedPaneId === pane.id}
       otherPanes={otherPanesFor(pane.id)}
       {datasets}
       {frameCount}
@@ -250,6 +257,9 @@
       onFocusPane={() => onFocusPane(pane.id)}
       onSelectTab={(tabId) => onSelectTab(pane.id, tabId)}
       onOpenGraphTab={(datasetId, split) => onOpenGraphTab(pane.id, datasetId, split)}
+      onFocusOrOpenGraphTab={onFocusOrOpenGraphTab
+        ? (datasetId, duplicate) => onFocusOrOpenGraphTab(pane.id, datasetId, duplicate)
+        : undefined}
       onOpenAnalyticsTab={(datasetId, split) => onOpenAnalyticsTab(pane.id, datasetId, split)}
       onRenameTab={(tabId, title) => onRenameTab(pane.id, tabId, title)}
       onDuplicateTab={(tabId) => onDuplicateTab(pane.id, tabId)}
@@ -259,6 +269,7 @@
       onReceiveExternalTab={(fromPaneId, tabId, targetIndex) =>
         onReceiveExternalTab(fromPaneId, tabId, pane.id, targetIndex)}
       onDockTab={(fromPaneId, tabId, direction) => onDockTab(fromPaneId, tabId, pane.id, direction)}
+      onDockPane={onDockPane ? (sourcePaneId, direction) => onDockPane(sourcePaneId, pane.id, direction) : undefined}
       onSplitPane={(orientation) => onSplitPane(pane.id, orientation)}
       onClosePane={() => onClosePane(pane.id)}
       onUpdateGraphTab={(tabId, patch) => onUpdateGraphTab(pane.id, tabId, patch)}
@@ -284,6 +295,7 @@
         {panesById}
         {paneCount}
         {activePaneId}
+        {flashedPaneId}
         {otherPanesFor}
         {datasets}
         {frameCount}
@@ -299,6 +311,7 @@
         {onFocusPane}
         {onSelectTab}
         {onOpenGraphTab}
+        {onFocusOrOpenGraphTab}
         {onOpenAnalyticsTab}
         {onRenameTab}
         {onDuplicateTab}
@@ -307,6 +320,7 @@
         {onMoveTabToPane}
         {onReceiveExternalTab}
         {onDockTab}
+        {onDockPane}
         {onSplitPane}
         {onClosePane}
         {onUpdateGraphTab}
@@ -353,6 +367,7 @@
         {panesById}
         {paneCount}
         {activePaneId}
+        {flashedPaneId}
         {otherPanesFor}
         {datasets}
         {frameCount}
@@ -368,6 +383,7 @@
         {onFocusPane}
         {onSelectTab}
         {onOpenGraphTab}
+        {onFocusOrOpenGraphTab}
         {onOpenAnalyticsTab}
         {onRenameTab}
         {onDuplicateTab}
@@ -376,6 +392,7 @@
         {onMoveTabToPane}
         {onReceiveExternalTab}
         {onDockTab}
+        {onDockPane}
         {onSplitPane}
         {onClosePane}
         {onUpdateGraphTab}
@@ -405,6 +422,7 @@
           {panesById}
           {paneCount}
           {activePaneId}
+          {flashedPaneId}
           {otherPanesFor}
           {datasets}
           {frameCount}
@@ -420,6 +438,7 @@
           {onFocusPane}
           {onSelectTab}
           {onOpenGraphTab}
+          {onFocusOrOpenGraphTab}
           {onOpenAnalyticsTab}
           {onRenameTab}
           {onDuplicateTab}
@@ -428,6 +447,7 @@
           {onMoveTabToPane}
           {onReceiveExternalTab}
           {onDockTab}
+          {onDockPane}
           {onSplitPane}
           {onClosePane}
           {onUpdateGraphTab}

@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { beforeAll, describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { collectLeafPaneIds, isUniformOrientation } from '../layoutTree';
 import { generateSampleDatasets } from '../sampleData';
@@ -789,5 +789,108 @@ describe('WorkspaceStore', () => {
     store.dockTabToSide(store.panes[0].id, overflowTab.id, 'right');
     expect(store.panes).toHaveLength(MAX_EDITOR_PANES);
     expect(store.panes.map((pane) => pane.id)).toEqual(paneIdsBefore);
+  });
+
+  it('supports dockPaneToPane, dockPaneToSide, and dockPaneToBottom with multi-tab preservation, merge, and undo/redo', () => {
+    const store = new WorkspaceStore();
+    store.loadDemoDatasets();
+
+    const paneA = store.panes[0].id;
+    const paneB = store.panes[1].id;
+    const analyticsA = store.openAnalyticsTab(store.datasets[0].id, paneA)!;
+    const paneATabIds = store.panes[0].tabs.map((tab) => tab.id);
+    expect(paneATabIds).toHaveLength(2);
+    expect(paneATabIds).toContain(analyticsA.id);
+
+    // Self-drop is a clean no-op and does not push undo history.
+    const undoBefore = store.canUndo;
+    store.dockPaneToPane(paneA, paneA, 'right');
+    expect(store.panes.map((pane) => pane.id)).toEqual([paneA, paneB]);
+    expect(store.canUndo).toBe(undoBefore);
+
+    // Dock entire paneA (with both tabs) to right edge of paneB.
+    store.dockPaneToPane(paneA, paneB, 'right');
+    expect(store.panes.map((pane) => pane.id)).toEqual([paneB, paneA]);
+    expect(store.paneOrientation).toBe('horizontal');
+    expect(store.activePaneId).toBe(paneA);
+    expect(store.panes[1].tabs.map((tab) => tab.id)).toEqual(paneATabIds);
+
+    // Dock entire paneA to outer left column.
+    store.dockPaneToSide(paneA, 'left');
+    expect(store.panes.map((pane) => pane.id)).toEqual([paneA, paneB]);
+    expect((store.layoutTree as LayoutSplitNode).first).toEqual({ kind: 'leaf', paneId: paneA });
+
+    // Dock entire paneA to full-width bottom row.
+    store.dockPaneToBottom(paneA);
+    expect(store.paneOrientation).toBe('vertical');
+    expect(store.panes.map((pane) => pane.id)).toEqual([paneB, paneA]);
+    expect((store.layoutTree as LayoutSplitNode).second).toEqual({ kind: 'leaf', paneId: paneA });
+
+    // Center drop merges all tabs from paneA into paneB and removes paneA.
+    store.dockPaneToPane(paneA, paneB, 'center');
+    expect(store.panes).toHaveLength(1);
+    expect(store.panes[0].id).toBe(paneB);
+    expect(store.panes[0].tabs).toHaveLength(3);
+    expect(store.activePaneId).toBe(paneB);
+
+    // Sole pane edge dock is a no-op.
+    store.dockPaneToSide(paneB, 'right');
+    store.dockPaneToBottom(paneB);
+    expect(store.panes).toHaveLength(1);
+
+    // Undo restores paneA before merge.
+    expect(store.undo()).toBe(true);
+    expect(store.panes).toHaveLength(2);
+    expect(store.panes.find((pane) => pane.id === paneA)?.tabs.map((tab) => tab.id)).toEqual(paneATabIds);
+  });
+
+  it('focuses and flashes an existing primary Graph tab via focusOrOpenGraphTab, or opens a duplicate when requested', () => {
+    vi.useFakeTimers();
+    try {
+      const store = new WorkspaceStore();
+      store.loadDemoDatasets();
+
+      const ds0 = store.datasets[0].id;
+      const pane0 = store.panes[0].id;
+      const pane1 = store.panes[1].id;
+      const originalGraphTabId = store.panes[0].tabs[0].id;
+
+      // Open analytics tab on pane0 so graph tab is not active, and focus pane1.
+      const analyticsTab = store.openAnalyticsTab(ds0, pane0)!;
+      store.focusPane(pane1);
+      expect(store.activePaneId).toBe(pane1);
+      expect(store.panes[0].activeTabId).toBe(analyticsTab.id);
+
+      const tabCountBefore = store.panes.reduce((sum, pane) => sum + pane.tabs.length, 0);
+
+      // Default call (duplicate = false) focuses existing graph tab & flashes pane0 without creating a duplicate.
+      const focused = store.focusOrOpenGraphTab(ds0, pane1, false);
+      expect(focused?.id).toBe(originalGraphTabId);
+      expect(store.activePaneId).toBe(pane0);
+      expect(store.panes[0].activeTabId).toBe(originalGraphTabId);
+      expect(store.flashedPaneId).toBe(pane0);
+      expect(store.panes.reduce((sum, pane) => sum + pane.tabs.length, 0)).toBe(tabCountBefore);
+
+      // Flash auto-clears after 1200ms.
+      vi.advanceTimersByTime(1200);
+      expect(store.flashedPaneId).toBeNull();
+
+      // duplicate = true always creates a new Graph tab in sourcePaneId.
+      const duplicated = store.focusOrOpenGraphTab(ds0, pane1, true);
+      expect(duplicated).not.toBeNull();
+      expect(duplicated?.id).not.toBe(originalGraphTabId);
+      expect(store.activePaneId).toBe(pane1);
+      expect(store.panes.find((pane) => pane.id === pane1)?.tabs.some((tab) => tab.id === duplicated?.id)).toBe(true);
+
+      // When no graph tab exists for ds0, focusOrOpenGraphTab opens a new one.
+      store.closeTab(pane0, originalGraphTabId);
+      store.closeTab(pane1, duplicated!.id);
+      const reopened = store.focusOrOpenGraphTab(ds0, pane0, false);
+      expect(reopened).not.toBeNull();
+      expect(reopened?.kind).toBe('graph');
+      expect(reopened?.datasetIds[0]).toBe(ds0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

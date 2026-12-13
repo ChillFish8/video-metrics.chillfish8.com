@@ -5,7 +5,7 @@
   import { getDatasetColorFamily } from '../echarts';
   import { graphInteraction } from '../graphInteraction.svelte';
   import { resolveDropZone } from '../layoutTree';
-  import { EDITOR_TAB_DRAG_MIME, tabDrag } from '../tabDrag.svelte';
+  import { EDITOR_PANE_DRAG_MIME, EDITOR_TAB_DRAG_MIME, tabDrag } from '../tabDrag.svelte';
   import type {
     DropZoneDirection,
     EditorPaneState,
@@ -57,6 +57,7 @@
     paneIndex: number;
     paneCount?: number;
     isActivePane: boolean;
+    flashed?: boolean;
     otherPanes: { id: string; label: string }[];
     datasets: WorkspaceDataset[];
     frameCount: number;
@@ -68,6 +69,7 @@
     onFocusPane: () => void;
     onSelectTab: (tabId: string) => void;
     onOpenGraphTab: (datasetId: string, split?: boolean) => void;
+    onFocusOrOpenGraphTab?: (datasetId: string, duplicate?: boolean) => void;
     onOpenAnalyticsTab: (datasetId: string, split?: boolean) => void;
     onRenameTab: (tabId: string, title: string) => void;
     onDuplicateTab: (tabId: string) => void;
@@ -76,6 +78,7 @@
     onMoveTabToPane: (tabId: string, toPaneId: string) => void;
     onReceiveExternalTab: (fromPaneId: string, tabId: string, targetIndex?: number) => void;
     onDockTab: (fromPaneId: string, tabId: string, direction: DropZoneDirection) => void;
+    onDockPane?: (sourcePaneId: string, direction: DropZoneDirection) => void;
     onSplitPane?: (orientation: PaneOrientation) => void;
     onClosePane?: () => void;
     onUpdateGraphTab: (tabId: string, patch: Partial<Omit<GraphTab, 'id' | 'kind'>>) => void;
@@ -92,6 +95,7 @@
     pane,
     paneIndex,
     isActivePane,
+    flashed = false,
     otherPanes,
     datasets,
     frameCount,
@@ -103,6 +107,7 @@
     onFocusPane,
     onSelectTab,
     onOpenGraphTab,
+    onFocusOrOpenGraphTab,
     onOpenAnalyticsTab,
     onRenameTab,
     onDuplicateTab,
@@ -111,6 +116,7 @@
     onMoveTabToPane,
     onReceiveExternalTab,
     onDockTab,
+    onDockPane,
     onUpdateGraphTab,
     onSetMetric,
     onSetQnormExp,
@@ -121,6 +127,7 @@
     onZoomToFrame,
   }: Props = $props();
 
+  let sectionEl: HTMLElement | undefined = $state();
   let bodyEl: HTMLDivElement | undefined = $state();
   let graphTabViewRef: GraphTabView | undefined = $state();
   let dropZone = $state<DropZoneDirection | null>(null);
@@ -154,6 +161,12 @@
     overlaysOpen = false;
     saveMenuOpen = false;
     settingsOpen = false;
+  });
+
+  $effect(() => {
+    if (flashed) {
+      sectionEl?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
+    }
   });
 
   function resolveOverlayMenuColor(dataset: WorkspaceDataset): string {
@@ -230,24 +243,48 @@
       return false;
     }
 
-    return Array.from(types).includes(EDITOR_TAB_DRAG_MIME);
+    const typeList = Array.from(types);
+    return typeList.includes(EDITOR_TAB_DRAG_MIME) || typeList.includes(EDITOR_PANE_DRAG_MIME);
   }
 
   function isSplitAllowed(): boolean {
+    if (tabDrag.current?.kind === 'pane') {
+      return true;
+    }
+
     if (canSplit) {
       return true;
     }
 
-    return tabDrag.current !== null && tabDrag.current.paneId !== pane.id && tabDrag.current.sourceTabCount === 1;
+    return (
+      tabDrag.current !== null &&
+      tabDrag.current.kind === 'tab' &&
+      tabDrag.current.paneId !== pane.id &&
+      tabDrag.current.sourceTabCount === 1
+    );
   }
 
-  function parseDropPayload(event: DragEvent): { paneId: string; tabId: string } | null {
+  function parseDropPayload(
+    event: DragEvent,
+  ): { kind: 'pane'; paneId: string } | { kind: 'tab'; paneId: string; tabId: string } | null {
+    const rawPane = event.dataTransfer?.getData(EDITOR_PANE_DRAG_MIME);
+    if (rawPane) {
+      try {
+        const parsed = JSON.parse(rawPane) as { paneId?: unknown };
+        if (typeof parsed.paneId === 'string') {
+          return { kind: 'pane', paneId: parsed.paneId };
+        }
+      } catch {
+        // Fall through to tab payload or shared drag state.
+      }
+    }
+
     const raw = event.dataTransfer?.getData(EDITOR_TAB_DRAG_MIME);
     if (raw) {
       try {
         const parsed = JSON.parse(raw) as { paneId?: unknown; tabId?: unknown };
         if (typeof parsed.paneId === 'string' && typeof parsed.tabId === 'string') {
-          return { paneId: parsed.paneId, tabId: parsed.tabId };
+          return { kind: 'tab', paneId: parsed.paneId, tabId: parsed.tabId };
         }
       } catch {
         // Fall through to shared drag state.
@@ -255,7 +292,12 @@
     }
 
     if (tabDrag.current !== null) {
+      if (tabDrag.current.kind === 'pane') {
+        return { kind: 'pane', paneId: tabDrag.current.paneId };
+      }
+
       return {
+        kind: 'tab',
         paneId: tabDrag.current.paneId,
         tabId: tabDrag.current.tabId,
       };
@@ -266,6 +308,18 @@
 
   function handleBodyDragOver(event: DragEvent): void {
     if (!hasTabDrag(event)) {
+      return;
+    }
+
+    if (tabDrag.current?.kind === 'pane') {
+      if (tabDrag.current.paneId === pane.id) {
+        dropZone = null;
+        return;
+      }
+
+      event.preventDefault();
+      const rect = (bodyEl ?? (event.currentTarget as HTMLElement)).getBoundingClientRect();
+      dropZone = resolveDropZone(event.clientX, event.clientY, rect, true);
       return;
     }
 
@@ -301,12 +355,21 @@
       return;
     }
 
+    const rect = (bodyEl ?? (event.currentTarget as HTMLElement)).getBoundingClientRect();
+    if (payload.kind === 'pane') {
+      if (payload.paneId !== pane.id) {
+        const resolvedDirection = activeDropZone ?? resolveDropZone(event.clientX, event.clientY, rect, true);
+        onDockPane?.(payload.paneId, resolvedDirection);
+      }
+      tabDrag.end();
+      return;
+    }
+
     if (payload.paneId === pane.id && pane.tabs.length <= 1) {
       tabDrag.end();
       return;
     }
 
-    const rect = (bodyEl ?? (event.currentTarget as HTMLElement)).getBoundingClientRect();
     const resolvedDirection = activeDropZone ?? resolveDropZone(event.clientX, event.clientY, rect, isSplitAllowed());
 
     if (payload.paneId === pane.id && resolvedDirection === 'center') {
@@ -677,13 +740,15 @@
 
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 <section
+  bind:this={sectionEl}
   data-editor-pane={pane.id}
   data-active-pane={isActivePane ? 'true' : 'false'}
+  data-pane-flashed={flashed ? 'true' : 'false'}
   aria-label="Editor pane {paneIndex + 1}"
   onmousedown={onFocusPane}
-  class="flex min-h-0 min-w-0 flex-1 flex-col rounded-lg border bg-panel transition-colors {isActivePane
+  class="flex min-h-0 min-w-0 flex-1 flex-col rounded-lg border bg-panel transition-shadow {isActivePane
     ? 'border-rule-strong'
-    : 'border-rule'}"
+    : 'border-rule'} {flashed ? 'ring-2 ring-accent/80' : ''}"
 >
   <PaneTabBar
     paneId={pane.id}
@@ -739,7 +804,13 @@
           {onSetQnormExp}
           onSetOutlierSigma={(sigma) => onSetDatasetOutlierSigma(analyticsDataset.id, sigma)}
           {onZoomToFrame}
-          onOpenGraph={(datasetId, split) => onOpenGraphTab(datasetId, split)}
+          onOpenGraph={(datasetId, duplicate) => {
+            if (onFocusOrOpenGraphTab) {
+              onFocusOrOpenGraphTab(datasetId, Boolean(duplicate));
+            } else {
+              onOpenGraphTab(datasetId, Boolean(duplicate));
+            }
+          }}
         />
       {:else}
         <div
@@ -799,7 +870,7 @@
             data-drop-zone-overlay={dropZone}
             class="rounded-full border border-accent/60 bg-raised/95 px-2.5 py-1 text-[11px] font-medium text-fg shadow-md"
           >
-            {DROP_ZONE_LABELS[dropZone]}
+            {dropZone === 'center' && tabDrag.current?.kind === 'pane' ? 'Merge into pane' : DROP_ZONE_LABELS[dropZone]}
           </span>
         </div>
       </div>

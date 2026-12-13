@@ -83,7 +83,7 @@ import App from '../../App.svelte';
 import { GLOBAL_CHART_SYNC_GROUP } from '../echarts';
 import { MIN_VERTICAL_ROW_HEIGHT, SPLIT_GUTTER_PX } from '../layoutTree';
 import { WorkspaceStore } from '../store/workspace.svelte';
-import { EDITOR_TAB_DRAG_MIME, tabDrag } from '../tabDrag.svelte';
+import { EDITOR_PANE_DRAG_MIME, EDITOR_TAB_DRAG_MIME, tabDrag } from '../tabDrag.svelte';
 import type { GraphTab, LayoutSplitNode } from '../types';
 import { buildShareFragment, extractSharePayloadFromUrl } from '../urlShare';
 import { decodeSharePayload, initWasmFromBytes } from '../wasm/client';
@@ -1013,5 +1013,69 @@ describe('DashboardView integration', () => {
     expect((store.layoutTree as LayoutSplitNode).orientation).toBe('horizontal');
     expect(store.panes[1].tabs.map((tab) => tab.id)).toEqual([draggedTabId]);
     expect(container.querySelector('[data-right-drop-zone]')).toBeNull();
+  });
+
+  it('supports pane-group dragging to outer columns & bottom stack and smart Open Graph focus/flash', () => {
+    const store = new WorkspaceStore();
+    store.loadDemoDatasets();
+
+    const container = render(DashboardView, { store, onAddFiles: vi.fn() });
+
+    const pane0Id = store.panes[0].id;
+    const pane1Id = store.panes[1].id;
+    const ds0Id = store.datasets[0].id;
+
+    // Add a second tab to pane0 so it is a multi-tab pane group.
+    store.openAnalyticsTab(ds0Id, pane0Id);
+    flushSync();
+    const pane0TabIds = store.panes[0].tabs.map((tab) => tab.id);
+    expect(pane0TabIds).toHaveLength(2);
+
+    // Start pane-group drag from pane0's top-left handle.
+    const handle = container.querySelector<HTMLButtonElement>(`[data-pane-drag-handle="${pane0Id}"]`)!;
+    expect(handle).not.toBeNull();
+    const dragStart = new Event('dragstart', { bubbles: true, cancelable: true }) as DragEvent;
+    Object.defineProperty(dragStart, 'dataTransfer', {
+      value: { effectAllowed: '', setData: vi.fn() },
+    });
+    handle.dispatchEvent(dragStart);
+    flushSync();
+
+    // Outer left/right drop zones and bottom drop zone appear.
+    const rightZone = container.querySelector<HTMLDivElement>('[data-right-drop-zone]')!;
+    expect(rightZone).not.toBeNull();
+
+    const panePayload = JSON.stringify({ paneId: pane0Id });
+    const paneDataTransfer = {
+      types: [EDITOR_PANE_DRAG_MIME],
+      getData: (mime: string) => (mime === EDITOR_PANE_DRAG_MIME ? panePayload : ''),
+    };
+
+    const dropRight = new Event('drop', { bubbles: true, cancelable: true }) as DragEvent;
+    Object.defineProperty(dropRight, 'dataTransfer', { value: paneDataTransfer });
+    rightZone.dispatchEvent(dropRight);
+    flushSync();
+
+    // Entire pane0 (both tabs) moved into a right column.
+    expect(store.paneOrientation).toBe('horizontal');
+    expect(store.panes.map((pane) => pane.id)).toEqual([pane1Id, pane0Id]);
+    expect(store.panes[1].tabs.map((tab) => tab.id)).toEqual(pane0TabIds);
+
+    // Open Analytics for ds0 on pane1 and click "Open Graph" -> focuses & flashes pane0's existing Graph tab!
+    store.openAnalyticsTab(ds0Id, pane1Id);
+    flushSync();
+    const totalTabsBefore = store.panes.reduce((sum, pane) => sum + pane.tabs.length, 0);
+
+    const openGraphBtn = container.querySelector<HTMLButtonElement>(
+      `[data-editor-pane="${pane1Id}"] [data-open-graph]`,
+    )!;
+    expect(openGraphBtn).not.toBeNull();
+    openGraphBtn.click();
+    flushSync();
+
+    expect(store.activePaneId).toBe(pane0Id);
+    expect(store.flashedPaneId).toBe(pane0Id);
+    expect(store.panes.reduce((sum, pane) => sum + pane.tabs.length, 0)).toBe(totalTabsBefore);
+    expect(container.querySelector(`[data-editor-pane="${pane0Id}"]`)?.getAttribute('data-pane-flashed')).toBe('true');
   });
 });

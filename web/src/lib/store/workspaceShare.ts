@@ -77,6 +77,87 @@ function clampIndex(index: number, length: number): number {
   return Math.max(0, Math.min(length - 1, Math.trunc(index)));
 }
 
+export function reorderList<T>(items: T[], fromIndex: number, toIndex: number): T[] {
+  if (items.length <= 1) return items;
+  const from = clampIndex(fromIndex, items.length);
+  const to = clampIndex(toIndex, items.length);
+  if (from === to) return items;
+
+  const copy = items.slice();
+  const [moved] = copy.splice(from, 1);
+  copy.splice(to, 0, moved);
+  return copy;
+}
+
+export function findPrimaryGraphTab(
+  panes: readonly EditorPaneState[],
+  datasetId: string,
+): { pane: EditorPaneState; tab: GraphTab } | null {
+  for (const pane of panes) {
+    for (const tab of pane.tabs) {
+      if (tab.kind === 'graph' && tab.datasetIds[0] === datasetId) {
+        return { pane, tab };
+      }
+    }
+  }
+
+  return null;
+}
+
+export function duplicateTabInPanes(
+  panes: readonly EditorPaneState[],
+  paneId: string,
+  tabId: string,
+  createTabId: () => string,
+): { panes: EditorPaneState[]; duplicated: EditorTab } | null {
+  const pane = panes.find((entry) => entry.id === paneId);
+  if (!pane) return null;
+
+  const sourceIndex = pane.tabs.findIndex((tab) => tab.id === tabId);
+  if (sourceIndex === -1) return null;
+
+  const source = pane.tabs[sourceIndex];
+  const duplicated: EditorTab =
+    source.kind === 'graph'
+      ? { ...source, id: createTabId(), title: `${source.title} copy`, datasetIds: [...source.datasetIds] }
+      : { ...source, id: createTabId(), title: `${source.title} copy` };
+
+  const nextTabs = pane.tabs.slice();
+  nextTabs.splice(sourceIndex + 1, 0, duplicated);
+  return {
+    duplicated,
+    panes: panes.map((entry) =>
+      entry.id === paneId ? { ...entry, tabs: nextTabs, activeTabId: duplicated.id } : entry,
+    ),
+  };
+}
+
+export function toggleOverlayInPanes(
+  panes: readonly EditorPaneState[],
+  paneId: string,
+  tabId: string,
+  datasetId: string,
+): EditorPaneState[] | null {
+  const target = panes.find((pane) => pane.id === paneId)?.tabs.find((tab) => tab.id === tabId);
+  if (!target || target.kind !== 'graph' || target.datasetIds[0] === datasetId) return null;
+
+  return panes.map((pane) =>
+    pane.id === paneId
+      ? {
+          ...pane,
+          tabs: pane.tabs.map((tab) => {
+            if (tab.id !== tabId || tab.kind !== 'graph') return tab;
+            const exists = tab.datasetIds.includes(datasetId);
+            const nextDatasetIds = exists
+              ? tab.datasetIds.filter((id) => id !== datasetId)
+              : [...tab.datasetIds, datasetId];
+            return { ...tab, datasetIds: nextDatasetIds };
+          }),
+        }
+      : pane,
+  );
+}
+
 export function offsetReportFrames(report: AnalyticsReport, frameOffset: number): AnalyticsReport {
   if (frameOffset === 0) {
     return report;

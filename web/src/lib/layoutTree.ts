@@ -655,3 +655,178 @@ export function closeTabInLayout(params: {
     activePaneId,
   };
 }
+
+export function dockPaneInLayout(params: {
+  panes: EditorPaneState[];
+  layoutTree: LayoutNode | null;
+  paneOrientation: PaneOrientation;
+  sourcePaneId: string;
+  targetPaneId: string;
+  direction: DropZoneDirection;
+  createSplitId: () => string;
+}): PaneLayoutMutationResult | null {
+  const { panes, layoutTree, paneOrientation, sourcePaneId, targetPaneId, direction, createSplitId } = params;
+  if (sourcePaneId === targetPaneId || panes.length <= 1) {
+    return null;
+  }
+
+  const sourcePane = panes.find((pane) => pane.id === sourcePaneId);
+  const targetPane = panes.find((pane) => pane.id === targetPaneId);
+  if (!sourcePane || !targetPane) {
+    return null;
+  }
+
+  const baseTree = layoutTree ?? createLeafNode(targetPaneId);
+  const prunedTree = removeLeafFromTree(baseTree, sourcePaneId);
+  if (prunedTree === null) {
+    return null;
+  }
+
+  const paneMap = new Map(panes.map((pane) => [pane.id, pane]));
+
+  if (direction === 'center') {
+    const mergedTabs = [...targetPane.tabs, ...sourcePane.tabs];
+    const nextActiveTabId =
+      sourcePane.activeTabId ?? sourcePane.tabs[0]?.id ?? targetPane.activeTabId ?? mergedTabs[0]?.id ?? null;
+    paneMap.delete(sourcePaneId);
+    paneMap.set(targetPaneId, { ...targetPane, tabs: mergedTabs, activeTabId: nextActiveTabId });
+
+    return {
+      layoutTree: prunedTree,
+      panes: collectOrderedPanes(prunedTree, paneMap),
+      paneOrientation: getRootOrientation(prunedTree, paneOrientation),
+      activePaneId: targetPaneId,
+    };
+  }
+
+  const orientation: PaneOrientation = direction === 'left' || direction === 'right' ? 'horizontal' : 'vertical';
+  const position: 'before' | 'after' = direction === 'left' || direction === 'top' ? 'before' : 'after';
+  const nextTree = splitLeafInTree(prunedTree, targetPaneId, sourcePaneId, orientation, position, createSplitId());
+
+  return {
+    layoutTree: nextTree,
+    panes: collectOrderedPanes(nextTree, paneMap),
+    paneOrientation: getRootOrientation(nextTree, orientation),
+    activePaneId: sourcePaneId,
+  };
+}
+
+export function dockPaneAtRootEdge(params: {
+  panes: EditorPaneState[];
+  layoutTree: LayoutNode | null;
+  sourcePaneId: string;
+  edge: 'bottom' | 'left' | 'right';
+  createSplitId: () => string;
+}): PaneLayoutMutationResult | null {
+  const { panes, layoutTree, sourcePaneId, edge, createSplitId } = params;
+  if (panes.length <= 1) {
+    return null;
+  }
+
+  const sourcePane = panes.find((pane) => pane.id === sourcePaneId);
+  if (!sourcePane) {
+    return null;
+  }
+
+  const baseTree = layoutTree ?? createLeafNode(sourcePaneId);
+  const prunedTree = removeLeafFromTree(baseTree, sourcePaneId);
+  if (prunedTree === null) {
+    return null;
+  }
+
+  const nextTree =
+    edge === 'bottom'
+      ? appendLeafToBottom(prunedTree, sourcePaneId, createSplitId())
+      : appendLeafToSide(prunedTree, sourcePaneId, edge, createSplitId());
+  const fallbackOrientation: PaneOrientation = edge === 'bottom' ? 'vertical' : 'horizontal';
+  const paneMap = new Map(panes.map((pane) => [pane.id, pane]));
+
+  return {
+    layoutTree: nextTree,
+    panes: collectOrderedPanes(nextTree, paneMap),
+    paneOrientation: getRootOrientation(nextTree, fallbackOrientation),
+    activePaneId: sourcePaneId,
+  };
+}
+
+export function mergeAllPanesIntoSingle(
+  panes: readonly EditorPaneState[],
+  activePane: EditorPaneState | null,
+): { layoutTree: LayoutNode; panes: EditorPaneState[]; activePaneId: string } | null {
+  if (panes.length <= 1) {
+    return null;
+  }
+
+  const anchorPane = activePane ?? panes[0];
+  const allTabs = panes.flatMap((pane) => pane.tabs);
+  const activeTabStillExists = allTabs.some((tab) => tab.id === anchorPane.activeTabId);
+  const mergedPane: EditorPaneState = {
+    id: anchorPane.id,
+    tabs: allTabs,
+    activeTabId: activeTabStillExists ? anchorPane.activeTabId : (allTabs[0]?.id ?? null),
+  };
+
+  return {
+    layoutTree: createLeafNode(mergedPane.id),
+    panes: [mergedPane],
+    activePaneId: mergedPane.id,
+  };
+}
+
+export function splitPaneInLayout(params: {
+  panes: readonly EditorPaneState[];
+  layoutTree: LayoutNode | null;
+  paneId: string;
+  orientation: PaneOrientation;
+  maxPanes: number;
+  createPaneId: () => string;
+  createSplitId: () => string;
+  createFallbackTab: (sourcePane: EditorPaneState) => EditorPaneState['tabs'][number] | null;
+}): (PaneLayoutMutationResult & { newPane: EditorPaneState }) | null {
+  const { panes, layoutTree, paneId, orientation, maxPanes, createPaneId, createSplitId, createFallbackTab } = params;
+  if (panes.length >= maxPanes) return null;
+
+  const sourcePane = panes.find((pane) => pane.id === paneId);
+  if (!sourcePane) return null;
+
+  let updatedSourcePane = sourcePane;
+  const newPaneTabs: EditorPaneState['tabs'] = [];
+
+  if (sourcePane.tabs.length > 1) {
+    const activeIdx = Math.max(
+      0,
+      sourcePane.tabs.findIndex((tab) => tab.id === sourcePane.activeTabId),
+    );
+    const movedTab = sourcePane.tabs[activeIdx];
+    const remaining = sourcePane.tabs.filter((tab) => tab.id !== movedTab.id);
+    const nextSourceActive = remaining[Math.min(activeIdx, remaining.length - 1)]?.id ?? null;
+
+    updatedSourcePane = { ...sourcePane, tabs: remaining, activeTabId: nextSourceActive };
+    newPaneTabs.push(movedTab);
+  } else {
+    const fallbackTab = createFallbackTab(sourcePane);
+    if (fallbackTab !== null) {
+      newPaneTabs.push(fallbackTab);
+    }
+  }
+
+  const newPane: EditorPaneState = {
+    id: createPaneId(),
+    tabs: newPaneTabs,
+    activeTabId: newPaneTabs[0]?.id ?? null,
+  };
+
+  const baseTree = layoutTree ?? createLeafNode(paneId);
+  const nextTree = splitLeafInTree(baseTree, paneId, newPane.id, orientation, 'after', createSplitId());
+  const paneMap = new Map(panes.map((pane) => [pane.id, pane]));
+  paneMap.set(sourcePane.id, updatedSourcePane);
+  paneMap.set(newPane.id, newPane);
+
+  return {
+    layoutTree: nextTree,
+    panes: collectOrderedPanes(nextTree, paneMap),
+    paneOrientation: orientation,
+    activePaneId: newPane.id,
+    newPane,
+  };
+}

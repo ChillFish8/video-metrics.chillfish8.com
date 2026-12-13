@@ -68,7 +68,7 @@ vi.mock('../exportChart', async (importOriginal) => {
   };
 });
 
-import { EDITOR_TAB_DRAG_MIME, tabDrag } from '../tabDrag.svelte';
+import { EDITOR_PANE_DRAG_MIME, EDITOR_TAB_DRAG_MIME, tabDrag } from '../tabDrag.svelte';
 import type { AnalyticsReport, EditorPaneState, EditorTab, GraphTab, WorkspaceDataset } from '../types';
 import { analyzeSeries, initWasmFromBytes } from '../wasm/client';
 import AnalyticsTabView from './AnalyticsTabView.svelte';
@@ -836,5 +836,125 @@ describe('EditorPane', () => {
     document.body.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
     flushSync();
     expect(tabBar.querySelector('[data-chart-settings-popover]')).toBeNull();
+  });
+
+  it('renders top-left pane-group drag handle, invokes onDockPane on pane drops, suppresses self-drop, and applies flash ring + scrollIntoView', () => {
+    const dataset = makeSsimu2Dataset('ds-a', 'clip-a.json', '#a78bfa');
+    const onDockPane = vi.fn();
+    const scrollIntoView = vi.fn();
+    const origScrollIntoView = HTMLElement.prototype.scrollIntoView;
+    HTMLElement.prototype.scrollIntoView = scrollIntoView;
+
+    try {
+      const pane: EditorPaneState = {
+        id: 'pane-target',
+        tabs: [makeGraphTab(['ds-a'], { id: 'tab-1', title: 'Clip A' })],
+        activeTabId: 'tab-1',
+      };
+
+      const container = render(EditorPane, {
+        pane,
+        paneIndex: 0,
+        paneCount: 2,
+        isActivePane: true,
+        flashed: true,
+        otherPanes: [{ id: 'pane-source', label: 'Pane 2' }],
+        datasets: [dataset],
+        frameCount: 240,
+        frameOffset: 0,
+        windowStart: 0,
+        windowEnd: 239,
+        fps: 24,
+        canSplit: true,
+        onFocusPane: vi.fn(),
+        onSelectTab: vi.fn(),
+        onOpenGraphTab: vi.fn(),
+        onOpenAnalyticsTab: vi.fn(),
+        onRenameTab: vi.fn(),
+        onDuplicateTab: vi.fn(),
+        onCloseTab: vi.fn(),
+        onReorderTabs: vi.fn(),
+        onMoveTabToPane: vi.fn(),
+        onReceiveExternalTab: vi.fn(),
+        onDockTab: vi.fn(),
+        onDockPane,
+        onSplitPane: vi.fn(),
+        onClosePane: vi.fn(),
+        onUpdateGraphTab: vi.fn(),
+        onSetMetric: vi.fn(),
+        onSetQnormExp: vi.fn(),
+        onSetOutlierSigma: vi.fn(),
+        onSetDatasetOutlierSigma: vi.fn(),
+        onToggleOverlay: vi.fn(),
+        onWindowChange: vi.fn(),
+        onZoomToFrame: vi.fn(),
+      });
+
+      const section = container.querySelector<HTMLElement>('[data-editor-pane="pane-target"]')!;
+      expect(section.getAttribute('data-pane-flashed')).toBe('true');
+      expect(section.className).toContain('ring-2');
+      expect(section.className).toContain('ring-accent/80');
+      expect(section.className).toContain('transition-shadow');
+      expect(scrollIntoView).toHaveBeenCalledWith({ behavior: 'smooth', block: 'nearest' });
+
+      const dragHandle = container.querySelector<HTMLButtonElement>('[data-pane-drag-handle="pane-target"]')!;
+      expect(dragHandle).not.toBeNull();
+      expect(dragHandle.getAttribute('aria-label')).toBe('Drag pane group');
+      expect(dragHandle.getAttribute('draggable')).toBe('true');
+
+      const setData = vi.fn();
+      const dragStart = new Event('dragstart', { bubbles: true, cancelable: true }) as DragEvent;
+      Object.defineProperty(dragStart, 'dataTransfer', {
+        value: { effectAllowed: '', setData },
+      });
+      dragHandle.dispatchEvent(dragStart);
+      expect(tabDrag.current).toEqual({ kind: 'pane', paneId: 'pane-target' });
+      expect(setData).toHaveBeenCalledWith(EDITOR_PANE_DRAG_MIME, JSON.stringify({ paneId: 'pane-target' }));
+
+      const body = container.querySelector<HTMLDivElement>('[data-editor-pane-body="pane-target"]')!;
+      vi.spyOn(body, 'getBoundingClientRect').mockReturnValue({
+        left: 0,
+        top: 0,
+        right: 400,
+        bottom: 200,
+        width: 400,
+        height: 200,
+        x: 0,
+        y: 0,
+        toJSON: () => ({}),
+      });
+
+      const makePaneDragEvent = (type: string, sourcePaneId: string, clientX: number, clientY: number): DragEvent => {
+        const event = new Event(type, { bubbles: true, cancelable: true }) as DragEvent;
+        const serialized = JSON.stringify({ paneId: sourcePaneId });
+        Object.defineProperty(event, 'clientX', { value: clientX });
+        Object.defineProperty(event, 'clientY', { value: clientY });
+        Object.defineProperty(event, 'dataTransfer', {
+          value: {
+            types: [EDITOR_PANE_DRAG_MIME],
+            getData: (mime: string) => (mime === EDITOR_PANE_DRAG_MIME ? serialized : ''),
+          },
+        });
+        return event;
+      };
+
+      // Self-drop shows no overlay and does not call onDockPane.
+      body.dispatchEvent(makePaneDragEvent('dragover', 'pane-target', 20, 100));
+      flushSync();
+      expect(container.querySelector('[data-drop-zone-overlay]')).toBeNull();
+
+      // External pane drag shows drop overlay and calls onDockPane on drop.
+      tabDrag.startPaneDrag('pane-source');
+      body.dispatchEvent(makePaneDragEvent('dragover', 'pane-source', 200, 100));
+      flushSync();
+      expect(container.querySelector('[data-drop-zone-overlay="center"]')?.textContent?.trim()).toBe('Merge into pane');
+
+      body.dispatchEvent(makePaneDragEvent('drop', 'pane-source', 200, 100));
+      flushSync();
+      expect(onDockPane).toHaveBeenCalledWith('pane-source', 'center');
+      expect(tabDrag.current).toBeNull();
+    } finally {
+      HTMLElement.prototype.scrollIntoView = origScrollIntoView;
+    }
   });
 });

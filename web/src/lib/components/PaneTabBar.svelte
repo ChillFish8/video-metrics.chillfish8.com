@@ -1,9 +1,9 @@
 <script lang="ts">
-  import { BarChart3, Check, Copy, LineChart, Pencil, Plus, X } from '@lucide/svelte';
+  import { BarChart3, Check, Copy, GripVertical, LineChart, Pencil, Plus, X } from '@lucide/svelte';
   import type { Snippet } from 'svelte';
 
   import { clickOutside } from '../clickOutside';
-  import { EDITOR_TAB_DRAG_MIME, tabDrag } from '../tabDrag.svelte';
+  import { EDITOR_PANE_DRAG_MIME, EDITOR_TAB_DRAG_MIME, tabDrag } from '../tabDrag.svelte';
   import type { EditorTab, WorkspaceDataset } from '../types';
   import IconButton from '../ui/IconButton.svelte';
 
@@ -78,7 +78,7 @@
       }
     }
 
-    if (tabDrag.current !== null) {
+    if (tabDrag.current !== null && tabDrag.current.kind === 'tab') {
       return {
         paneId: tabDrag.current.paneId,
         tabId: tabDrag.current.tabId,
@@ -90,7 +90,11 @@
   }
 
   function hasEditorTabDrag(event: DragEvent): boolean {
-    if (tabDrag.current !== null || draggedIndex !== null) {
+    if (tabDrag.current !== null) {
+      return tabDrag.current.kind === 'tab';
+    }
+
+    if (draggedIndex !== null) {
       return true;
     }
 
@@ -185,6 +189,15 @@
     }
   }
 
+  function handlePaneDragStart(event: DragEvent): void {
+    tabDrag.startPaneDrag(paneId);
+    if (event.dataTransfer) {
+      event.dataTransfer.effectAllowed = 'move';
+      event.dataTransfer.setData(EDITOR_PANE_DRAG_MIME, JSON.stringify({ paneId }));
+      event.dataTransfer.setData('text/plain', `Pane ${paneIndex + 1}`);
+    }
+  }
+
   function handleDragStart(event: DragEvent, tab: EditorTab, index: number): void {
     draggedIndex = index;
     tabDrag.begin({
@@ -210,8 +223,9 @@
     event.preventDefault();
     event.stopPropagation();
 
-    const sourcePaneId = tabDrag.current?.paneId ?? (draggedIndex !== null ? paneId : null);
-    const sourceIndex = tabDrag.current?.index ?? draggedIndex;
+    const activeTabDrag = tabDrag.current?.kind === 'tab' ? tabDrag.current : null;
+    const sourcePaneId = activeTabDrag?.paneId ?? (draggedIndex !== null ? paneId : null);
+    const sourceIndex = activeTabDrag?.index ?? draggedIndex;
     const edge = resolveTabDropEdge(event, event.currentTarget as HTMLElement, index, sourcePaneId, sourceIndex);
 
     dropTarget = { index, edge };
@@ -310,12 +324,28 @@
     ? 'ring-2 ring-accent/60 ring-inset'
     : ''}"
 >
+  <button
+    type="button"
+    data-pane-drag-handle={paneId}
+    draggable="true"
+    aria-label="Drag pane group"
+    title="Drag pane group"
+    ondragstart={handlePaneDragStart}
+    ondragend={handleDragEnd}
+    class="inline-flex size-6 shrink-0 cursor-grab items-center justify-center rounded text-hint transition-colors hover:bg-white/[0.06] hover:text-fg active:cursor-grabbing"
+  >
+    <GripVertical size={13} aria-hidden="true" />
+  </button>
+
   <div role="tablist" aria-label="Pane {paneIndex + 1} tabs" class="flex min-w-0 flex-1 flex-wrap items-center gap-1">
     {#each tabs as tab, index (tab.id)}
       {@const isActive = tab.id === activeTabId}
       {@const isEditing = editingTabId === tab.id}
       {@const isSelfTab =
-        (tabDrag.current !== null && tabDrag.current.paneId === paneId && tabDrag.current.index === index) ||
+        (tabDrag.current !== null &&
+          tabDrag.current.kind === 'tab' &&
+          tabDrag.current.paneId === paneId &&
+          tabDrag.current.index === index) ||
         draggedIndex === index}
       {@const showIndicator = dropTarget !== null && dropTarget.index === index && !isSelfTab}
 

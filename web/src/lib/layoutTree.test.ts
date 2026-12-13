@@ -13,6 +13,8 @@ import {
   countVerticalRows,
   createLeafNode,
   DEFAULT_ROW_HEIGHT_PX,
+  dockPaneAtRootEdge,
+  dockPaneInLayout,
   equalizeSplitRatios,
   findLeaf,
   getLayoutNodeRowKey,
@@ -30,7 +32,7 @@ import {
   splitLeafInTree,
   updateSplitRatio,
 } from './layoutTree';
-import type { LayoutSplitNode } from './types';
+import type { EditorPaneState, LayoutSplitNode } from './types';
 
 function makeSplitIdGenerator(): () => string {
   let nextId = 1;
@@ -257,5 +259,109 @@ describe('layoutTree', () => {
     expect(withLeftCol.first).toEqual({ kind: 'leaf', paneId: 'pane-4' });
     expect(withLeftCol.second).toEqual(withRightCol);
     expect(collectLeafPaneIds(withLeftCol)).toEqual(['pane-4', 'pane-1', 'pane-2', 'pane-3']);
+  });
+
+  it('docks entire pane groups to target pane edges, merges on center, and handles root edges with self/sole no-ops', () => {
+    const nextSplitId = makeSplitIdGenerator();
+    const makePane = (id: string, tabIds: string[]): EditorPaneState => ({
+      id,
+      tabs: tabIds.map((tabId) => ({ id: tabId, kind: 'analytics', title: tabId, datasetId: 'ds-1' })),
+      activeTabId: tabIds[0] ?? null,
+    });
+
+    const p1 = makePane('pane-1', ['t1', 't2']);
+    const p2 = makePane('pane-2', ['t3']);
+    const p3 = makePane('pane-3', ['t4', 't5']);
+
+    // Sole pane is always a no-op.
+    expect(
+      dockPaneInLayout({
+        panes: [p1],
+        layoutTree: createLeafNode('pane-1'),
+        paneOrientation: 'horizontal',
+        sourcePaneId: 'pane-1',
+        targetPaneId: 'pane-1',
+        direction: 'left',
+        createSplitId: nextSplitId,
+      }),
+    ).toBeNull();
+
+    expect(
+      dockPaneAtRootEdge({
+        panes: [p1],
+        layoutTree: createLeafNode('pane-1'),
+        sourcePaneId: 'pane-1',
+        edge: 'right',
+        createSplitId: nextSplitId,
+      }),
+    ).toBeNull();
+
+    const tree3 = buildBalancedSplitTree(['pane-1', 'pane-2', 'pane-3'], 'vertical', nextSplitId)!;
+
+    // Self-drop is a no-op.
+    expect(
+      dockPaneInLayout({
+        panes: [p1, p2, p3],
+        layoutTree: tree3,
+        paneOrientation: 'vertical',
+        sourcePaneId: 'pane-1',
+        targetPaneId: 'pane-1',
+        direction: 'right',
+        createSplitId: nextSplitId,
+      }),
+    ).toBeNull();
+
+    // Dock entire pane-1 (2 tabs) to right edge of pane-3.
+    const movedRight = dockPaneInLayout({
+      panes: [p1, p2, p3],
+      layoutTree: tree3,
+      paneOrientation: 'vertical',
+      sourcePaneId: 'pane-1',
+      targetPaneId: 'pane-3',
+      direction: 'right',
+      createSplitId: nextSplitId,
+    })!;
+    expect(movedRight.activePaneId).toBe('pane-1');
+    expect(movedRight.panes.map((pane) => pane.id)).toEqual(['pane-2', 'pane-3', 'pane-1']);
+    expect(movedRight.panes.find((pane) => pane.id === 'pane-1')?.tabs.map((tab) => tab.id)).toEqual(['t1', 't2']);
+
+    // Dock entire pane-1 to outer left column.
+    const dockedLeft = dockPaneAtRootEdge({
+      panes: movedRight.panes,
+      layoutTree: movedRight.layoutTree,
+      sourcePaneId: 'pane-1',
+      edge: 'left',
+      createSplitId: nextSplitId,
+    })!;
+    expect(dockedLeft.paneOrientation).toBe('horizontal');
+    expect((dockedLeft.layoutTree as LayoutSplitNode).first).toEqual({ kind: 'leaf', paneId: 'pane-1' });
+    expect(dockedLeft.panes.map((pane) => pane.id)).toEqual(['pane-1', 'pane-2', 'pane-3']);
+
+    // Dock entire pane-1 to full-width bottom row.
+    const dockedBottom = dockPaneAtRootEdge({
+      panes: dockedLeft.panes,
+      layoutTree: dockedLeft.layoutTree,
+      sourcePaneId: 'pane-1',
+      edge: 'bottom',
+      createSplitId: nextSplitId,
+    })!;
+    expect(dockedBottom.paneOrientation).toBe('vertical');
+    expect((dockedBottom.layoutTree as LayoutSplitNode).second).toEqual({ kind: 'leaf', paneId: 'pane-1' });
+    expect(dockedBottom.panes.map((pane) => pane.id)).toEqual(['pane-2', 'pane-3', 'pane-1']);
+
+    // Center drop merges all tabs from pane-1 into pane-2 and removes pane-1.
+    const merged = dockPaneInLayout({
+      panes: dockedBottom.panes,
+      layoutTree: dockedBottom.layoutTree,
+      paneOrientation: dockedBottom.paneOrientation,
+      sourcePaneId: 'pane-1',
+      targetPaneId: 'pane-2',
+      direction: 'center',
+      createSplitId: nextSplitId,
+    })!;
+    expect(merged.activePaneId).toBe('pane-2');
+    expect(merged.panes.map((pane) => pane.id)).toEqual(['pane-2', 'pane-3']);
+    expect(merged.panes[0].tabs.map((tab) => tab.id)).toEqual(['t3', 't1', 't2']);
+    expect(merged.panes[0].activeTabId).toBe('t1');
   });
 });

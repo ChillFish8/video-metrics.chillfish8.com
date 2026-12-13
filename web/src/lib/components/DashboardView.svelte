@@ -14,7 +14,7 @@
   } from '../layoutTree';
   import type { SavedSessionMetadata } from '../storage/sessionsDb';
   import { MAX_EDITOR_PANES, workspace, type WorkspaceStore } from '../store/workspace.svelte';
-  import { EDITOR_TAB_DRAG_MIME, tabDrag } from '../tabDrag.svelte';
+  import { EDITOR_PANE_DRAG_MIME, EDITOR_TAB_DRAG_MIME, tabDrag } from '../tabDrag.svelte';
   import Banner from '../ui/Banner.svelte';
   import IconButton from '../ui/IconButton.svelte';
   import DatasetDrawer from './DatasetDrawer.svelte';
@@ -96,6 +96,10 @@
     const activeDrag = tabDrag.current;
     if (activeDrag === null) {
       return false;
+    }
+
+    if (activeDrag.kind === 'pane') {
+      return store.panes.length > 1;
     }
 
     const willPruneSource = activeDrag.sourceTabCount <= 1;
@@ -197,16 +201,31 @@
       return false;
     }
 
-    return Array.from(types).includes(EDITOR_TAB_DRAG_MIME);
+    const typeList = Array.from(types);
+    return typeList.includes(EDITOR_TAB_DRAG_MIME) || typeList.includes(EDITOR_PANE_DRAG_MIME);
   }
 
-  function parseDropPayload(event: DragEvent): { paneId: string; tabId: string } | null {
+  function parseDropPayload(
+    event: DragEvent,
+  ): { kind: 'pane'; paneId: string } | { kind: 'tab'; paneId: string; tabId: string } | null {
+    const rawPane = event.dataTransfer?.getData(EDITOR_PANE_DRAG_MIME);
+    if (rawPane) {
+      try {
+        const parsed = JSON.parse(rawPane) as { paneId?: unknown };
+        if (typeof parsed.paneId === 'string') {
+          return { kind: 'pane', paneId: parsed.paneId };
+        }
+      } catch {
+        // Fall through to tab payload or shared drag state.
+      }
+    }
+
     const raw = event.dataTransfer?.getData(EDITOR_TAB_DRAG_MIME);
     if (raw) {
       try {
         const parsed = JSON.parse(raw) as { paneId?: unknown; tabId?: unknown };
         if (typeof parsed.paneId === 'string' && typeof parsed.tabId === 'string') {
-          return { paneId: parsed.paneId, tabId: parsed.tabId };
+          return { kind: 'tab', paneId: parsed.paneId, tabId: parsed.tabId };
         }
       } catch {
         // Fall through to shared drag state.
@@ -214,7 +233,12 @@
     }
 
     if (tabDrag.current !== null) {
+      if (tabDrag.current.kind === 'pane') {
+        return { kind: 'pane', paneId: tabDrag.current.paneId };
+      }
+
       return {
+        kind: 'tab',
         paneId: tabDrag.current.paneId,
         tabId: tabDrag.current.tabId,
       };
@@ -256,7 +280,11 @@
 
     const payload = parseDropPayload(event);
     if (payload !== null) {
-      store.dockTabToBottom(payload.paneId, payload.tabId);
+      if (payload.kind === 'pane') {
+        store.dockPaneToBottom(payload.paneId);
+      } else {
+        store.dockTabToBottom(payload.paneId, payload.tabId);
+      }
     }
 
     tabDrag.end();
@@ -303,7 +331,11 @@
 
     const payload = parseDropPayload(event);
     if (payload !== null) {
-      store.dockTabToSide(payload.paneId, payload.tabId, side);
+      if (payload.kind === 'pane') {
+        store.dockPaneToSide(payload.paneId, side);
+      } else {
+        store.dockTabToSide(payload.paneId, payload.tabId, side);
+      }
     }
 
     tabDrag.end();
@@ -558,6 +590,7 @@
             {panesById}
             paneCount={store.panes.length}
             activePaneId={store.activePane?.id ?? null}
+            flashedPaneId={store.flashedPaneId}
             {otherPanesFor}
             datasets={store.datasets}
             frameCount={store.frameCount}
@@ -574,6 +607,8 @@
             onSelectTab={(paneId, tabId) => store.selectTab(paneId, tabId)}
             onOpenGraphTab={(paneId, datasetId, split) =>
               store.openGraphTab(datasetId, paneId, [], split ? store.paneOrientation : undefined)}
+            onFocusOrOpenGraphTab={(paneId, datasetId, duplicate) =>
+              store.focusOrOpenGraphTab(datasetId, paneId, duplicate)}
             onOpenAnalyticsTab={(paneId, datasetId, split) =>
               store.openAnalyticsTab(datasetId, paneId, split ? store.paneOrientation : undefined)}
             onRenameTab={(paneId, tabId, title) => store.renameTab(paneId, tabId, title)}
@@ -585,6 +620,8 @@
               store.moveTabToPane(fromPaneId, tabId, toPaneId, targetIndex)}
             onDockTab={(fromPaneId, tabId, targetPaneId, direction) =>
               store.dockTabToPane(fromPaneId, tabId, targetPaneId, direction)}
+            onDockPane={(sourcePaneId, targetPaneId, direction) =>
+              store.dockPaneToPane(sourcePaneId, targetPaneId, direction)}
             onSplitPane={(paneId, orientation) => store.splitPane(paneId, orientation)}
             onClosePane={(paneId) => store.closePane(paneId)}
             onUpdateGraphTab={(paneId, tabId, patch) => store.updateGraphTab(paneId, tabId, patch)}
@@ -644,7 +681,7 @@
             ? 'border-accent/70 bg-raised/95 text-fg shadow-md'
             : 'border-accent/40 bg-panel/80 text-muted'}"
         >
-          Drop tab here to stack below
+          {tabDrag.current?.kind === 'pane' ? 'Drop pane group here to stack below' : 'Drop tab here to stack below'}
         </span>
       {/if}
     </div>
