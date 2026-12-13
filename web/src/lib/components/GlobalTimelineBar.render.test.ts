@@ -146,7 +146,7 @@ describe('GlobalTimelineBar', () => {
 });
 
 describe('HighlightsPopover', () => {
-  it('renders wider 32rem popover with inline label input, visible frame range badge, and OKLCH hue slider', () => {
+  it('renders single-row popover with inline label input, frame range jump button, and click-swatch OKLCH hue slider', () => {
     const onUpdateRange = vi.fn();
     const onZoomToRange = vi.fn();
 
@@ -165,7 +165,7 @@ describe('HighlightsPopover', () => {
 
     const popover = container.querySelector<HTMLElement>('[data-highlights-popover]');
     expect(popover).not.toBeNull();
-    expect(popover?.className).toContain('w-[32rem]');
+    expect(popover?.className).toContain('w-[36rem]');
 
     const labelInput = container.querySelector<HTMLInputElement>('[data-highlight-label-input="0"]');
     expect(labelInput).not.toBeNull();
@@ -173,12 +173,18 @@ describe('HighlightsPopover', () => {
 
     const zoomBadge = container.querySelector<HTMLButtonElement>('[data-highlight-zoom="0"]');
     expect(zoomBadge?.textContent).toContain('F120–F240');
-    expect(zoomBadge?.textContent).toContain('(121f)');
     expect(zoomBadge?.textContent).toContain(formatTimecode(120 / 24));
 
+    labelInput!.focus();
     labelInput!.value = 'Dark scene';
     labelInput!.dispatchEvent(new Event('input', { bubbles: true }));
+    labelInput!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    flushSync();
     expect(onUpdateRange).toHaveBeenLastCalledWith(0, { label: 'Dark scene' });
+
+    expect(container.querySelector('[data-highlight-hue-slider="0"]')).toBeNull();
+    container.querySelector<HTMLButtonElement>('[data-highlight-color-swatch="0"]')?.click();
+    flushSync();
 
     const hueSlider = container.querySelector<HTMLInputElement>('[data-highlight-hue-slider="0"]');
     expect(hueSlider).not.toBeNull();
