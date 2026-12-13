@@ -156,3 +156,131 @@ export function formatFrameLabel(frame: number, fps: number | null): string {
 
   return `frame ${frame}`;
 }
+
+export type TimelineInputMode = 'frame' | 'time';
+
+export interface WindowInputParseOptions {
+  mode: TimelineInputMode;
+  fps: number | null;
+}
+
+const HMS_PATTERN = /^(\d+):(\d{1,2}):(\d{1,2}(?:\.\d+)?)$/;
+const MS_PATTERN = /^(\d+):(\d{1,2}(?:\.\d+)?)$/;
+const SUFFIXED_SECONDS_PATTERN = /^(\d+(?:\.\d+)?)(?:s|sec)$/i;
+const PLAIN_NUMBER_PATTERN = /^\d+(?:\.\d+)?$/;
+const PLAIN_INTEGER_PATTERN = /^\d+$/;
+const EXPLICIT_FRAME_PATTERN = /^(?:[f#](\d+)|(\d+)f)$/i;
+
+/** Parses `HH:MM:SS(.mmm)`, `MM:SS(.mmm)`, `<num>s`, or plain non-negative seconds. */
+export function parseTimecodeToSeconds(raw: string): number | null {
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) return null;
+
+  const hmsMatch = HMS_PATTERN.exec(trimmed);
+  if (hmsMatch !== null) {
+    const hours = Number.parseInt(hmsMatch[1], 10);
+    const minutes = Number.parseInt(hmsMatch[2], 10);
+    const seconds = Number.parseFloat(hmsMatch[3]);
+    if (minutes >= 60 || seconds >= 60 || !Number.isFinite(seconds)) {
+      return null;
+    }
+
+    const total = hours * 3600 + minutes * 60 + seconds;
+    return Number.isFinite(total) ? total : null;
+  }
+
+  const msMatch = MS_PATTERN.exec(trimmed);
+  if (msMatch !== null) {
+    const minutes = Number.parseInt(msMatch[1], 10);
+    const seconds = Number.parseFloat(msMatch[2]);
+    if (seconds >= 60 || !Number.isFinite(seconds)) {
+      return null;
+    }
+
+    const total = minutes * 60 + seconds;
+    return Number.isFinite(total) ? total : null;
+  }
+
+  const suffixedMatch = SUFFIXED_SECONDS_PATTERN.exec(trimmed);
+  if (suffixedMatch !== null) {
+    const seconds = Number.parseFloat(suffixedMatch[1]);
+    return Number.isFinite(seconds) && seconds >= 0 ? seconds : null;
+  }
+
+  if (PLAIN_NUMBER_PATTERN.test(trimmed)) {
+    const seconds = Number.parseFloat(trimmed);
+    return Number.isFinite(seconds) && seconds >= 0 ? seconds : null;
+  }
+
+  return null;
+}
+
+/**
+ * Parses a timeline start/end input into a display frame number.
+ *
+ * Explicit timestamps (`HH:MM:SS(.mmm)`, `MM:SS(.mmm)`, `<num>s`) work in both modes when `fps` is valid.
+ * Explicit frame syntax (`f<int>`, `#<int>`, `<int>f`) works in both modes regardless of `fps`.
+ */
+export function parseWindowInput(raw: string, options: WindowInputParseOptions): number | null {
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) return null;
+
+  const frameMatch = EXPLICIT_FRAME_PATTERN.exec(trimmed);
+  if (frameMatch !== null) {
+    const digits = frameMatch[1] ?? frameMatch[2];
+    const parsedFrame = Number.parseInt(digits, 10);
+    return Number.isFinite(parsedFrame) ? parsedFrame : null;
+  }
+
+  const hasFps = options.fps != null && Number.isFinite(options.fps) && options.fps > 0;
+  const isExplicitTimestamp = trimmed.includes(':') || /(?:s|sec)$/i.test(trimmed);
+
+  if (isExplicitTimestamp) {
+    if (!hasFps) return null;
+
+    const seconds = parseTimecodeToSeconds(trimmed);
+    if (seconds === null) return null;
+
+    return Math.round(seconds * options.fps!);
+  }
+
+  if (options.mode === 'time') {
+    if (!hasFps) return null;
+
+    const seconds = parseTimecodeToSeconds(trimmed);
+    if (seconds === null) return null;
+
+    return Math.round(seconds * options.fps!);
+  }
+
+  if (!PLAIN_INTEGER_PATTERN.test(trimmed)) return null;
+
+  const parsedFrame = Number.parseInt(trimmed, 10);
+  return Number.isFinite(parsedFrame) ? parsedFrame : null;
+}
+
+/** Formats a compact duration label like `2.08s` or `1m 23.5s`. */
+export function formatDurationShort(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds < 0) return '0.00s';
+
+  if (seconds < 60) {
+    return `${seconds.toFixed(2)}s`;
+  }
+
+  if (seconds < 3600) {
+    const totalTenths = Math.round(seconds * 10);
+    const minutes = Math.floor(totalTenths / 600);
+    if (minutes < 60) {
+      const remSeconds = (totalTenths % 600) / 10;
+      return `${minutes}m ${remSeconds.toFixed(1)}s`;
+    }
+  }
+
+  const totalSec = Math.round(seconds);
+  const hours = Math.floor(totalSec / 3600);
+  const remMin = Math.floor((totalSec % 3600) / 60);
+  const remSec = totalSec % 60;
+  const minText = String(remMin).padStart(2, '0');
+  const secText = String(remSec).padStart(2, '0');
+  return `${hours}h ${minText}m ${secText}s`;
+}

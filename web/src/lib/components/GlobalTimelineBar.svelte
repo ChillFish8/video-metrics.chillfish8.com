@@ -1,5 +1,11 @@
 <script lang="ts">
-  import { formatFrameLabel, formatTimecode } from '../metricScale';
+  import {
+    formatDurationShort,
+    formatFrameLabel,
+    formatTimecode,
+    parseWindowInput,
+    type TimelineInputMode,
+  } from '../metricScale';
   import Button from '../ui/Button.svelte';
 
   interface Props {
@@ -22,6 +28,11 @@
     onResetWindow,
   }: Props = $props();
 
+  let inputMode = $state<TimelineInputMode>('frame');
+
+  const hasFps = $derived(fps != null && Number.isFinite(fps) && fps > 0);
+  const effectiveInputMode = $derived<TimelineInputMode>(hasFps ? inputMode : 'frame');
+
   const maxLocalFrame = $derived(Math.max(frameCount - 1, 0));
   const clampedStart = $derived(Math.max(0, Math.min(maxLocalFrame, Math.floor(windowStart))));
   const clampedEnd = $derived(Math.max(clampedStart, Math.min(maxLocalFrame, Math.ceil(windowEnd))));
@@ -36,14 +47,24 @@
   const rightPct = $derived(maxLocalFrame > 0 ? (clampedEnd / maxLocalFrame) * 100 : 100);
   const startThumbOnTop = $derived(clampedStart >= maxLocalFrame || (clampedStart >= clampedEnd && clampedStart > 0));
 
-  const timecodeRange = $derived.by(() => {
-    if (fps == null || !Number.isFinite(fps) || fps <= 0) return null;
-    return `${formatTimecode(displayStart / fps)} – ${formatTimecode(displayEnd / fps)}`;
+  const timecodeReadout = $derived.by(() => {
+    if (!hasFps || fps == null) return null;
+    const startTc = formatTimecode(displayStart / fps);
+    const endTc = formatTimecode(displayEnd / fps);
+    const duration = formatDurationShort(selectedCount / fps);
+    return `${startTc} – ${endTc} (${duration})`;
   });
+
+  const inputTooltip = $derived(hasFps ? 'Frame number or timestamp (MM:SS.mmm, HH:MM:SS.mmm, 83.5s)' : 'Frame number');
 
   let startDraft = $state('');
   let endDraft = $state('');
   let trackEl: HTMLDivElement | undefined = $state();
+  let startInputEl: HTMLInputElement | undefined = $state();
+  let endInputEl: HTMLInputElement | undefined = $state();
+
+  let skipNextStartBlur = false;
+  let skipNextEndBlur = false;
 
   let dragState: {
     pointerId: number;
@@ -52,18 +73,46 @@
     span: number;
   } | null = null;
 
+  function formatBoundValue(displayFrame: number): string {
+    if (effectiveInputMode === 'time' && hasFps && fps != null) {
+      return formatTimecode(displayFrame / fps);
+    }
+    return String(displayFrame);
+  }
+
+  function syncStartDraft(value: string): void {
+    startDraft = value;
+    if (startInputEl != null && startInputEl.value !== value) {
+      startInputEl.value = value;
+    }
+  }
+
+  function syncEndDraft(value: string): void {
+    endDraft = value;
+    if (endInputEl != null && endInputEl.value !== value) {
+      endInputEl.value = value;
+    }
+  }
+
   $effect(() => {
-    startDraft = String(displayStart);
+    void effectiveInputMode;
+    void fps;
+    syncStartDraft(formatBoundValue(displayStart));
   });
 
   $effect(() => {
-    endDraft = String(displayEnd);
+    void effectiveInputMode;
+    void fps;
+    syncEndDraft(formatBoundValue(displayEnd));
   });
 
   function commitStartDraft(): void {
-    const parsed = Number.parseInt(String(startDraft).trim(), 10);
-    if (!Number.isFinite(parsed)) {
-      startDraft = String(displayStart);
+    const parsed = parseWindowInput(startDraft, {
+      mode: effectiveInputMode,
+      fps: hasFps ? fps : null,
+    });
+    if (parsed === null) {
+      syncStartDraft(formatBoundValue(displayStart));
       return;
     }
 
@@ -71,8 +120,8 @@
     const nextStartLocal = clampedDisplay - frameOffset;
     const nextEndLocal = Math.max(nextStartLocal, clampedEnd);
 
-    startDraft = String(frameOffset + nextStartLocal);
-    endDraft = String(frameOffset + nextEndLocal);
+    syncStartDraft(formatBoundValue(frameOffset + nextStartLocal));
+    syncEndDraft(formatBoundValue(frameOffset + nextEndLocal));
 
     if (nextStartLocal !== clampedStart || nextEndLocal !== clampedEnd) {
       onWindowChange(nextStartLocal, nextEndLocal);
@@ -80,9 +129,12 @@
   }
 
   function commitEndDraft(): void {
-    const parsed = Number.parseInt(String(endDraft).trim(), 10);
-    if (!Number.isFinite(parsed)) {
-      endDraft = String(displayEnd);
+    const parsed = parseWindowInput(endDraft, {
+      mode: effectiveInputMode,
+      fps: hasFps ? fps : null,
+    });
+    if (parsed === null) {
+      syncEndDraft(formatBoundValue(displayEnd));
       return;
     }
 
@@ -90,18 +142,62 @@
     const nextEndLocal = clampedDisplay - frameOffset;
     const nextStartLocal = Math.min(clampedStart, nextEndLocal);
 
-    startDraft = String(frameOffset + nextStartLocal);
-    endDraft = String(frameOffset + nextEndLocal);
+    syncStartDraft(formatBoundValue(frameOffset + nextStartLocal));
+    syncEndDraft(formatBoundValue(frameOffset + nextEndLocal));
 
     if (nextStartLocal !== clampedStart || nextEndLocal !== clampedEnd) {
       onWindowChange(nextStartLocal, nextEndLocal);
     }
   }
 
+  function handleStartInput(event: Event): void {
+    skipNextStartBlur = false;
+    startDraft = (event.currentTarget as HTMLInputElement).value;
+  }
+
+  function handleEndInput(event: Event): void {
+    skipNextEndBlur = false;
+    endDraft = (event.currentTarget as HTMLInputElement).value;
+  }
+
+  function handleStartChange(): void {
+    if (skipNextStartBlur) return;
+    commitStartDraft();
+  }
+
+  function handleEndChange(): void {
+    if (skipNextEndBlur) return;
+    commitEndDraft();
+  }
+
+  function handleStartBlur(): void {
+    if (skipNextStartBlur) {
+      skipNextStartBlur = false;
+      return;
+    }
+    commitStartDraft();
+  }
+
+  function handleEndBlur(): void {
+    if (skipNextEndBlur) {
+      skipNextEndBlur = false;
+      return;
+    }
+    commitEndDraft();
+  }
+
   function handleStartKeydown(event: KeyboardEvent): void {
     if (event.key === 'Enter') {
       event.preventDefault();
       commitStartDraft();
+      return;
+    }
+
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      skipNextStartBlur = true;
+      syncStartDraft(formatBoundValue(displayStart));
+      (event.currentTarget as HTMLInputElement).blur();
     }
   }
 
@@ -109,6 +205,14 @@
     if (event.key === 'Enter') {
       event.preventDefault();
       commitEndDraft();
+      return;
+    }
+
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      skipNextEndBlur = true;
+      syncEndDraft(formatBoundValue(displayEnd));
+      (event.currentTarget as HTMLInputElement).blur();
     }
   }
 
@@ -178,52 +282,109 @@
 
 <div
   data-global-timeline
-  class="flex flex-wrap items-center gap-3 border-b border-rule bg-panel/80 px-4 py-1.5 text-xs"
+  class="flex shrink-0 flex-wrap items-center gap-3 border-b border-rule bg-panel/90 px-4 py-1.5 text-xs"
 >
   <div class="flex shrink-0 items-center gap-1.5">
     <span class="text-[11px] font-medium tracking-wide text-muted uppercase">Window</span>
+
+    {#if hasFps}
+      <div
+        data-timeline-input-mode
+        role="group"
+        aria-label="Timeline input mode"
+        class="inline-flex items-center rounded border border-rule bg-well p-0.5 text-[10px]"
+      >
+        <button
+          type="button"
+          data-input-mode="frame"
+          aria-pressed={effectiveInputMode === 'frame'}
+          onclick={() => (inputMode = 'frame')}
+          class="rounded-sm border px-1.5 py-0.5 leading-none transition-colors {effectiveInputMode === 'frame'
+            ? 'border-rule-strong bg-raised text-fg'
+            : 'border-transparent text-muted hover:text-fg'}"
+        >
+          Frame
+        </button>
+        <button
+          type="button"
+          data-input-mode="time"
+          aria-pressed={effectiveInputMode === 'time'}
+          onclick={() => (inputMode = 'time')}
+          class="rounded-sm border px-1.5 py-0.5 leading-none transition-colors {effectiveInputMode === 'time'
+            ? 'border-rule-strong bg-raised text-fg'
+            : 'border-transparent text-muted hover:text-fg'}"
+        >
+          Time
+        </button>
+      </div>
+    {/if}
+
     <input
-      type="number"
+      bind:this={startInputEl}
+      type="text"
+      inputmode="decimal"
+      spellcheck={false}
       aria-label="Window start frame"
+      title={inputTooltip}
       data-window-start-input
       min={displayMin}
       max={displayMax}
-      step={1}
       value={startDraft}
-      oninput={(event) => (startDraft = event.currentTarget.value)}
-      onchange={commitStartDraft}
-      onblur={commitStartDraft}
+      onfocus={() => (skipNextStartBlur = false)}
+      oninput={handleStartInput}
+      onchange={handleStartChange}
+      onblur={handleStartBlur}
       onkeydown={handleStartKeydown}
-      class="h-6 w-20 rounded border border-rule-strong bg-well px-1.5 font-mono text-[11px] text-fg tabular-nums focus:border-accent focus:outline-none"
+      class="h-6 rounded border border-rule-strong bg-well px-1.5 font-data text-[11px] text-fg focus:border-accent focus:outline-none {effectiveInputMode ===
+      'time'
+        ? 'w-26'
+        : 'w-20'}"
     />
     <span class="text-hint">–</span>
     <input
-      type="number"
+      bind:this={endInputEl}
+      type="text"
+      inputmode="decimal"
+      spellcheck={false}
       aria-label="Window end frame"
+      title={inputTooltip}
       data-window-end-input
       min={displayMin}
       max={displayMax}
-      step={1}
       value={endDraft}
-      oninput={(event) => (endDraft = event.currentTarget.value)}
-      onchange={commitEndDraft}
-      onblur={commitEndDraft}
+      onfocus={() => (skipNextEndBlur = false)}
+      oninput={handleEndInput}
+      onchange={handleEndChange}
+      onblur={handleEndBlur}
       onkeydown={handleEndKeydown}
-      class="h-6 w-20 rounded border border-rule-strong bg-well px-1.5 font-mono text-[11px] text-fg tabular-nums focus:border-accent focus:outline-none"
+      class="h-6 rounded border border-rule-strong bg-well px-1.5 font-data text-[11px] text-fg focus:border-accent focus:outline-none {effectiveInputMode ===
+      'time'
+        ? 'w-26'
+        : 'w-20'}"
     />
   </div>
 
   <div
     bind:this={trackEl}
     data-timeline-slider
-    class="timeline-slider relative flex h-6 min-w-40 flex-1 items-center select-none"
+    data-timeline-well
+    class="timeline-slider relative flex h-6 min-w-44 flex-1 items-center rounded-[4px] border border-rule-strong bg-well select-none"
   >
-    <div class="h-1.5 w-full rounded-full bg-well ring-1 ring-rule-strong"></div>
+    <div class="pointer-events-none absolute inset-y-1 left-1/4 w-px bg-white/[0.06]"></div>
+    <div class="pointer-events-none absolute inset-y-1 left-1/2 w-px bg-white/[0.06]"></div>
+    <div class="pointer-events-none absolute inset-y-1 left-3/4 w-px bg-white/[0.06]"></div>
+
+    <span class="pointer-events-none absolute left-1.5 font-data text-[9px] text-hint/70">
+      {formatBoundValue(displayMin)}
+    </span>
+    <span class="pointer-events-none absolute right-1.5 font-data text-[9px] text-hint/70">
+      {formatBoundValue(displayMax)}
+    </span>
 
     <div
       data-timeline-active-bar
       role="presentation"
-      class="absolute h-2.5 rounded-full bg-white/25 transition-colors hover:bg-white/35 {isFullRange
+      class="absolute inset-y-0 border-x border-y border-x-accent/70 border-y-accent/45 bg-accent/[0.14] transition-colors hover:bg-accent/[0.22] {isFullRange
         ? 'cursor-default'
         : 'cursor-grab active:cursor-grabbing'}"
       style:left="{leftPct}%"
@@ -262,11 +423,11 @@
   </div>
 
   <div class="flex shrink-0 items-center gap-2.5">
-    <div data-window-readout class="flex items-center gap-2 font-mono text-[11px] text-muted tabular-nums">
+    <div data-window-readout class="flex items-center gap-2 font-data text-[11px] text-muted">
       <span>{selectedCount} / {frameCount}f</span>
-      {#if timecodeRange !== null}
+      {#if timecodeReadout !== null}
         <span class="text-hint">·</span>
-        <span>{timecodeRange}</span>
+        <span>{timecodeReadout}</span>
       {/if}
     </div>
 
@@ -301,13 +462,13 @@
   }
 
   .timeline-range::-webkit-slider-runnable-track {
-    height: 6px;
+    height: 22px;
     background: transparent;
     border: none;
   }
 
   .timeline-range::-moz-range-track {
-    height: 6px;
+    height: 22px;
     background: transparent;
     border: none;
   }
@@ -316,32 +477,40 @@
     -webkit-appearance: none;
     appearance: none;
     pointer-events: auto;
-    width: 12px;
-    height: 12px;
-    margin-top: -3px;
-    border-radius: 9999px;
-    background: var(--color-fg, #ededef);
-    border: 2px solid var(--color-well, #08080a);
-    box-shadow: 0 0 0 1px rgb(255 255 255 / 0.28);
+    width: 7px;
+    height: 22px;
+    margin-top: 0;
+    border-radius: 2px;
+    background: var(--color-accent, #a78bfa);
+    border: 1px solid var(--color-well, #08080a);
+    box-shadow: 0 0 0 1px rgb(167 139 250 / 0.45);
     cursor: ew-resize;
   }
 
   .timeline-range::-moz-range-thumb {
     pointer-events: auto;
-    width: 12px;
-    height: 12px;
-    border-radius: 9999px;
-    background: var(--color-fg, #ededef);
-    border: 2px solid var(--color-well, #08080a);
-    box-shadow: 0 0 0 1px rgb(255 255 255 / 0.28);
+    width: 7px;
+    height: 22px;
+    border-radius: 2px;
+    background: var(--color-accent, #a78bfa);
+    border: 1px solid var(--color-well, #08080a);
+    box-shadow: 0 0 0 1px rgb(167 139 250 / 0.45);
     cursor: ew-resize;
   }
 
+  .timeline-range:hover::-webkit-slider-thumb {
+    background: var(--color-accent-strong, #c4b5fd);
+  }
+
+  .timeline-range:hover::-moz-range-thumb {
+    background: var(--color-accent-strong, #c4b5fd);
+  }
+
   .timeline-range:focus-visible::-webkit-slider-thumb {
-    box-shadow: 0 0 0 2px var(--color-accent, #a78bfa);
+    box-shadow: 0 0 0 2px var(--color-accent-strong, #c4b5fd);
   }
 
   .timeline-range:focus-visible::-moz-range-thumb {
-    box-shadow: 0 0 0 2px var(--color-accent, #a78bfa);
+    box-shadow: 0 0 0 2px var(--color-accent-strong, #c4b5fd);
   }
 </style>

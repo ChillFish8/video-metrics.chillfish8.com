@@ -151,4 +151,147 @@ describe('GlobalTimelineBar', () => {
     zoomedReset.click();
     expect(onResetWindow).toHaveBeenCalledTimes(1);
   });
+
+  it('renders the recessed well and violet selection styling', () => {
+    const container = render(GlobalTimelineBar, {
+      frameCount: 200,
+      frameOffset: 500,
+      windowStart: 20,
+      windowEnd: 120,
+      fps: 24,
+      onWindowChange: vi.fn(),
+      onResetWindow: vi.fn(),
+    });
+
+    const well = container.querySelector('[data-timeline-well]') as HTMLElement;
+    const activeBar = container.querySelector('[data-timeline-active-bar]') as HTMLElement;
+    const readout = container.querySelector('[data-window-readout]') as HTMLElement;
+
+    expect(well).not.toBeNull();
+    expect(well.className).toContain('bg-well');
+    expect(well.className).toContain('border-rule-strong');
+    expect(activeBar).not.toBeNull();
+    expect(activeBar.className).toContain('bg-accent/[0.14]');
+    expect(activeBar.className).toContain('border-x-accent/70');
+    expect(readout.textContent).toContain('(4.21s)');
+  });
+
+  it('accepts timestamp strings directly in default frame mode when fps is set', () => {
+    const onWindowChange = vi.fn();
+
+    const container = render(GlobalTimelineBar, {
+      frameCount: 200,
+      frameOffset: 500,
+      windowStart: 10,
+      windowEnd: 150,
+      fps: 24,
+      onWindowChange,
+      onResetWindow: vi.fn(),
+    });
+
+    const startInput = container.querySelector('[data-window-start-input]') as HTMLInputElement;
+    const endInput = container.querySelector('[data-window-end-input]') as HTMLInputElement;
+
+    startInput.value = '00:25.000';
+    startInput.dispatchEvent(new Event('input', { bubbles: true }));
+    startInput.dispatchEvent(new Event('change', { bubbles: true }));
+    expect(onWindowChange).toHaveBeenLastCalledWith(100, 150);
+
+    startInput.value = '25s';
+    startInput.dispatchEvent(new Event('input', { bubbles: true }));
+    startInput.dispatchEvent(new Event('change', { bubbles: true }));
+    expect(onWindowChange).toHaveBeenLastCalledWith(100, 150);
+
+    endInput.value = '00:00:25.500';
+    endInput.dispatchEvent(new Event('input', { bubbles: true }));
+    endInput.dispatchEvent(new Event('change', { bubbles: true }));
+    expect(onWindowChange).toHaveBeenLastCalledWith(10, 112);
+  });
+
+  it('switches to time input mode, parses timestamps and frames, clamps, and handles Escape cleanly', () => {
+    const onWindowChange = vi.fn();
+
+    const container = render(GlobalTimelineBar, {
+      frameCount: 200,
+      frameOffset: 500,
+      windowStart: 10,
+      windowEnd: 59,
+      fps: 24,
+      onWindowChange,
+      onResetWindow: vi.fn(),
+    });
+
+    const timeModeBtn = container.querySelector('[data-input-mode="time"]') as HTMLButtonElement;
+    const startInput = container.querySelector('[data-window-start-input]') as HTMLInputElement;
+    const endInput = container.querySelector('[data-window-end-input]') as HTMLInputElement;
+
+    timeModeBtn.click();
+    flushSync();
+
+    expect(timeModeBtn.getAttribute('aria-pressed')).toBe('true');
+    expect(startInput.value).toBe('00:21.250');
+    expect(endInput.value).toBe('00:23.292');
+
+    // Plain seconds in time mode: 24.5s * 24 = 588 -> local 88
+    endInput.value = '24.5';
+    endInput.dispatchEvent(new Event('input', { bubbles: true }));
+    endInput.dispatchEvent(new Event('change', { bubbles: true }));
+    expect(onWindowChange).toHaveBeenLastCalledWith(10, 88);
+
+    // Explicit frame syntax in time mode: f540 -> local 40
+    startInput.value = 'f540';
+    startInput.dispatchEvent(new Event('input', { bubbles: true }));
+    startInput.dispatchEvent(new Event('change', { bubbles: true }));
+    expect(onWindowChange).toHaveBeenLastCalledWith(40, 59);
+
+    // Out-of-range timestamp clamps to displayMax (699 -> local 199)
+    endInput.value = '83.5s';
+    endInput.dispatchEvent(new Event('input', { bubbles: true }));
+    endInput.dispatchEvent(new Event('change', { bubbles: true }));
+    expect(onWindowChange).toHaveBeenLastCalledWith(10, 199);
+
+    // Invalid input reverts without calling onWindowChange
+    const callsBeforeInvalid = onWindowChange.mock.calls.length;
+    startInput.value = '00:75.000';
+    startInput.dispatchEvent(new Event('input', { bubbles: true }));
+    startInput.dispatchEvent(new Event('change', { bubbles: true }));
+    flushSync();
+    expect(onWindowChange).toHaveBeenCalledTimes(callsBeforeInvalid);
+    expect(startInput.value).toBe('00:21.250');
+
+    // Escape reverts draft and suppresses subsequent blur commit
+    startInput.focus();
+    startInput.value = '00:25.000';
+    startInput.dispatchEvent(new Event('input', { bubbles: true }));
+    startInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    startInput.dispatchEvent(new Event('blur', { bubbles: true }));
+    flushSync();
+    expect(onWindowChange).toHaveBeenCalledTimes(callsBeforeInvalid);
+    expect(startInput.value).toBe('00:21.250');
+  });
+
+  it('hides input mode toggle and reverts timestamps safely when fps is null', () => {
+    const onWindowChange = vi.fn();
+
+    const container = render(GlobalTimelineBar, {
+      frameCount: 200,
+      frameOffset: 500,
+      windowStart: 10,
+      windowEnd: 59,
+      fps: null,
+      onWindowChange,
+      onResetWindow: vi.fn(),
+    });
+
+    expect(container.querySelector('[data-timeline-input-mode]')).toBeNull();
+
+    const startInput = container.querySelector('[data-window-start-input]') as HTMLInputElement;
+    startInput.value = '00:25.000';
+    startInput.dispatchEvent(new Event('input', { bubbles: true }));
+    startInput.dispatchEvent(new Event('change', { bubbles: true }));
+    flushSync();
+
+    expect(onWindowChange).not.toHaveBeenCalled();
+    expect(startInput.value).toBe('510');
+  });
 });

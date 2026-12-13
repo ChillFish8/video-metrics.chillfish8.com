@@ -12,6 +12,8 @@ import type { ChartSeriesInput, MetricKind, OutlierDisplayMode, OutlierPoint, Sc
 
 export const DECIMATE_THRESHOLD = 4000;
 
+export const TIMELINE_GRID = { left: 56, right: 16, top: 14, bottom: 26 } as const;
+
 export type DecimateFn = (
   values: Float64Array,
   startFrame: number,
@@ -525,12 +527,7 @@ export function buildTimelineOption(input: TimelineOptionInput): EChartsCoreOpti
 
   return {
     animation: false,
-    grid: {
-      left: 56,
-      right: 16,
-      top: 14,
-      bottom: 26,
-    },
+    grid: { ...TIMELINE_GRID },
     axisPointer: {
       type: 'line',
       lineStyle: dashedPointerLine,
