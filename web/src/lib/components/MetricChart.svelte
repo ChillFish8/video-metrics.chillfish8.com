@@ -11,6 +11,13 @@
   } from '../chartOption';
   import { echarts, GLOBAL_CHART_SYNC_GROUP, readChartTokens, registerChartTheme, type EChartsType } from '../echarts';
   import { graphInteraction, type GraphDragMode } from '../graphInteraction.svelte';
+  import {
+    findHighlightBodyHit,
+    findHighlightEdgeHit,
+    findOverlappingHighlightsAtFrame,
+    pickNextOverlappingHighlightId,
+    type VisibleHighlightEntry,
+  } from '../highlightGeometry';
   import { defaultHighlightColor, formatTimecode } from '../metricScale';
   import type { ChartSeriesInput, MetricKind, OutlierDisplayMode, OutlierPoint, SceneShift } from '../types';
 
@@ -76,15 +83,6 @@
     curEnd: number;
   }
 
-  interface VisibleHighlightEntry {
-    id: string;
-    start: number;
-    end: number;
-    startPx: number;
-    endPx: number;
-    color: string;
-  }
-
   interface SelectedHighlightOverlay {
     id: string;
     start: number;
@@ -108,7 +106,6 @@
   }
 
   const BRUSH_DRAG_THRESHOLD_PX = 4;
-  const EDGE_HIT_TOLERANCE_PX = 8;
 
   let {
     metric,
@@ -295,55 +292,6 @@
     }
 
     return entries;
-  }
-
-  function findHighlightEdgeHit(
-    offsetX: number,
-    visibleHighlights: readonly VisibleHighlightEntry[],
-  ): { entry: VisibleHighlightEntry; edge: 'start' | 'end' } | null {
-    let best: { entry: VisibleHighlightEntry; edge: 'start' | 'end'; distance: number; selected: boolean } | null =
-      null;
-
-    for (const entry of visibleHighlights) {
-      const distStart = Math.abs(offsetX - entry.startPx);
-      const distEnd = Math.abs(offsetX - entry.endPx);
-      const edge: 'start' | 'end' =
-        Math.abs(entry.endPx - entry.startPx) < 2
-          ? offsetX >= entry.startPx
-            ? 'end'
-            : 'start'
-          : distStart <= distEnd
-            ? 'start'
-            : 'end';
-      const distance = edge === 'start' ? distStart : distEnd;
-
-      if (distance > EDGE_HIT_TOLERANCE_PX) {
-        continue;
-      }
-
-      const selected = graphInteraction.selectedHighlightId === entry.id;
-      if (best === null || (selected && !best.selected) || (selected === best.selected && distance < best.distance)) {
-        best = { entry, edge, distance, selected };
-      }
-    }
-
-    return best !== null ? { entry: best.entry, edge: best.edge } : null;
-  }
-
-  function findHighlightBodyHit(
-    offsetX: number,
-    visibleHighlights: readonly VisibleHighlightEntry[],
-  ): VisibleHighlightEntry | null {
-    for (let index = visibleHighlights.length - 1; index >= 0; index--) {
-      const entry = visibleHighlights[index];
-      const leftPx = Math.min(entry.startPx, entry.endPx);
-      const rightPx = Math.max(entry.startPx, entry.endPx);
-      if (offsetX >= leftPx && offsetX <= rightPx) {
-        return entry;
-      }
-    }
-
-    return null;
   }
 
   function isEditableTarget(target: EventTarget | null): boolean {
@@ -555,7 +503,7 @@
     const additiveHighlight = event.ctrlKey || event.metaKey;
     if (!additiveHighlight && graphInteraction.dragMode === 'select') {
       const visibleHighlights = getVisibleHighlights(plotLeft, plotRight, curStart, curEnd);
-      const edgeHit = findHighlightEdgeHit(offsetX, visibleHighlights);
+      const edgeHit = findHighlightEdgeHit(offsetX, visibleHighlights, graphInteraction.selectedHighlightId);
 
       if (edgeHit !== null) {
         const pointerId = event.pointerId ?? 0;
@@ -579,7 +527,7 @@
         return;
       }
 
-      const bodyHit = findHighlightBodyHit(offsetX, visibleHighlights);
+      const bodyHit = findHighlightBodyHit(offsetX, visibleHighlights, graphInteraction.selectedHighlightId);
       if (bodyHit !== null) {
         const pointerId = event.pointerId ?? 0;
         graphInteraction.selectHighlight(bodyHit.id);
@@ -716,7 +664,8 @@
       const curStart = Math.max(0, Math.min(maxLocalFrame, Math.floor(windowStart)));
       const curEnd = Math.max(curStart, Math.min(maxLocalFrame, Math.ceil(resolvedWindowEnd)));
       const visibleHighlights = getVisibleHighlights(plotLeft, plotRight, curStart, curEnd);
-      hoveringResizeEdge = findHighlightEdgeHit(offsetX, visibleHighlights) !== null;
+      hoveringResizeEdge =
+        findHighlightEdgeHit(offsetX, visibleHighlights, graphInteraction.selectedHighlightId) !== null;
       return;
     }
 
@@ -852,7 +801,7 @@
   }
 
   function handleDoubleClick(event: MouseEvent): void {
-    if (onWindowChange == null || frameCount <= 1) return;
+    if (frameCount <= 1) return;
 
     const rect = getPlotRect();
     if (rect == null) return;
@@ -868,6 +817,19 @@
     const maxLocalFrame = Math.max(frameCount - 1, 0);
     const clampedStart = Math.max(0, Math.min(maxLocalFrame, Math.floor(windowStart)));
     const clampedEnd = Math.max(clampedStart, Math.min(maxLocalFrame, Math.ceil(resolvedWindowEnd)));
+
+    if (graphInteraction.dragMode === 'select') {
+      const displayFrame = pixelToDisplayFrame(offsetX, plotLeft, plotRight, clampedStart, clampedEnd);
+      const visibleHighlights = getVisibleHighlights(plotLeft, plotRight, clampedStart, clampedEnd);
+      const overlapping = findOverlappingHighlightsAtFrame(displayFrame, visibleHighlights);
+      const nextHighlightId = pickNextOverlappingHighlightId(overlapping, graphInteraction.selectedHighlightId);
+      if (nextHighlightId !== null) {
+        graphInteraction.selectHighlight(nextHighlightId);
+        return;
+      }
+    }
+
+    if (onWindowChange == null) return;
 
     if (clampedStart > 0 || clampedEnd < maxLocalFrame) {
       onWindowChange(0, maxLocalFrame);

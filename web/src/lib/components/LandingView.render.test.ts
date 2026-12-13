@@ -235,16 +235,20 @@ describe('LandingView', () => {
     const createdElOne = section?.querySelector('[data-session-created="sess-1"]');
     const lastUsedElOne = section?.querySelector('[data-session-last-used="sess-1"]');
     expect(createdElOne?.textContent?.trim()).toBe(`Created ${formatSmartTimestamp(createdAtOne, now).label}`);
-    expect(createdElOne?.getAttribute('title')).toBe(formatSmartTimestamp(createdAtOne, now).full);
+    expect(createdElOne?.getAttribute('aria-label')).toBe(formatSmartTimestamp(createdAtOne, now).full);
+    expect(createdElOne?.hasAttribute('title')).toBe(false);
     expect(lastUsedElOne?.textContent?.trim()).toBe(`Last used ${formatSmartTimestamp(lastUsedAtOne, now).label}`);
-    expect(lastUsedElOne?.getAttribute('title')).toBe(formatSmartTimestamp(lastUsedAtOne, now).full);
+    expect(lastUsedElOne?.getAttribute('aria-label')).toBe(formatSmartTimestamp(lastUsedAtOne, now).full);
+    expect(lastUsedElOne?.hasAttribute('title')).toBe(false);
 
     const createdElTwo = section?.querySelector('[data-session-created="sess-2"]');
     const lastUsedElTwo = section?.querySelector('[data-session-last-used="sess-2"]');
     expect(createdElTwo?.textContent?.trim()).toBe(`Created ${formatSmartTimestamp(createdAtTwo, now).label}`);
-    expect(createdElTwo?.getAttribute('title')).toBe(formatSmartTimestamp(createdAtTwo, now).full);
+    expect(createdElTwo?.getAttribute('aria-label')).toBe(formatSmartTimestamp(createdAtTwo, now).full);
+    expect(createdElTwo?.hasAttribute('title')).toBe(false);
     expect(lastUsedElTwo?.textContent?.trim()).toBe('Last used just now');
-    expect(lastUsedElTwo?.getAttribute('title')).toBe(formatSmartTimestamp(lastUsedAtTwo, now).full);
+    expect(lastUsedElTwo?.getAttribute('aria-label')).toBe(formatSmartTimestamp(lastUsedAtTwo, now).full);
+    expect(lastUsedElTwo?.hasAttribute('title')).toBe(false);
 
     const resumeButton = section?.querySelector('[data-resume-session="sess-1"]') as HTMLButtonElement | null;
     expect(resumeButton).not.toBeNull();

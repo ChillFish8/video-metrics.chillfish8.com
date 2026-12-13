@@ -86,11 +86,11 @@
               <div class="truncate text-xs font-medium text-fg" title={session.name}>{session.name}</div>
               <div class="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 font-data text-[10px] text-hint">
                 <Tooltip text={`Created ${created.full}`} side="top">
-                  <span data-session-created={session.id} title={created.full}>Created {created.label}</span>
+                  <span data-session-created={session.id} aria-label={created.full}>Created {created.label}</span>
                 </Tooltip>
                 <span aria-hidden="true">·</span>
                 <Tooltip text={`Last used ${lastUsed.full}`} side="top">
-                  <span data-session-last-used={session.id} title={lastUsed.full}>Last used {lastUsed.label}</span>
+                  <span data-session-last-used={session.id} aria-label={lastUsed.full}>Last used {lastUsed.label}</span>
                 </Tooltip>
               </div>
             </div>

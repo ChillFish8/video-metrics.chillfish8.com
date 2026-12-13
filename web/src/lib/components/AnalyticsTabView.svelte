@@ -17,14 +17,15 @@
 
   const QNORM_EXPONENTS: readonly number[] = [2, 3, 4, 5, 6, 8];
 
-  const OUTLIER_SENSITIVITY_OPTIONS: readonly { sigma: number; label: string; hint: string }[] = [
-    { sigma: 2.5, label: 'Strict', hint: 'Flags subtle dips and spikes (2.5σ)' },
-    { sigma: 3.5, label: 'Default', hint: 'Balanced outlier detection (3.5σ)' },
-    { sigma: 5.0, label: 'Extreme', hint: 'Flags only severe outliers (5.0σ)' },
+  const OUTLIER_SENSITIVITY_LEVELS: readonly { label: string; sigma: number }[] = [
+    { label: 'Low', sigma: 5.0 },
+    { label: 'Medium', sigma: 3.5 },
+    { label: 'High', sigma: 2.5 },
+    { label: 'Extreme', sigma: 2.0 },
   ];
 
   const OUTLIER_SENSITIVITY_TOOLTIP =
-    "How far a frame must deviate from nearby frames' median (in robust MAD / σ units) to be flagged as an outlier. Lower values flag more spikes; higher values flag only extreme outliers.";
+    "Controls how aggressively dips and spikes are flagged relative to nearby frames' local median (MAD). Low flags only severe spikes; Extreme catches subtle anomalies.";
   const WORST_FRAMES_TOOLTIP =
     'Frames or contiguous spans that deviated most severely from their surrounding local median at the active outlier sensitivity threshold.';
   const COL_FRAME_TOOLTIP =
@@ -41,7 +42,7 @@
     onSetQnormExp: (datasetId: string, qnormExp: number) => void;
     onSetOutlierSigma: (sigma: number) => void;
     onZoomToFrame: (displayFrame: number, radius?: number) => void;
-    onOpenGraph: (datasetId: string, split?: boolean) => void;
+    onOpenGraph: (datasetId: string, duplicate?: boolean) => void;
   }
 
   let { dataset, fps, onSetMetric, onSetQnormExp, onSetOutlierSigma, onZoomToFrame, onOpenGraph }: Props = $props();
@@ -53,6 +54,24 @@
   const meta = $derived(metricMeta(dataset.metric));
   const visibleWorstSpans = $derived(report.worstSpans.slice(0, 10));
   const hasValidFps = $derived(fps !== null && Number.isFinite(fps) && fps > 0);
+  const sensitivityIndex = $derived(sigmaToSensitivityIndex(dataset.outlierSigma));
+  const sensitivityLevel = $derived(OUTLIER_SENSITIVITY_LEVELS[sensitivityIndex] ?? OUTLIER_SENSITIVITY_LEVELS[1]);
+
+  function sigmaToSensitivityIndex(sigma: number): number {
+    if (sigma >= 4.25) return 0;
+    if (sigma >= 3.0) return 1;
+    if (sigma >= 2.25) return 2;
+    return 3;
+  }
+
+  function handleSensitivityInput(event: Event): void {
+    const input = event.currentTarget as HTMLInputElement;
+    const index = Math.max(0, Math.min(OUTLIER_SENSITIVITY_LEVELS.length - 1, Math.round(Number(input.value))));
+    const level = OUTLIER_SENSITIVITY_LEVELS[index];
+    if (level) {
+      onSetOutlierSigma(level.sigma);
+    }
+  }
 
   function formatPercent(ratio: number): string {
     if (!Number.isFinite(ratio)) {
@@ -152,13 +171,12 @@
       </select>
     {/if}
 
-    <div class="inline-flex items-center gap-1.5">
+    <div data-outlier-sensitivity-group class="inline-flex items-center gap-2 border-l border-rule pl-3">
       <span class="inline-flex items-center gap-1 text-[11px] text-muted">
         <span>Outlier sensitivity</span>
         <Tooltip text={OUTLIER_SENSITIVITY_TOOLTIP} side="bottom">
           <span
             data-outlier-sensitivity-help
-            title={OUTLIER_SENSITIVITY_TOOLTIP}
             aria-label={OUTLIER_SENSITIVITY_TOOLTIP}
             class="inline-flex cursor-help items-center text-hint transition-colors hover:text-fg"
           >
@@ -167,27 +185,27 @@
         </Tooltip>
       </span>
 
-      <div
-        role="group"
-        aria-label="Outlier sensitivity"
-        class="inline-flex items-center rounded-md border border-rule bg-page p-0.5"
-      >
-        {#each OUTLIER_SENSITIVITY_OPTIONS as option (option.sigma)}
-          {@const selected = Math.abs(dataset.outlierSigma - option.sigma) < 0.01}
-          <button
-            type="button"
-            data-outlier-sigma={option.sigma.toFixed(1)}
-            aria-pressed={selected}
-            title={option.hint}
-            onclick={() => onSetOutlierSigma(option.sigma)}
-            class="h-6 rounded border px-1.5 text-[11px] transition-colors {selected
-              ? 'border-rule-strong bg-raised text-fg'
-              : 'border-transparent text-muted hover:text-fg'}"
-          >
-            <span>{option.label}</span>
-            <span class="ml-1 font-mono text-[10px] opacity-80">({option.sigma.toFixed(1)}σ)</span>
-          </button>
-        {/each}
+      <div class="inline-flex items-center gap-1.5">
+        <span class="text-[10px] text-hint">Low</span>
+        <input
+          type="range"
+          min="0"
+          max="3"
+          step="1"
+          value={sensitivityIndex}
+          data-outlier-sensitivity-slider
+          aria-label="Outlier sensitivity"
+          aria-valuetext={sensitivityLevel.label}
+          oninput={handleSensitivityInput}
+          class="h-1.5 w-20 cursor-pointer accent-accent"
+        />
+        <span class="text-[10px] text-hint">Extreme</span>
+        <span
+          data-outlier-sensitivity-label
+          class="min-w-12 rounded border border-rule bg-page px-1.5 py-0.5 text-center text-[10px] font-medium text-fg"
+        >
+          {sensitivityLevel.label}
+        </span>
       </div>
     </div>
 
@@ -222,15 +240,17 @@
     </div>
 
     <div class="ml-auto">
-      <Button
-        variant="outline"
-        size="sm"
-        icon={LineChart}
-        data-open-graph
-        onclick={() => onOpenGraph(dataset.id, false)}
-      >
-        Open Graph
-      </Button>
+      <Tooltip text="Focus open graph (Shift+click to open a duplicate tab)" side="bottom">
+        <Button
+          variant="outline"
+          size="sm"
+          icon={LineChart}
+          data-open-graph
+          onclick={(event) => onOpenGraph(dataset.id, event.shiftKey)}
+        >
+          Open Graph
+        </Button>
+      </Tooltip>
     </div>
   </div>
 
@@ -329,7 +349,6 @@
           <Tooltip text={WORST_FRAMES_TOOLTIP} side="top">
             <span
               data-worst-frames-help
-              title={WORST_FRAMES_TOOLTIP}
               aria-label={WORST_FRAMES_TOOLTIP}
               class="inline-flex cursor-help items-center text-hint transition-colors hover:text-fg"
             >
@@ -342,7 +361,7 @@
 
       {#if visibleWorstSpans.length === 0}
         <p class="m-0 rounded-md border border-rule bg-well px-3 py-4 text-xs text-hint">
-          No severe dips or spikes detected at {dataset.outlierSigma.toFixed(1)}σ.
+          No severe dips or spikes detected at {sensitivityLevel.label.toLowerCase()} sensitivity.
         </p>
       {:else}
         <div class="overflow-x-auto rounded-md border border-rule bg-well">
@@ -353,7 +372,7 @@
                   <Tooltip text={COL_FRAME_TOOLTIP} side="top">
                     <span
                       data-col-help="frame"
-                      title={COL_FRAME_TOOLTIP}
+                      aria-label={COL_FRAME_TOOLTIP}
                       class="inline-flex cursor-help items-center gap-1"
                     >
                       <span>Frame</span>
@@ -365,7 +384,7 @@
                   <Tooltip text={COL_PEAK_TOOLTIP} side="top">
                     <span
                       data-col-help="peak"
-                      title={COL_PEAK_TOOLTIP}
+                      aria-label={COL_PEAK_TOOLTIP}
                       class="inline-flex cursor-help items-center justify-end gap-1"
                     >
                       <span>Peak</span>
@@ -377,7 +396,7 @@
                   <Tooltip text={COL_LOCAL_DELTA_TOOLTIP} side="top">
                     <span
                       data-col-help="local-delta"
-                      title={COL_LOCAL_DELTA_TOOLTIP}
+                      aria-label={COL_LOCAL_DELTA_TOOLTIP}
                       class="inline-flex cursor-help items-center justify-end gap-1"
                     >
                       <span>Δ Local</span>
@@ -389,7 +408,7 @@
                   <Tooltip text={COL_SEVERITY_TOOLTIP} side="top">
                     <span
                       data-col-help="severity"
-                      title={COL_SEVERITY_TOOLTIP}
+                      aria-label={COL_SEVERITY_TOOLTIP}
                       class="inline-flex cursor-help items-center justify-end gap-1"
                     >
                       <span>Severity</span>

@@ -878,4 +878,75 @@ describe('MetricChart highlight mode and floating tool pill', () => {
       vi.useRealTimers();
     }
   });
+
+  it('cycles through overlapping highlights on double-click in Select mode without resetting zoom', () => {
+    const onWindowChange = vi.fn();
+    const { wrapper } = renderChart({
+      metric: 'ssimu2',
+      series: makeSeries(200),
+      frameCount: 200,
+      frameOffset: 500,
+      windowStart: 10,
+      windowEnd: 170,
+      invertY: false,
+      fps: null,
+      heightPx: CHART_HEIGHT,
+      onWindowChange,
+    });
+
+    graphInteraction.addHighlightRange({ id: 'hl-a', start: 520, end: 620 });
+    graphInteraction.addHighlightRange({ id: 'hl-b', start: 540, end: 610 });
+    graphInteraction.addHighlightRange({ id: 'hl-c', start: 550, end: 600 });
+    graphInteraction.setDragMode('select');
+    flushSync();
+
+    const plotLeft = TIMELINE_GRID.left;
+    const plotWidth = CHART_WIDTH - TIMELINE_GRID.left - TIMELINE_GRID.right;
+    const frameToX = (frame: number) => plotLeft + ((frame - 510) / 160) * plotWidth;
+    const overlapX = frameToX(575);
+
+    // Single click selects topmost overlapping highlight (hl-c)
+    wrapper.dispatchEvent(createPointerEvent('pointerdown', { clientX: overlapX, clientY: 120 }));
+    wrapper.dispatchEvent(createPointerEvent('pointerup', { clientX: overlapX, clientY: 120 }));
+    flushSync();
+    expect(graphInteraction.selectedHighlightId).toBe('hl-c');
+
+    // First double-click cycles down to hl-b without resetting zoom
+    wrapper.dispatchEvent(createPointerEvent('pointerdown', { clientX: overlapX, clientY: 120 }));
+    wrapper.dispatchEvent(createPointerEvent('pointerup', { clientX: overlapX, clientY: 120 }));
+    wrapper.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, clientX: overlapX, clientY: 120 }));
+    flushSync();
+    expect(graphInteraction.selectedHighlightId).toBe('hl-b');
+    expect(onWindowChange).not.toHaveBeenCalled();
+
+    // Second double-click cycles down to hl-a without resetting zoom
+    wrapper.dispatchEvent(createPointerEvent('pointerdown', { clientX: overlapX, clientY: 120 }));
+    wrapper.dispatchEvent(createPointerEvent('pointerup', { clientX: overlapX, clientY: 120 }));
+    wrapper.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, clientX: overlapX, clientY: 120 }));
+    flushSync();
+    expect(graphInteraction.selectedHighlightId).toBe('hl-a');
+    expect(onWindowChange).not.toHaveBeenCalled();
+
+    // Third double-click wraps back around to hl-c
+    wrapper.dispatchEvent(createPointerEvent('pointerdown', { clientX: overlapX, clientY: 120 }));
+    wrapper.dispatchEvent(createPointerEvent('pointerup', { clientX: overlapX, clientY: 120 }));
+    wrapper.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, clientX: overlapX, clientY: 120 }));
+    flushSync();
+    expect(graphInteraction.selectedHighlightId).toBe('hl-c');
+    expect(onWindowChange).not.toHaveBeenCalled();
+
+    // Double-clicking empty plot area in Select mode still resets zoom
+    const emptyX = frameToX(650);
+    wrapper.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, clientX: emptyX, clientY: 120 }));
+    flushSync();
+    expect(onWindowChange).toHaveBeenCalledWith(0, 199);
+
+    // Double-clicking overlapped region outside Select mode resets zoom
+    onWindowChange.mockClear();
+    graphInteraction.setDragMode('zoom');
+    flushSync();
+    wrapper.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, clientX: overlapX, clientY: 120 }));
+    flushSync();
+    expect(onWindowChange).toHaveBeenCalledWith(0, 199);
+  });
 });

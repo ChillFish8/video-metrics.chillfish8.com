@@ -220,7 +220,7 @@ describe('AnalyticsTabView', () => {
     expect(container.querySelector('.lg\\:grid-cols-2')).toBeNull();
   });
 
-  it('shows human-readable Outlier sensitivity controls and plain-language tooltips on sensitivity and Worst Frames', () => {
+  it('shows Low-to-Extreme outlier sensitivity slider without raw sigma numbers, removes duplicate native title tooltips, and supports Shift+click Open Graph', () => {
     const base = makeDataset();
     const dataset = makeDataset({
       worstSpans: [
@@ -242,6 +242,7 @@ describe('AnalyticsTabView', () => {
     });
 
     const onSetOutlierSigma = vi.fn();
+    const onOpenGraph = vi.fn();
     const container = render(AnalyticsTabView, {
       dataset,
       fps: 24,
@@ -249,44 +250,66 @@ describe('AnalyticsTabView', () => {
       onSetQnormExp: vi.fn(),
       onSetOutlierSigma,
       onZoomToFrame: vi.fn(),
-      onOpenGraph: vi.fn(),
+      onOpenGraph,
     });
 
-    expect(container.textContent).toContain('Outlier sensitivity');
+    const sensitivityGroup = container.querySelector<HTMLElement>('[data-outlier-sensitivity-group]');
+    expect(sensitivityGroup).not.toBeNull();
+    expect(sensitivityGroup?.className).toContain('border-l');
+    expect(sensitivityGroup?.textContent).toContain('Outlier sensitivity');
+    expect(sensitivityGroup?.textContent).toContain('Low');
+    expect(sensitivityGroup?.textContent).toContain('Extreme');
+    expect(sensitivityGroup?.textContent).not.toContain('σ');
 
     const sensitivityHelp = container.querySelector<HTMLElement>('[data-outlier-sensitivity-help]');
     expect(sensitivityHelp).not.toBeNull();
-    expect(sensitivityHelp?.getAttribute('title')).toContain('nearby frames');
-    expect(sensitivityHelp?.getAttribute('title')).toContain('MAD');
+    expect(sensitivityHelp?.getAttribute('aria-label')).toContain('nearby frames');
+    expect(sensitivityHelp?.getAttribute('aria-label')).toContain('MAD');
+    expect(sensitivityHelp?.hasAttribute('title')).toBe(false);
 
-    const strictBtn = container.querySelector<HTMLButtonElement>('[data-outlier-sigma="2.5"]');
-    const defaultBtn = container.querySelector<HTMLButtonElement>('[data-outlier-sigma="3.5"]');
-    const extremeBtn = container.querySelector<HTMLButtonElement>('[data-outlier-sigma="5.0"]');
+    const slider = container.querySelector<HTMLInputElement>('[data-outlier-sensitivity-slider]');
+    const levelLabel = container.querySelector<HTMLElement>('[data-outlier-sensitivity-label]');
+    expect(slider).not.toBeNull();
+    expect(slider?.value).toBe('1');
+    expect(levelLabel?.textContent?.trim()).toBe('Medium');
 
-    expect(strictBtn?.textContent).toContain('Strict');
-    expect(strictBtn?.textContent).toContain('2.5σ');
-    expect(defaultBtn?.textContent).toContain('Default');
-    expect(defaultBtn?.textContent).toContain('3.5σ');
-    expect(defaultBtn?.getAttribute('aria-pressed')).toBe('true');
-    expect(extremeBtn?.textContent).toContain('Extreme');
-    expect(extremeBtn?.textContent).toContain('5.0σ');
+    if (slider) {
+      slider.value = '0';
+      slider.dispatchEvent(new Event('input', { bubbles: true }));
+      slider.value = '2';
+      slider.dispatchEvent(new Event('input', { bubbles: true }));
+      slider.value = '3';
+      slider.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    expect(onSetOutlierSigma).toHaveBeenNthCalledWith(1, 5.0);
+    expect(onSetOutlierSigma).toHaveBeenNthCalledWith(2, 2.5);
+    expect(onSetOutlierSigma).toHaveBeenNthCalledWith(3, 2.0);
 
-    strictBtn?.click();
-    extremeBtn?.click();
-    expect(onSetOutlierSigma).toHaveBeenNthCalledWith(1, 2.5);
-    expect(onSetOutlierSigma).toHaveBeenNthCalledWith(2, 5.0);
+    const openGraphBtn = container.querySelector<HTMLButtonElement>('[data-open-graph]');
+    expect(openGraphBtn).not.toBeNull();
+    expect(openGraphBtn?.hasAttribute('title')).toBe(false);
+    openGraphBtn?.dispatchEvent(new MouseEvent('click', { bubbles: true, shiftKey: false }));
+    openGraphBtn?.dispatchEvent(new MouseEvent('click', { bubbles: true, shiftKey: true }));
+    expect(onOpenGraph).toHaveBeenNthCalledWith(1, dataset.id, false);
+    expect(onOpenGraph).toHaveBeenNthCalledWith(2, dataset.id, true);
 
     const worstHelp = container.querySelector<HTMLElement>('[data-worst-frames-help]');
     expect(worstHelp).not.toBeNull();
-    expect(worstHelp?.getAttribute('title')).toContain('local median');
+    expect(worstHelp?.getAttribute('aria-label')).toContain('local median');
+    expect(worstHelp?.hasAttribute('title')).toBe(false);
 
+    const frameHelp = container.querySelector<HTMLElement>('[data-col-help="frame"]');
     const peakHelp = container.querySelector<HTMLElement>('[data-col-help="peak"]');
     const localDeltaHelp = container.querySelector<HTMLElement>('[data-col-help="local-delta"]');
     const severityHelp = container.querySelector<HTMLElement>('[data-col-help="severity"]');
 
-    expect(peakHelp?.getAttribute('title')).toContain('peak frame');
-    expect(localDeltaHelp?.getAttribute('title')).toContain('local median');
-    expect(severityHelp?.getAttribute('title')).toContain('Robust z-score');
+    expect(frameHelp?.hasAttribute('title')).toBe(false);
+    expect(peakHelp?.getAttribute('aria-label')).toContain('peak frame');
+    expect(peakHelp?.hasAttribute('title')).toBe(false);
+    expect(localDeltaHelp?.getAttribute('aria-label')).toContain('local median');
+    expect(localDeltaHelp?.hasAttribute('title')).toBe(false);
+    expect(severityHelp?.getAttribute('aria-label')).toContain('Robust z-score');
+    expect(severityHelp?.hasAttribute('title')).toBe(false);
     expect(container.textContent).toContain('Δ Local');
     expect(container.textContent).toContain('Severity');
   });
@@ -355,7 +378,7 @@ describe('AnalyticsTabView', () => {
 });
 
 describe('GraphTabView outlier sensitivity controls', () => {
-  it('renders plain-English sensitivity presets and explanatory tooltip in Chart Settings', () => {
+  it('renders Low-to-Extreme sensitivity slider without raw sigma numbers or duplicate native title tooltips in Chart Settings', () => {
     const dataset = makeDataset();
     const onSetOutlierSigma = vi.fn();
 
@@ -383,21 +406,31 @@ describe('GraphTabView outlier sensitivity controls', () => {
     const popover = container.querySelector('[data-chart-settings-popover]');
     expect(popover).not.toBeNull();
     expect(popover?.textContent).toContain('Outlier sensitivity');
+    expect(popover?.textContent).toContain('Low');
+    expect(popover?.textContent).toContain('Medium');
+    expect(popover?.textContent).toContain('High');
+    expect(popover?.textContent).toContain('Extreme');
+    expect(popover?.textContent).not.toContain('σ');
 
     const sensitivityHelp = popover?.querySelector<HTMLElement>('[data-outlier-sensitivity-help]');
     expect(sensitivityHelp).not.toBeNull();
-    expect(sensitivityHelp?.getAttribute('title')).toContain('nearby frames');
-    expect(sensitivityHelp?.getAttribute('title')).toContain('MAD');
+    expect(sensitivityHelp?.getAttribute('aria-label')).toContain('nearby frames');
+    expect(sensitivityHelp?.getAttribute('aria-label')).toContain('MAD');
+    expect(sensitivityHelp?.hasAttribute('title')).toBe(false);
 
-    const strictBtn = popover?.querySelector<HTMLButtonElement>('[data-outlier-sigma="2.5"]');
-    const defaultBtn = popover?.querySelector<HTMLButtonElement>('[data-outlier-sigma="3.5"]');
-    const extremeBtn = popover?.querySelector<HTMLButtonElement>('[data-outlier-sigma="5.0"]');
+    const slider = popover?.querySelector<HTMLInputElement>('[data-outlier-sensitivity-slider]');
+    const label = popover?.querySelector<HTMLElement>('[data-outlier-sensitivity-label]');
+    expect(slider).not.toBeNull();
+    expect(slider?.value).toBe('1');
+    expect(label?.textContent?.trim()).toBe('Medium');
 
-    expect(strictBtn?.textContent).toContain('Strict');
-    expect(defaultBtn?.textContent).toContain('Default');
-    expect(extremeBtn?.textContent).toContain('Extreme');
-
-    extremeBtn?.click();
-    expect(onSetOutlierSigma).toHaveBeenCalledWith(5.0);
+    if (slider) {
+      slider.value = '0';
+      slider.dispatchEvent(new Event('input', { bubbles: true }));
+      slider.value = '3';
+      slider.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    expect(onSetOutlierSigma).toHaveBeenNthCalledWith(1, 5.0);
+    expect(onSetOutlierSigma).toHaveBeenNthCalledWith(2, 2.0);
   });
 });
