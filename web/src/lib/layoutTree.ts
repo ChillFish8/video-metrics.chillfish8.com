@@ -3,6 +3,8 @@ import type { DropZoneDirection, LayoutLeafNode, LayoutNode, PaneOrientation } f
 export const MIN_SPLIT_RATIO = 0.15;
 export const MAX_SPLIT_RATIO = 0.85;
 export const DROP_EDGE_THRESHOLD = 0.28;
+export const MIN_VERTICAL_ROW_HEIGHT = 440;
+export const SPLIT_GUTTER_PX = 10;
 
 export function clampSplitRatio(ratio: number): number {
   if (!Number.isFinite(ratio)) {
@@ -38,6 +40,52 @@ export function countLeaves(node: LayoutNode | null): number {
   }
 
   return countLeaves(node.first) + countLeaves(node.second);
+}
+
+export function countVerticalRows(node: LayoutNode | null): number {
+  if (node === null) {
+    return 0;
+  }
+
+  if (node.kind === 'leaf') {
+    return 1;
+  }
+
+  const firstRows = countVerticalRows(node.first);
+  const secondRows = countVerticalRows(node.second);
+  if (node.orientation === 'vertical') {
+    return firstRows + secondRows;
+  }
+
+  return Math.max(firstRows, secondRows);
+}
+
+export function computeMinLayoutHeight(node: LayoutNode | null): number {
+  const rowCount = countVerticalRows(node);
+  if (rowCount <= 0) {
+    return 0;
+  }
+
+  return rowCount * MIN_VERTICAL_ROW_HEIGHT + (rowCount - 1) * SPLIT_GUTTER_PX;
+}
+
+export function appendLeafToBottom(node: LayoutNode | null, newPaneId: string, splitId: string): LayoutNode {
+  const bottomLeaf = createLeafNode(newPaneId);
+  if (node === null) {
+    return bottomLeaf;
+  }
+
+  const existingRows = countVerticalRows(node);
+  const ratio = clampSplitRatio(existingRows / (existingRows + 1));
+
+  return {
+    kind: 'split',
+    id: splitId,
+    orientation: 'vertical',
+    ratio,
+    first: node,
+    second: bottomLeaf,
+  };
 }
 
 export function findLeaf(node: LayoutNode | null, paneId: string): boolean {

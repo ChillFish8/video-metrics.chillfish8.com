@@ -1,8 +1,9 @@
 <script lang="ts">
   import { X } from '@lucide/svelte';
 
-  import { isUniformOrientation } from '../layoutTree';
+  import { computeMinLayoutHeight, countVerticalRows, isUniformOrientation, SPLIT_GUTTER_PX } from '../layoutTree';
   import { MAX_EDITOR_PANES, workspace, type WorkspaceStore } from '../store/workspace.svelte';
+  import { EDITOR_TAB_DRAG_MIME, tabDrag } from '../tabDrag.svelte';
   import Banner from '../ui/Banner.svelte';
   import IconButton from '../ui/IconButton.svelte';
   import DatasetDrawer from './DatasetDrawer.svelte';
@@ -19,11 +20,54 @@
     onAddFiles: (files: FileList | File[]) => void;
   } = $props();
 
+  const MIN_MANUAL_ROW_HEIGHT = 260;
+  const MAX_MANUAL_GRID_HEIGHT = 4800;
+
+  let bottomDropActive = $state(false);
+  let gridContainerEl: HTMLDivElement | undefined = $state();
+  let manualGridHeight = $state<number | null>(null);
+  let resizingGridHeight = $state(false);
+  let gridResizePointerId = $state<number | null>(null);
+  let gridResizeStartY = 0;
+  let gridResizeStartHeight = 0;
+  let previousVerticalRowCount: number | null = null;
+
   const canSplit = $derived(store.panes.length < MAX_EDITOR_PANES);
   const isUniformHorizontal = $derived(isUniformOrientation(store.layoutTree, 'horizontal'));
   const isUniformVertical = $derived(isUniformOrientation(store.layoutTree, 'vertical'));
+  const verticalRowCount = $derived(countVerticalRows(store.layoutTree));
+  const minGridHeight = $derived(computeMinLayoutHeight(store.layoutTree));
+  const minManualGridHeight = $derived(
+    verticalRowCount > 0
+      ? verticalRowCount * MIN_MANUAL_ROW_HEIGHT + (verticalRowCount - 1) * SPLIT_GUTTER_PX
+      : MIN_MANUAL_ROW_HEIGHT,
+  );
+
+  $effect(() => {
+    const currentRows = verticalRowCount;
+    if (previousVerticalRowCount !== null && previousVerticalRowCount !== currentRows) {
+      manualGridHeight = null;
+    }
+    previousVerticalRowCount = currentRows;
+  });
 
   const panesById = $derived(new Map(store.panes.map((pane, paneIndex) => [pane.id, { pane, paneIndex }])));
+
+  const canDockActiveDragToBottom = $derived.by((): boolean => {
+    const activeDrag = tabDrag.current;
+    if (activeDrag === null) {
+      return false;
+    }
+
+    const willPruneSource = activeDrag.sourceTabCount <= 1;
+    if (willPruneSource && store.panes.length <= 1) {
+      return false;
+    }
+
+    return willPruneSource || canSplit;
+  });
+
+  const showBottomDropHint = $derived(canDockActiveDragToBottom || bottomDropActive);
 
   const sharedBannerRange = $derived.by((): string => {
     const banner = store.sharedBanner;
@@ -41,7 +85,142 @@
       }))
       .filter((candidate) => candidate.id !== paneId);
   }
+
+  function hasTabDrag(event: DragEvent): boolean {
+    if (tabDrag.current !== null) {
+      return true;
+    }
+
+    const types = event.dataTransfer?.types;
+    if (!types) {
+      return false;
+    }
+
+    return Array.from(types).includes(EDITOR_TAB_DRAG_MIME);
+  }
+
+  function parseDropPayload(event: DragEvent): { paneId: string; tabId: string } | null {
+    const raw = event.dataTransfer?.getData(EDITOR_TAB_DRAG_MIME);
+    if (raw) {
+      try {
+        const parsed = JSON.parse(raw) as { paneId?: unknown; tabId?: unknown };
+        if (typeof parsed.paneId === 'string' && typeof parsed.tabId === 'string') {
+          return { paneId: parsed.paneId, tabId: parsed.tabId };
+        }
+      } catch {
+        // Fall through to shared drag state.
+      }
+    }
+
+    if (tabDrag.current !== null) {
+      return {
+        paneId: tabDrag.current.paneId,
+        tabId: tabDrag.current.tabId,
+      };
+    }
+
+    return null;
+  }
+
+  function handleBottomDragOver(event: DragEvent): void {
+    if (!hasTabDrag(event)) {
+      return;
+    }
+
+    if (tabDrag.current !== null && !canDockActiveDragToBottom) {
+      bottomDropActive = false;
+      return;
+    }
+
+    event.preventDefault();
+    bottomDropActive = true;
+  }
+
+  function handleBottomDragLeave(event: DragEvent): void {
+    const current = event.currentTarget as HTMLElement;
+    if (current.contains(event.relatedTarget as Node | null)) {
+      return;
+    }
+
+    bottomDropActive = false;
+  }
+
+  function handleBottomDrop(event: DragEvent): void {
+    if (!hasTabDrag(event)) {
+      return;
+    }
+
+    event.preventDefault();
+    bottomDropActive = false;
+
+    const payload = parseDropPayload(event);
+    if (payload !== null) {
+      store.dockTabToBottom(payload.paneId, payload.tabId);
+    }
+
+    tabDrag.end();
+  }
+
+  function clampManualGridHeight(height: number): number {
+    const rounded = Math.round(height);
+    return Math.max(minManualGridHeight, Math.min(MAX_MANUAL_GRID_HEIGHT, rounded));
+  }
+
+  function handleGridResizePointerDown(event: PointerEvent): void {
+    if (event.button !== 0 || !gridContainerEl) {
+      return;
+    }
+
+    event.preventDefault();
+    const currentHeight = gridContainerEl.getBoundingClientRect().height;
+    gridResizeStartY = event.clientY;
+    gridResizeStartHeight = currentHeight > 0 ? currentHeight : (manualGridHeight ?? minGridHeight);
+    resizingGridHeight = true;
+    gridResizePointerId = event.pointerId;
+    (event.currentTarget as HTMLElement).setPointerCapture?.(event.pointerId);
+  }
+
+  function handleGridResizePointerMove(event: PointerEvent): void {
+    if (!resizingGridHeight || gridResizePointerId !== event.pointerId) {
+      return;
+    }
+
+    const deltaY = event.clientY - gridResizeStartY;
+    manualGridHeight = clampManualGridHeight(gridResizeStartHeight + deltaY);
+  }
+
+  function endGridResize(event: PointerEvent): void {
+    if (!resizingGridHeight || gridResizePointerId !== event.pointerId) {
+      return;
+    }
+
+    const target = event.currentTarget as HTMLElement;
+    if (target.hasPointerCapture?.(event.pointerId)) {
+      target.releasePointerCapture?.(event.pointerId);
+    }
+
+    resizingGridHeight = false;
+    gridResizePointerId = null;
+  }
+
+  function handleGridResizeDoubleClick(): void {
+    manualGridHeight = null;
+  }
+
+  function handleGridResizeKeydown(event: KeyboardEvent): void {
+    const step = 40;
+    const baseHeight = manualGridHeight ?? (gridContainerEl?.getBoundingClientRect().height || minGridHeight);
+    if (event.key === 'ArrowUp') {
+      event.preventDefault();
+      manualGridHeight = clampManualGridHeight(baseHeight - step);
+    } else if (event.key === 'ArrowDown') {
+      event.preventDefault();
+      manualGridHeight = clampManualGridHeight(baseHeight + step);
+    }
+  }
 </script>
+
+<svelte:window ondragend={() => (bottomDropActive = false)} />
 
 {#snippet shareTrigger()}
   <SharePopover
@@ -76,6 +255,7 @@
     onLayoutHorizontal={() => store.applyLayoutOrientation('horizontal')}
     onLayoutVertical={() => store.applyLayoutOrientation('vertical')}
     onLayoutEqualize={() => store.equalizeLayout()}
+    onReset={() => store.clearAll()}
     shareSlot={shareTrigger}
   />
 
@@ -89,7 +269,7 @@
     onResetWindow={() => store.resetGlobalWindow()}
   />
 
-  <main class="flex min-h-0 flex-1 flex-col gap-3 overflow-hidden p-4">
+  <main class="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-4">
     {#if store.sharedBanner}
       <div class="shrink-0">
         <Banner tone="info" actions={dismissSharedBanner}>
@@ -100,7 +280,18 @@
       </div>
     {/if}
 
-    <div data-pane-grid data-orientation={store.paneOrientation} class="flex min-h-0 flex-1 flex-col">
+    <div
+      bind:this={gridContainerEl}
+      data-pane-grid
+      data-orientation={store.paneOrientation}
+      style:height={manualGridHeight !== null ? `${manualGridHeight}px` : undefined}
+      style:min-height={manualGridHeight !== null
+        ? `${manualGridHeight}px`
+        : minGridHeight > 0
+          ? `${minGridHeight}px`
+          : undefined}
+      class="flex min-w-0 flex-col {manualGridHeight === null ? 'flex-1' : 'shrink-0'}"
+    >
       {#if store.layoutTree !== null}
         <SplitPaneTree
           node={store.layoutTree}
@@ -142,6 +333,55 @@
           onWindowChange={(startLocal, endLocal) => store.setGlobalWindow(startLocal, endLocal)}
           onZoomToFrame={(displayFrame, radius) => store.zoomGlobalWindowToFrame(displayFrame, radius)}
         />
+      {/if}
+    </div>
+
+    <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+    <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+    <div
+      role="separator"
+      tabindex="0"
+      aria-label="Resize workspace height"
+      aria-orientation="horizontal"
+      data-workspace-height-handle
+      title="Drag to resize row height (double-click to reset)"
+      onpointerdown={handleGridResizePointerDown}
+      onpointermove={handleGridResizePointerMove}
+      onpointerup={endGridResize}
+      onpointercancel={endGridResize}
+      ondblclick={handleGridResizeDoubleClick}
+      onkeydown={handleGridResizeKeydown}
+      class="group -my-1.5 flex h-3 shrink-0 cursor-row-resize items-center justify-center select-none focus-visible:outline-2 focus-visible:outline-accent"
+    >
+      <span
+        aria-hidden="true"
+        class="h-0.5 w-16 rounded-full transition-colors {resizingGridHeight
+          ? 'bg-accent'
+          : 'bg-rule group-hover:bg-accent/70'}"
+      ></span>
+    </div>
+
+    <div
+      role="presentation"
+      data-bottom-drop-zone
+      data-drop-active={bottomDropActive ? 'true' : 'false'}
+      ondragover={handleBottomDragOver}
+      ondragleave={handleBottomDragLeave}
+      ondrop={handleBottomDrop}
+      class="flex min-h-28 shrink-0 items-center justify-center rounded-lg transition-colors {bottomDropActive
+        ? 'border-2 border-dashed border-accent bg-accent/15'
+        : showBottomDropHint
+          ? 'border-2 border-dashed border-accent/45 bg-accent/5'
+          : 'border border-transparent bg-transparent'}"
+    >
+      {#if showBottomDropHint}
+        <span
+          class="pointer-events-none rounded-full border px-3 py-1 text-xs font-medium transition-colors {bottomDropActive
+            ? 'border-accent/70 bg-raised/95 text-fg shadow-md'
+            : 'border-accent/40 bg-panel/80 text-muted'}"
+        >
+          Drop tab here to stack below
+        </span>
       {/if}
     </div>
   </main>

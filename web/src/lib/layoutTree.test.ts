@@ -1,10 +1,13 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  appendLeafToBottom,
   buildBalancedSplitTree,
   clampSplitRatio,
   collectLeafPaneIds,
+  computeMinLayoutHeight,
   countLeaves,
+  countVerticalRows,
   createLeafNode,
   equalizeSplitRatios,
   findLeaf,
@@ -12,8 +15,10 @@ import {
   isUniformOrientation,
   MAX_SPLIT_RATIO,
   MIN_SPLIT_RATIO,
+  MIN_VERTICAL_ROW_HEIGHT,
   removeLeafFromTree,
   resolveDropZone,
+  SPLIT_GUTTER_PX,
   splitLeafInTree,
   updateSplitRatio,
 } from './layoutTree';
@@ -168,5 +173,38 @@ describe('layoutTree', () => {
     // allowSplit false and zero-size rects always resolve to center.
     expect(resolveDropZone(105, 150, rect, false)).toBe('center');
     expect(resolveDropZone(105, 150, { left: 0, top: 0, width: 0, height: 0 }, true)).toBe('center');
+  });
+
+  it('appends leaves as full-width bottom rows and computes vertical row counts and min layout heights', () => {
+    expect(countVerticalRows(null)).toBe(0);
+    expect(computeMinLayoutHeight(null)).toBe(0);
+
+    const fromEmpty = appendLeafToBottom(null, 'pane-1', 'split-0');
+    expect(fromEmpty).toEqual({ kind: 'leaf', paneId: 'pane-1' });
+    expect(countVerticalRows(fromEmpty)).toBe(1);
+    expect(computeMinLayoutHeight(fromEmpty)).toBe(MIN_VERTICAL_ROW_HEIGHT);
+
+    // Horizontal top row + appended bottom row -> root vertical split with 0.5 ratio.
+    const topHorizontal = splitLeafInTree(fromEmpty, 'pane-1', 'pane-2', 'horizontal', 'after', 'split-h');
+    expect(countVerticalRows(topHorizontal)).toBe(1);
+
+    const twoRows = appendLeafToBottom(topHorizontal, 'pane-3', 'split-v1') as LayoutSplitNode;
+    expect(twoRows.kind).toBe('split');
+    expect(twoRows.orientation).toBe('vertical');
+    expect(twoRows.ratio).toBeCloseTo(0.5, 6);
+    expect(twoRows.first).toEqual(topHorizontal);
+    expect(twoRows.second).toEqual({ kind: 'leaf', paneId: 'pane-3' });
+    expect(collectLeafPaneIds(twoRows)).toEqual(['pane-1', 'pane-2', 'pane-3']);
+    expect(countVerticalRows(twoRows)).toBe(2);
+    expect(computeMinLayoutHeight(twoRows)).toBe(2 * MIN_VERTICAL_ROW_HEIGHT + SPLIT_GUTTER_PX);
+
+    // Stacking a 3rd row assigns a balanced 2/3 ratio to keep all rows equal height.
+    const threeRows = appendLeafToBottom(twoRows, 'pane-4', 'split-v2') as LayoutSplitNode;
+    expect(threeRows.orientation).toBe('vertical');
+    expect(threeRows.ratio).toBeCloseTo(2 / 3, 6);
+    expect(threeRows.second).toEqual({ kind: 'leaf', paneId: 'pane-4' });
+    expect(collectLeafPaneIds(threeRows)).toEqual(['pane-1', 'pane-2', 'pane-3', 'pane-4']);
+    expect(countVerticalRows(threeRows)).toBe(3);
+    expect(computeMinLayoutHeight(threeRows)).toBe(3 * MIN_VERTICAL_ROW_HEIGHT + 2 * SPLIT_GUTTER_PX);
   });
 });

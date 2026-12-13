@@ -459,4 +459,78 @@ describe('WorkspaceStore', () => {
     expect(store.panes[0].activeTabId).toBe(activeTabBeforeMerge);
     expect(store.layoutTree).toEqual({ kind: 'leaf', paneId: store.panes[0].id });
   });
+
+  it('supports dockTabToBottom for multi-row stacking, single-tab source prune, sole-pane no-op, and MAX_EDITOR_PANES cap', () => {
+    const store = new WorkspaceStore();
+    store.loadDemoDatasets();
+
+    const pane1Id = store.panes[0].id;
+    const [tab0, tab1] = store.panes[0].tabs;
+
+    // Dock tab1 to bottom from 2-tab pane -> 2 vertical rows.
+    store.dockTabToBottom(pane1Id, tab1.id);
+    expect(store.panes).toHaveLength(2);
+    expect(store.paneOrientation).toBe('vertical');
+    const bottomPane1Id = store.panes[1].id;
+    expect(store.activePaneId).toBe(bottomPane1Id);
+    expect(store.panes[0].tabs.map((tab) => tab.id)).toEqual([tab0.id]);
+    expect(store.panes[1].tabs.map((tab) => tab.id)).toEqual([tab1.id]);
+
+    const twoRowRoot = store.layoutTree as LayoutSplitNode;
+    expect(twoRowRoot.orientation).toBe('vertical');
+    expect(twoRowRoot.ratio).toBeCloseTo(0.5, 6);
+    expect(twoRowRoot.second).toEqual({ kind: 'leaf', paneId: bottomPane1Id });
+
+    // Open a 3rd tab in pane1 and dock it to bottom -> 3 vertical rows with 2/3 root ratio.
+    const analyticsTab = store.openAnalyticsTab(store.datasets[0].id, pane1Id)!;
+    store.dockTabToBottom(pane1Id, analyticsTab.id);
+    expect(store.panes).toHaveLength(3);
+    const bottomPane2Id = store.panes[2].id;
+    const threeRowRoot = store.layoutTree as LayoutSplitNode;
+    expect(threeRowRoot.orientation).toBe('vertical');
+    expect(threeRowRoot.ratio).toBeCloseTo(2 / 3, 6);
+    expect(threeRowRoot.second).toEqual({ kind: 'leaf', paneId: bottomPane2Id });
+
+    // Docking the sole tab of a non-sole pane prunes the emptied source pane and places it at the bottom.
+    store.dockTabToBottom(pane1Id, tab0.id);
+    expect(store.panes).toHaveLength(3);
+    expect(store.panes.some((pane) => pane.id === pane1Id)).toBe(false);
+    expect(store.panes[2].tabs.map((tab) => tab.id)).toEqual([tab0.id]);
+    expect((store.layoutTree as LayoutSplitNode).second).toEqual({ kind: 'leaf', paneId: store.panes[2].id });
+
+    // Merge back to 1 pane with 1 tab -> sole-pane single-tab dockTabToBottom is a clean no-op.
+    store.setSinglePaneLayout();
+    const solePaneId = store.panes[0].id;
+    for (const extraTab of store.panes[0].tabs.slice(1)) {
+      store.closeTab(solePaneId, extraTab.id);
+    }
+    expect(store.panes).toHaveLength(1);
+    expect(store.panes[0].tabs).toHaveLength(1);
+    const soleTabId = store.panes[0].tabs[0].id;
+
+    store.dockTabToBottom(solePaneId, soleTabId);
+    expect(store.panes).toHaveLength(1);
+    expect(store.panes[0].id).toBe(solePaneId);
+    expect(store.layoutTree).toEqual({ kind: 'leaf', paneId: solePaneId });
+
+    // Fill up to MAX_EDITOR_PANES = 8: multi-tab source cannot exceed cap, while 1-tab source can still move/prune.
+    while (store.panes.length < MAX_EDITOR_PANES) {
+      store.openGraphTab(store.datasets[0].id, store.panes[0].id, [], 'horizontal');
+    }
+    expect(store.panes).toHaveLength(MAX_EDITOR_PANES);
+
+    const extraAtMax = store.openGraphTab(store.datasets[1].id, store.panes[0].id)!;
+    const paneIdsBeforeBlocked = store.panes.map((pane) => pane.id);
+    store.dockTabToBottom(store.panes[0].id, extraAtMax.id);
+    expect(store.panes).toHaveLength(MAX_EDITOR_PANES);
+    expect(store.panes.map((pane) => pane.id)).toEqual(paneIdsBeforeBlocked);
+
+    const singleTabSource = store.panes[1];
+    expect(singleTabSource.tabs).toHaveLength(1);
+    const singleTabId = singleTabSource.tabs[0].id;
+    store.dockTabToBottom(singleTabSource.id, singleTabId);
+    expect(store.panes).toHaveLength(MAX_EDITOR_PANES);
+    expect(store.panes.some((pane) => pane.id === singleTabSource.id)).toBe(false);
+    expect(store.panes[MAX_EDITOR_PANES - 1].tabs.map((tab) => tab.id)).toEqual([singleTabId]);
+  });
 });

@@ -294,8 +294,8 @@
 {#if primaryDataset}
   {@const summary = primaryDataset.report.summary}
 
-  <div data-graph-tab-view={tab.id} class="flex min-w-0 flex-1 flex-col">
-    <div class="flex flex-wrap items-center gap-2 border-b border-rule px-3.5 py-2 text-xs">
+  <div data-graph-tab-view={tab.id} class="flex min-h-0 min-w-0 flex-1 flex-col">
+    <div class="flex shrink-0 flex-wrap items-center gap-2 border-b border-rule px-3.5 py-2 text-xs">
       <div
         role="group"
         aria-label="Metric type"
@@ -618,7 +618,7 @@
 
     <div
       data-compact-stats
-      class="flex flex-wrap items-center gap-x-4 gap-y-1 border-b border-rule bg-page/50 px-3.5 py-1.5 font-data text-[11px]"
+      class="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-1 border-b border-rule bg-page/50 px-3.5 py-1.5 font-data text-[11px]"
     >
       <span class="inline-flex items-baseline gap-1">
         <span class="text-hint">{meta.pooledLabel}</span>
@@ -691,7 +691,7 @@
       {/if}
     </div>
 
-    <div class="p-3">
+    <div class="flex min-h-0 flex-1 flex-col p-3">
       <MetricChart
         bind:this={chartRef}
         metric={primaryDataset.metric}
@@ -707,7 +707,6 @@
         outlierMode={tab.outlierMode}
         showShifts={tab.showShifts}
         showReferenceBands={tab.showReferenceBands}
-        heightPx={340}
         decimate={isWasmReady() ? decimateViewport : undefined}
         decimatePruned={isWasmReady() ? decimateViewportPruned : undefined}
         {onWindowChange}

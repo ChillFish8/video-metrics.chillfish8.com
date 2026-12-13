@@ -72,7 +72,9 @@ vi.mock('../exportChart', async (importOriginal) => {
 
 import App from '../../App.svelte';
 import { GLOBAL_CHART_SYNC_GROUP } from '../echarts';
+import { MIN_VERTICAL_ROW_HEIGHT, SPLIT_GUTTER_PX } from '../layoutTree';
 import { WorkspaceStore } from '../store/workspace.svelte';
+import { EDITOR_TAB_DRAG_MIME, tabDrag } from '../tabDrag.svelte';
 import type { GraphTab, LayoutSplitNode } from '../types';
 import { buildShareFragment, extractSharePayloadFromUrl } from '../urlShare';
 import { decodeSharePayload, initWasmFromBytes } from '../wasm/client';
@@ -128,6 +130,7 @@ afterEach(() => {
   chartMocks.connect.mockClear();
   exportMocks.copyChartCardToClipboard.mockClear();
   exportMocks.downloadChartCardPng.mockClear();
+  tabDrag.end();
   window.history.replaceState(null, '', '/');
 });
 
@@ -498,5 +501,115 @@ describe('DashboardView integration', () => {
     flushSync();
     expect(store.panes).toHaveLength(1);
     expect(store.panes[0].tabs).toHaveLength(totalTabsBefore);
+  });
+
+  it('renders an always-present bottom drop zone in a scrollable main container, highlights on tab dragover, and stacks a new bottom row on drop', () => {
+    const store = new WorkspaceStore();
+    store.loadDemoDatasets();
+
+    const container = render(DashboardView, { store, onAddFiles: vi.fn() });
+
+    const main = container.querySelector('main')!;
+    expect(main.className).toContain('overflow-y-auto');
+
+    const paneGrid = container.querySelector<HTMLDivElement>('[data-pane-grid]')!;
+    expect(paneGrid.style.minHeight).toBe(`${MIN_VERTICAL_ROW_HEIGHT}px`);
+
+    const bottomZone = container.querySelector<HTMLDivElement>('[data-bottom-drop-zone]')!;
+    expect(bottomZone).not.toBeNull();
+    expect(bottomZone.getAttribute('data-drop-active')).toBe('false');
+    expect(bottomZone.textContent?.trim()).toBe('');
+
+    const sourcePaneId = store.panes[0].id;
+    const draggedTabId = store.panes[0].tabs[1].id;
+    const payload = JSON.stringify({ paneId: sourcePaneId, tabId: draggedTabId });
+    const dataTransfer = {
+      types: [EDITOR_TAB_DRAG_MIME],
+      getData: (mime: string) => (mime === EDITOR_TAB_DRAG_MIME ? payload : ''),
+    };
+
+    tabDrag.begin({
+      paneId: sourcePaneId,
+      tabId: draggedTabId,
+      index: 1,
+      sourceTabCount: store.panes[0].tabs.length,
+    });
+    flushSync();
+
+    expect(bottomZone.textContent).toContain('Drop tab here to stack below');
+
+    const dragOverEvent = new Event('dragover', { bubbles: true, cancelable: true }) as DragEvent;
+    Object.defineProperty(dragOverEvent, 'dataTransfer', { value: dataTransfer });
+    bottomZone.dispatchEvent(dragOverEvent);
+    flushSync();
+
+    expect(dragOverEvent.defaultPrevented).toBe(true);
+    expect(bottomZone.getAttribute('data-drop-active')).toBe('true');
+
+    const dropEvent = new Event('drop', { bubbles: true, cancelable: true }) as DragEvent;
+    Object.defineProperty(dropEvent, 'dataTransfer', { value: dataTransfer });
+    bottomZone.dispatchEvent(dropEvent);
+    flushSync();
+
+    expect(dropEvent.defaultPrevented).toBe(true);
+    expect(bottomZone.getAttribute('data-drop-active')).toBe('false');
+    expect(tabDrag.current).toBeNull();
+    expect(store.panes).toHaveLength(2);
+    expect(store.paneOrientation).toBe('vertical');
+    expect(store.panes[1].tabs.map((tab) => tab.id)).toEqual([draggedTabId]);
+    expect((store.layoutTree as LayoutSplitNode).orientation).toBe('vertical');
+    expect(paneGrid.style.minHeight).toBe(`${2 * MIN_VERTICAL_ROW_HEIGHT + SPLIT_GUTTER_PX}px`);
+
+    // MetricChart canvas fills tile height flexibly with no hardcoded inline height.
+    const chartBg = container.querySelector<HTMLDivElement>('[data-chart-bg]')!;
+    expect(chartBg.style.height).toBe('');
+    expect(chartBg.className).toContain('flex-1');
+
+    // Bottom edge workspace height handle resizes row height on drag and resets on double-click.
+    vi.spyOn(paneGrid, 'getBoundingClientRect').mockReturnValue({
+      left: 0,
+      top: 0,
+      right: 1000,
+      bottom: 890,
+      width: 1000,
+      height: 890,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    });
+
+    const heightHandle = container.querySelector<HTMLDivElement>('[data-workspace-height-handle]')!;
+    expect(heightHandle).not.toBeNull();
+
+    const down = new Event('pointerdown', { bubbles: true, cancelable: true }) as PointerEvent;
+    Object.defineProperty(down, 'button', { value: 0 });
+    Object.defineProperty(down, 'pointerId', { value: 3 });
+    Object.defineProperty(down, 'clientY', { value: 890 });
+    heightHandle.dispatchEvent(down);
+
+    const move = new Event('pointermove', { bubbles: true, cancelable: true }) as PointerEvent;
+    Object.defineProperty(move, 'pointerId', { value: 3 });
+    Object.defineProperty(move, 'clientY', { value: 1050 });
+    heightHandle.dispatchEvent(move);
+
+    const up = new Event('pointerup', { bubbles: true, cancelable: true }) as PointerEvent;
+    Object.defineProperty(up, 'pointerId', { value: 3 });
+    heightHandle.dispatchEvent(up);
+    flushSync();
+
+    expect(paneGrid.style.height).toBe('1050px');
+
+    heightHandle.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+    flushSync();
+    expect(paneGrid.style.height).toBe('');
+    expect(paneGrid.style.minHeight).toBe(`${2 * MIN_VERTICAL_ROW_HEIGHT + SPLIT_GUTTER_PX}px`);
+
+    // HeaderBar Reset button clears all loaded datasets and panes.
+    const resetBtn = container.querySelector<HTMLButtonElement>('[data-header-reset]')!;
+    expect(resetBtn).not.toBeNull();
+    resetBtn.click();
+    flushSync();
+    expect(store.hasDatasets).toBe(false);
+    expect(store.panes).toHaveLength(0);
   });
 });

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { Columns2, LayoutGrid, PanelRight, Plus, Rows2, Square } from '@lucide/svelte';
+  import { Columns2, LayoutGrid, PanelRight, Plus, RotateCcw, Rows2, Square } from '@lucide/svelte';
   import type { Snippet } from 'svelte';
 
   import type { PaneOrientation } from '../types';
@@ -31,6 +31,7 @@
     onLayoutHorizontal,
     onLayoutVertical,
     onLayoutEqualize,
+    onReset,
     shareSlot,
   }: {
     mode: 'landing' | 'dashboard';
@@ -48,6 +49,7 @@
     onLayoutHorizontal?: () => void;
     onLayoutVertical?: () => void;
     onLayoutEqualize?: () => void;
+    onReset?: () => void;
     shareSlot?: Snippet;
   } = $props();
 
@@ -88,10 +90,34 @@
   class="sticky top-0 z-30 flex h-13 shrink-0 items-center gap-3 border-b border-rule bg-page/95 px-5 backdrop-blur-sm"
 >
   <div class="flex min-w-0 items-center gap-2.5">
-    <span class="text-sm font-semibold tracking-tight text-fg">Video Metrics</span>
+    {#if mode === 'dashboard' && onReset}
+      <button
+        type="button"
+        title="Clear all files and return home"
+        onclick={onReset}
+        class="text-sm font-semibold tracking-tight text-fg transition-colors hover:text-accent focus-visible:outline-2 focus-visible:outline-accent"
+      >
+        Video Metrics
+      </button>
+    {:else}
+      <span class="text-sm font-semibold tracking-tight text-fg">Video Metrics</span>
+    {/if}
 
     {#if mode === 'dashboard'}
       <Badge tone="neutral" mono data-dataset-count>{datasetLabel}</Badge>
+
+      {#if onReset}
+        <Button
+          variant="ghost"
+          size="sm"
+          icon={RotateCcw}
+          data-header-reset
+          title="Clear all files and return home"
+          onclick={onReset}
+        >
+          Reset
+        </Button>
+      {/if}
     {/if}
   </div>
 

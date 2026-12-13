@@ -1,4 +1,5 @@
 import {
+  appendLeafToBottom,
   buildBalancedSplitTree,
   collectLeafPaneIds,
   createLeafNode,
@@ -781,6 +782,49 @@ export class WorkspaceStore {
 
     this.syncTreeAndPanes(nextTree, paneMap);
     this.paneOrientation = getRootOrientation(this.layoutTree, orientation);
+    this.activePaneId = newPane.id;
+  }
+
+  dockTabToBottom(sourcePaneId: string, tabId: string): void {
+    const sourcePane = this.panes.find((pane) => pane.id === sourcePaneId);
+    if (!sourcePane) return;
+
+    const tabIndex = sourcePane.tabs.findIndex((tab) => tab.id === tabId);
+    if (tabIndex === -1) return;
+
+    const willPruneSource = sourcePane.tabs.length === 1;
+    if (willPruneSource && this.panes.length <= 1) return;
+    if (!willPruneSource && this.panes.length >= MAX_EDITOR_PANES) return;
+
+    const movedTab = sourcePane.tabs[tabIndex];
+    const remainingSourceTabs = sourcePane.tabs.filter((tab) => tab.id !== tabId);
+    const nextSourceActive =
+      sourcePane.activeTabId === tabId
+        ? (remainingSourceTabs[Math.min(tabIndex, remainingSourceTabs.length - 1)]?.id ?? null)
+        : sourcePane.activeTabId;
+
+    const newPane: EditorPaneState = { id: this.createId('pane'), tabs: [movedTab], activeTabId: movedTab.id };
+    const paneMap = new Map(this.panes.map((pane) => [pane.id, pane]));
+    paneMap.set(newPane.id, newPane);
+
+    let baseTree = this.layoutTree ?? createLeafNode(sourcePaneId);
+    if (willPruneSource) {
+      paneMap.delete(sourcePaneId);
+      const prunedTree = removeLeafFromTree(baseTree, sourcePaneId);
+      baseTree = prunedTree ?? createLeafNode(newPane.id);
+      if (prunedTree === null) {
+        this.syncTreeAndPanes(baseTree, paneMap);
+        this.paneOrientation = getRootOrientation(this.layoutTree, 'vertical');
+        this.activePaneId = newPane.id;
+        return;
+      }
+    } else {
+      paneMap.set(sourcePaneId, { ...sourcePane, tabs: remainingSourceTabs, activeTabId: nextSourceActive });
+    }
+
+    const nextTree = appendLeafToBottom(baseTree, newPane.id, this.createId('split'));
+    this.syncTreeAndPanes(nextTree, paneMap);
+    this.paneOrientation = getRootOrientation(this.layoutTree, 'vertical');
     this.activePaneId = newPane.id;
   }
 

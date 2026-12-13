@@ -63,7 +63,7 @@
     outlierMode = 'raw',
     showShifts = false,
     showReferenceBands = false,
-    heightPx = 280,
+    heightPx,
     syncGroup = null,
     decimate,
     decimatePruned,
@@ -430,10 +430,10 @@
   bind:this={wrapper}
   data-chart-bg
   role="presentation"
-  class="relative w-full overflow-hidden rounded-md border border-rule bg-well select-none {onWindowChange
-    ? 'cursor-crosshair'
-    : ''}"
-  style:height="{heightPx}px"
+  class="relative w-full overflow-hidden rounded-md border border-rule bg-well select-none {heightPx === undefined
+    ? 'h-full min-h-[240px] flex-1'
+    : ''} {onWindowChange ? 'cursor-crosshair' : ''}"
+  style:height={heightPx !== undefined ? `${heightPx}px` : undefined}
   onpointerdown={handlePointerDown}
   onpointermove={handlePointerMove}
   onpointerup={handlePointerUp}
