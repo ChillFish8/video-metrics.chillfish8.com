@@ -957,4 +957,127 @@ describe('EditorPane', () => {
       HTMLElement.prototype.scrollIntoView = origScrollIntoView;
     }
   });
+
+  it('shows active focus indicator, focuses on pointerdown inside chart, and gates wheel zoom by active pane state', () => {
+    const dataset = makeSsimu2Dataset('ds-a', 'clip-a.json', '#a78bfa');
+    const onFocusInactive = vi.fn();
+    const onWindowChangeInactive = vi.fn();
+    const onWindowChangeActive = vi.fn();
+
+    const inactivePane: EditorPaneState = {
+      id: 'pane-inactive',
+      tabs: [makeGraphTab(['ds-a'], { id: 'tab-inactive', title: 'Clip A' })],
+      activeTabId: 'tab-inactive',
+    };
+
+    const inactiveContainer = render(EditorPane, {
+      pane: inactivePane,
+      paneIndex: 0,
+      paneCount: 2,
+      isActivePane: false,
+      otherPanes: [{ id: 'pane-active', label: 'Pane 2' }],
+      datasets: [dataset],
+      frameCount: 240,
+      frameOffset: 0,
+      windowStart: 0,
+      windowEnd: 239,
+      fps: 24,
+      canSplit: true,
+      onFocusPane: onFocusInactive,
+      onSelectTab: vi.fn(),
+      onOpenGraphTab: vi.fn(),
+      onOpenAnalyticsTab: vi.fn(),
+      onRenameTab: vi.fn(),
+      onDuplicateTab: vi.fn(),
+      onCloseTab: vi.fn(),
+      onReorderTabs: vi.fn(),
+      onMoveTabToPane: vi.fn(),
+      onReceiveExternalTab: vi.fn(),
+      onDockTab: vi.fn(),
+      onSplitPane: vi.fn(),
+      onClosePane: vi.fn(),
+      onUpdateGraphTab: vi.fn(),
+      onSetMetric: vi.fn(),
+      onSetQnormExp: vi.fn(),
+      onSetOutlierSigma: vi.fn(),
+      onSetDatasetOutlierSigma: vi.fn(),
+      onToggleOverlay: vi.fn(),
+      onWindowChange: onWindowChangeInactive,
+      onZoomToFrame: vi.fn(),
+    });
+
+    const inactiveSection = inactiveContainer.querySelector<HTMLElement>('[data-editor-pane="pane-inactive"]')!;
+    expect(inactiveSection.getAttribute('data-pane-active')).toBe('false');
+    expect(inactiveSection.className).toContain('border-rule');
+    expect(inactiveSection.className).not.toContain('border-accent/60');
+    expect(inactiveSection.className).not.toContain('ring-1');
+
+    // Wheel over an inactive pane's chart passes through without zooming or preventDefault.
+    const inactiveChartCanvasHost = inactiveContainer.querySelector('[data-chart-bg]')!
+      .firstElementChild as HTMLElement;
+    const inactiveWheel = new WheelEvent('wheel', { bubbles: true, cancelable: true, deltaY: -100, clientX: 200 });
+    inactiveChartCanvasHost.dispatchEvent(inactiveWheel);
+    expect(inactiveWheel.defaultPrevented).toBe(false);
+    expect(onWindowChangeInactive).not.toHaveBeenCalled();
+
+    // Pointerdown inside the chart (including on the tool pill) immediately focuses the pane.
+    const toolPillButton = inactiveContainer.querySelector<HTMLButtonElement>('[data-chart-tool="zoom"]')!;
+    toolPillButton.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, cancelable: true }));
+    expect(onFocusInactive).toHaveBeenCalledTimes(1);
+
+    const activePane: EditorPaneState = {
+      id: 'pane-active',
+      tabs: [makeGraphTab(['ds-a'], { id: 'tab-active', title: 'Clip A' })],
+      activeTabId: 'tab-active',
+    };
+
+    const activeContainer = render(EditorPane, {
+      pane: activePane,
+      paneIndex: 1,
+      paneCount: 2,
+      isActivePane: true,
+      otherPanes: [{ id: 'pane-inactive', label: 'Pane 1' }],
+      datasets: [dataset],
+      frameCount: 240,
+      frameOffset: 0,
+      windowStart: 0,
+      windowEnd: 239,
+      fps: 24,
+      canSplit: true,
+      onFocusPane: vi.fn(),
+      onSelectTab: vi.fn(),
+      onOpenGraphTab: vi.fn(),
+      onOpenAnalyticsTab: vi.fn(),
+      onRenameTab: vi.fn(),
+      onDuplicateTab: vi.fn(),
+      onCloseTab: vi.fn(),
+      onReorderTabs: vi.fn(),
+      onMoveTabToPane: vi.fn(),
+      onReceiveExternalTab: vi.fn(),
+      onDockTab: vi.fn(),
+      onSplitPane: vi.fn(),
+      onClosePane: vi.fn(),
+      onUpdateGraphTab: vi.fn(),
+      onSetMetric: vi.fn(),
+      onSetQnormExp: vi.fn(),
+      onSetOutlierSigma: vi.fn(),
+      onSetDatasetOutlierSigma: vi.fn(),
+      onToggleOverlay: vi.fn(),
+      onWindowChange: onWindowChangeActive,
+      onZoomToFrame: vi.fn(),
+    });
+
+    const activeSection = activeContainer.querySelector<HTMLElement>('[data-editor-pane="pane-active"]')!;
+    expect(activeSection.getAttribute('data-pane-active')).toBe('true');
+    expect(activeSection.className).toContain('border-accent/60');
+    expect(activeSection.className).toContain('ring-1');
+    expect(activeSection.className).toContain('ring-accent/25');
+    expect(activeSection.className).not.toContain('ring-2');
+
+    const activeChartCanvasHost = activeContainer.querySelector('[data-chart-bg]')!.firstElementChild as HTMLElement;
+    const activeWheel = new WheelEvent('wheel', { bubbles: true, cancelable: true, deltaY: -100, clientX: 200 });
+    activeChartCanvasHost.dispatchEvent(activeWheel);
+    expect(activeWheel.defaultPrevented).toBe(true);
+    expect(onWindowChangeActive).toHaveBeenCalledTimes(1);
+  });
 });

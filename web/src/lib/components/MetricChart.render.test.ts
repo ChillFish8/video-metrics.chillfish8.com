@@ -401,6 +401,64 @@ describe('MetricChart Netdata brush zoom', () => {
     expect(nextEnd).toBeLessThanOrEqual(199);
     expect(nextEnd - nextStart).toBeLessThan(199);
   });
+
+  it('ignores wheel events without calling preventDefault when wheelZoomEnabled is false, and zooms when true', () => {
+    const onWindowChangeDisabled = vi.fn();
+    const { container: disabledContainer } = renderChart({
+      metric: 'ssimu2',
+      series: makeSeries(200),
+      frameCount: 200,
+      frameOffset: 500,
+      windowStart: 0,
+      windowEnd: 199,
+      invertY: false,
+      fps: 24,
+      heightPx: CHART_HEIGHT,
+      wheelZoomEnabled: false,
+      onWindowChange: onWindowChangeDisabled,
+    });
+
+    const disabledWheel = new WheelEvent('wheel', {
+      bubbles: true,
+      cancelable: true,
+      deltaY: -100,
+      clientX: 300,
+      clientY: 120,
+    });
+    disabledContainer.dispatchEvent(disabledWheel);
+
+    expect(disabledWheel.defaultPrevented).toBe(false);
+    expect(onWindowChangeDisabled).not.toHaveBeenCalled();
+
+    const onWindowChangeEnabled = vi.fn();
+    const { container: enabledContainer } = renderChart({
+      metric: 'ssimu2',
+      series: makeSeries(200),
+      frameCount: 200,
+      frameOffset: 500,
+      windowStart: 0,
+      windowEnd: 199,
+      invertY: false,
+      fps: 24,
+      heightPx: CHART_HEIGHT,
+      wheelZoomEnabled: true,
+      onWindowChange: onWindowChangeEnabled,
+    });
+
+    const enabledWheel = new WheelEvent('wheel', {
+      bubbles: true,
+      cancelable: true,
+      deltaY: -100,
+      clientX: 300,
+      clientY: 120,
+    });
+    enabledContainer.dispatchEvent(enabledWheel);
+
+    expect(enabledWheel.defaultPrevented).toBe(true);
+    expect(onWindowChangeEnabled).toHaveBeenCalledTimes(1);
+    const [nextStart, nextEnd] = onWindowChangeEnabled.mock.calls[0] as [number, number];
+    expect(nextEnd - nextStart).toBeLessThan(199);
+  });
 });
 
 describe('MetricChart highlight mode and floating tool pill', () => {

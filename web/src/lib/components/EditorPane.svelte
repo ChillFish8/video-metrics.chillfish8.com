@@ -743,12 +743,14 @@
   bind:this={sectionEl}
   data-editor-pane={pane.id}
   data-active-pane={isActivePane ? 'true' : 'false'}
+  data-pane-active={isActivePane ? 'true' : 'false'}
   data-pane-flashed={flashed ? 'true' : 'false'}
   aria-label="Editor pane {paneIndex + 1}"
+  onpointerdowncapture={onFocusPane}
   onmousedown={onFocusPane}
   class="flex min-h-0 min-w-0 flex-1 flex-col rounded-lg border bg-panel transition-shadow {isActivePane
-    ? 'border-rule-strong'
-    : 'border-rule'} {flashed ? 'ring-2 ring-accent/80' : ''}"
+    ? 'border-accent/60'
+    : 'border-rule'} {flashed ? 'ring-2 ring-accent/80' : isActivePane ? 'ring-1 ring-accent/25' : ''}"
 >
   <PaneTabBar
     paneId={pane.id}
@@ -790,6 +792,7 @@
           {windowEnd}
           {fps}
           hideInlineActions
+          wheelZoomEnabled={isActivePane}
           {onSetMetric}
           {onSetQnormExp}
           onToggleOverlay={(datasetId) => onToggleOverlay(activeTab.id, datasetId)}

@@ -37,6 +37,7 @@
     showReferenceBands?: boolean;
     heightPx?: number;
     syncGroup?: string | null;
+    wheelZoomEnabled?: boolean;
     decimate?: DecimateFn;
     decimatePruned?: DecimatePrunedFn;
     onOutlierClick?: (frame: number) => void;
@@ -123,6 +124,7 @@
     showReferenceBands = false,
     heightPx,
     syncGroup = null,
+    wheelZoomEnabled = true,
     decimate,
     decimatePruned,
     onOutlierClick,
@@ -863,6 +865,7 @@
     chart = instance;
 
     const handleWheel = (event: WheelEvent) => {
+      if (!wheelZoomEnabled) return;
       if (onWindowChange == null || frameCount <= 1) return;
       if (event.deltaY === 0) return;
 

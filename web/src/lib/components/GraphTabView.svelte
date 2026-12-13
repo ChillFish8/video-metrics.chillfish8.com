@@ -52,6 +52,7 @@
     windowEnd: number;
     fps: number | null;
     hideInlineActions?: boolean;
+    wheelZoomEnabled?: boolean;
     onUpdateTab?: (patch: Partial<Omit<GraphTab, 'id' | 'kind'>>) => void;
     onSetMetric: (datasetId: string, metric: MetricKind) => void;
     onSetQnormExp: (datasetId: string, qnormExp: number) => void;
@@ -71,6 +72,7 @@
     windowEnd,
     fps,
     hideInlineActions = false,
+    wheelZoomEnabled = true,
     onUpdateTab,
     onSetMetric,
     onSetQnormExp,
@@ -495,6 +497,7 @@
         outlierMode={tab.outlierMode}
         showShifts={tab.showShifts}
         showReferenceBands={tab.showReferenceBands}
+        {wheelZoomEnabled}
         decimate={isWasmReady() ? decimateViewport : undefined}
         decimatePruned={isWasmReady() ? decimateViewportPruned : undefined}
         {onWindowChange}
