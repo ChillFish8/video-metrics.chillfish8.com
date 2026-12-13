@@ -41,9 +41,9 @@
     </Banner>
   {/if}
 
-  <section data-landing-hero class="mx-auto flex max-w-2xl flex-col items-center gap-3 text-center">
+  <section data-landing-hero class="mx-auto flex flex-col items-center gap-3 text-center">
     <h1 class="m-0 font-mono text-2xl font-semibold tracking-tight text-fg sm:text-3xl">Video Metrics</h1>
-    <p data-landing-description class="m-0 max-w-2xl text-sm leading-relaxed text-muted">
+    <p data-landing-description class="m-0 text-sm leading-relaxed text-muted">
       Easily inspect and share SSIMULACRA2, Butteraugli, and CVVDP metrics comparing two clips using
       <a
         href="https://codeberg.org/Line-fr/Vship/src/branch/main"

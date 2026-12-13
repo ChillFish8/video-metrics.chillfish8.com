@@ -199,14 +199,13 @@ afterEach(() => {
 });
 
 describe('PaneTabBar', () => {
-  it('renders graph and analytics tabs with distinct icons, click-outside menus, splits, and keyboard reorder', () => {
+  it('renders graph and analytics tabs with distinct icons, click-outside menus, no split/close-pane chrome, and keyboard reorder', () => {
     const datasetA = makeSsimu2Dataset('ds-a', 'clip-a.json', '#a78bfa');
     const datasetB = makeSsimu2Dataset('ds-b', 'clip-b.json', '#60a5fa');
     const onSelectTab = vi.fn();
     const onOpenGraphTab = vi.fn();
     const onOpenAnalyticsTab = vi.fn();
     const onReorderTabs = vi.fn();
-    const onSplitPane = vi.fn();
 
     const tabs: EditorTab[] = [
       makeGraphTab(['ds-a'], { id: 't1', title: 'Clip A' }),
@@ -216,12 +215,10 @@ describe('PaneTabBar', () => {
     const container = render(PaneTabBar, {
       paneId: 'pane-1',
       paneIndex: 0,
-      paneCount: 2,
       tabs,
       activeTabId: 't1',
       datasets: [datasetA, datasetB],
       otherPanes: [{ id: 'pane-2', label: 'Pane 2' }],
-      canSplit: true,
       onSelectTab,
       onOpenGraphTab,
       onOpenAnalyticsTab,
@@ -231,12 +228,15 @@ describe('PaneTabBar', () => {
       onReorderTabs,
       onMoveTabToPane: vi.fn(),
       onReceiveExternalTab: vi.fn(),
-      onSplitPane,
-      onClosePane: vi.fn(),
     });
 
     expect(container.querySelector('[data-tab-icon="graph"]')).not.toBeNull();
     expect(container.querySelector('[data-tab-icon="analytics"]')).not.toBeNull();
+
+    // Pane split and close-pane buttons are removed.
+    expect(container.querySelector('[data-split-horizontal]')).toBeNull();
+    expect(container.querySelector('[data-split-vertical]')).toBeNull();
+    expect(container.querySelector('[data-close-pane]')).toBeNull();
 
     // Open + Add Tab popover and close on outside click.
     const addTrigger = container.querySelector<HTMLButtonElement>('[data-add-tab-trigger]');
@@ -266,12 +266,6 @@ describe('PaneTabBar', () => {
     expect(onOpenAnalyticsTab).toHaveBeenCalledWith('ds-b');
     expect(container.querySelector('[data-add-tab-popover]')).toBeNull();
 
-    // Split horizontal and vertical callbacks.
-    container.querySelector<HTMLButtonElement>('[data-split-horizontal]')?.click();
-    container.querySelector<HTMLButtonElement>('[data-split-vertical]')?.click();
-    expect(onSplitPane).toHaveBeenNthCalledWith(1, 'horizontal');
-    expect(onSplitPane).toHaveBeenNthCalledWith(2, 'vertical');
-
     // Move dropdown is removed in favor of dragging tabs directly.
     expect(container.querySelector('[data-move-tab-trigger]')).toBeNull();
     expect(container.querySelector('[data-move-tab-popover]')).toBeNull();
@@ -291,92 +285,45 @@ describe('PaneTabBar', () => {
 });
 
 describe('GraphTabView', () => {
-  it('renders compact stats, neutral controls, Overlays checklist, and Chart Settings with outlier pruning', () => {
+  it('renders a single compact metric + stats bar without duplicated tab-row action buttons', () => {
     const butteraugli = makeButteraugliDataset('ds-b', 'butter.json', '#a78bfa');
     const ssimu2 = makeSsimu2Dataset('ds-s', 'ssimu2.json', '#60a5fa');
-    const onUpdateTab = vi.fn();
-    const onToggleOverlay = vi.fn();
-    const onOpenAnalytics = vi.fn();
 
     const container = render(GraphTabView, {
-      tab: makeGraphTab(['ds-b']),
+      tab: makeGraphTab(['ds-b'], { showQnorm: false, showInfNorm: false }),
       datasets: [butteraugli, ssimu2],
       frameCount: 240,
       frameOffset: 0,
       windowStart: 0,
       windowEnd: 239,
       fps: 24,
-      onUpdateTab,
       onSetMetric: vi.fn(),
       onSetQnormExp: vi.fn(),
-      onSetOutlierSigma: vi.fn(),
-      onToggleOverlay,
+      onToggleOverlay: vi.fn(),
       onWindowChange: vi.fn(),
       onZoomToFrame: vi.fn(),
-      onOpenAnalytics,
     });
 
-    // Compact inline stats strip, zero StatTile cards.
-    expect(container.querySelector('[data-compact-stats]')).not.toBeNull();
+    // Compact inline stats strip with metric selector on the same bar, zero StatTile cards.
+    const compactStats = container.querySelector('[data-compact-stats]');
+    expect(compactStats).not.toBeNull();
     expect(container.querySelectorAll('[data-stat-tile]').length).toBe(0);
 
-    // Neutral metric switchers and Butteraugli norm toggles (no per-metric accent colors).
-    const activeMetricBtn = container.querySelector<HTMLButtonElement>('[data-metric-switch="butteraugli"]');
+    const activeMetricBtn = compactStats?.querySelector<HTMLButtonElement>('[data-metric-switch="butteraugli"]');
+    expect(activeMetricBtn).not.toBeNull();
     expect(activeMetricBtn?.className).not.toContain('text-accent');
-    const normButtons = Array.from(container.querySelectorAll<HTMLButtonElement>('[data-norm-toggle]'));
-    expect(normButtons.length).toBe(3);
-    for (const button of normButtons) {
-      expect(button.className).not.toContain('border-accent');
-      expect(button.className).not.toContain('border-info');
-      expect(button.className).not.toContain('border-warn');
-      expect(button.className).not.toContain('text-accent');
-      expect(button.className).not.toContain('text-info');
-      expect(button.className).not.toContain('text-warn');
-    }
 
-    // Overlays dropdown: toggle secondary dataset without closing, then close on Escape.
-    const overlaysTrigger = container.querySelector<HTMLButtonElement>('[data-dataset-overlays-trigger]');
-    overlaysTrigger?.click();
-    flushSync();
-    expect(container.querySelector('[data-dataset-overlays-popover]')).not.toBeNull();
+    // Action buttons now live on PaneTabBar via EditorPane, not inside GraphTabView.
+    expect(container.querySelector('[data-dataset-overlays-trigger]')).toBeNull();
+    expect(container.querySelector('[data-open-analytics]')).toBeNull();
+    expect(container.querySelector('[data-save-chart-trigger]')).toBeNull();
+    expect(container.querySelector('[data-chart-settings-trigger]')).toBeNull();
 
-    const primaryCheckbox = container.querySelector<HTMLInputElement>('[data-overlay-checkbox="ds-b"]');
-    expect(primaryCheckbox?.checked).toBe(true);
-    expect(primaryCheckbox?.disabled).toBe(true);
-
-    const secondaryCheckbox = container.querySelector<HTMLInputElement>('[data-overlay-checkbox="ds-s"]');
-    expect(secondaryCheckbox?.checked).toBe(false);
-    secondaryCheckbox?.click();
-    flushSync();
-    expect(onToggleOverlay).toHaveBeenCalledWith('ds-s');
-    expect(container.querySelector('[data-dataset-overlays-popover]')).not.toBeNull();
-
-    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-    flushSync();
-    expect(container.querySelector('[data-dataset-overlays-popover]')).toBeNull();
-
-    // Chart Settings popover (renamed from Chart Overlays), switch outlierMode to prune, close on click outside.
-    const settingsTrigger = container.querySelector<HTMLButtonElement>('[data-chart-settings-trigger]');
-    settingsTrigger?.click();
-    flushSync();
-    const settingsPopover = container.querySelector('[data-chart-settings-popover]');
-    expect(settingsPopover).not.toBeNull();
-    expect(settingsPopover?.textContent).toContain('Chart Settings');
-    expect(settingsPopover?.textContent).not.toContain('Chart Overlays');
-
-    container.querySelector<HTMLButtonElement>('[data-outlier-mode="prune"]')?.click();
-    flushSync();
-    expect(onUpdateTab).toHaveBeenCalledWith({ outlierMode: 'prune' });
-
-    document.body.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
-    flushSync();
-    expect(container.querySelector('[data-chart-settings-popover]')).toBeNull();
-
-    // PNG copy & save buttons work.
-    container.querySelector<HTMLButtonElement>('button[aria-label="Copy PNG"]')?.click();
-    container.querySelector<HTMLButtonElement>('button[aria-label="Save PNG"]')?.click();
-    expect(exportMocks.copyChartCardToClipboard).toHaveBeenCalledTimes(1);
-    expect(exportMocks.downloadChartCardPng).toHaveBeenCalledTimes(1);
+    // Butteraugli defaults with Q-norm and inf-norm off only plot 3-norm.
+    const lastCall = chartMocks.instances[0].setOption.mock.calls.at(-1);
+    const option = lastCall?.[0] as { series?: Array<{ id?: string; type?: string }> } | undefined;
+    const lineSeriesIds = (option?.series ?? []).filter((entry) => entry.type === 'line').map((entry) => entry.id);
+    expect(lineSeriesIds).toEqual(['ds-b-3norm']);
   });
 
   it('omits outlier scatter markers when outlierMode is prune', () => {
@@ -390,14 +337,11 @@ describe('GraphTabView', () => {
       windowStart: 0,
       windowEnd: 239,
       fps: 24,
-      onUpdateTab: vi.fn(),
       onSetMetric: vi.fn(),
       onSetQnormExp: vi.fn(),
-      onSetOutlierSigma: vi.fn(),
       onToggleOverlay: vi.fn(),
       onWindowChange: vi.fn(),
       onZoomToFrame: vi.fn(),
-      onOpenAnalytics: vi.fn(),
     });
 
     expect(chartMocks.instances.length).toBeGreaterThan(0);
@@ -714,12 +658,10 @@ describe('EditorPane', () => {
     const container = render(PaneTabBar, {
       paneId: 'pane-1',
       paneIndex: 0,
-      paneCount: 2,
       tabs,
       activeTabId: 't1',
       datasets: [dataset],
       otherPanes: [{ id: 'pane-2', label: 'Pane 2' }],
-      canSplit: true,
       onSelectTab: vi.fn(),
       onOpenGraphTab: vi.fn(),
       onOpenAnalyticsTab: vi.fn(),
@@ -729,8 +671,6 @@ describe('EditorPane', () => {
       onReorderTabs,
       onMoveTabToPane: vi.fn(),
       onReceiveExternalTab,
-      onSplitPane: vi.fn(),
-      onClosePane: vi.fn(),
     });
 
     const tab1El = container.querySelector<HTMLDivElement>('[data-editor-tab="t1"]')!;
@@ -768,5 +708,133 @@ describe('EditorPane', () => {
     tab2El.dispatchEvent(createDragEvent('drop', external));
     flushSync();
     expect(onReceiveExternalTab).toHaveBeenCalledWith('pane-2', 't-ext', 1);
+  });
+
+  it('places Overlay, Analytics, Save dropdown, and icon-only Settings in exact order on PaneTabBar for active Graph tabs', async () => {
+    const butteraugli = makeButteraugliDataset('ds-b', 'butter.json', '#a78bfa');
+    const ssimu2 = makeSsimu2Dataset('ds-s', 'ssimu2.json', '#60a5fa');
+    const onUpdateGraphTab = vi.fn();
+    const onToggleOverlay = vi.fn();
+    const onOpenAnalyticsTab = vi.fn();
+
+    const pane: EditorPaneState = {
+      id: 'pane-graph',
+      tabs: [makeGraphTab(['ds-b'], { id: 'tab-g', title: 'Butteraugli', showQnorm: false, showInfNorm: false })],
+      activeTabId: 'tab-g',
+    };
+
+    const container = render(EditorPane, {
+      pane,
+      paneIndex: 0,
+      paneCount: 1,
+      isActivePane: true,
+      otherPanes: [],
+      datasets: [butteraugli, ssimu2],
+      frameCount: 240,
+      frameOffset: 0,
+      windowStart: 0,
+      windowEnd: 239,
+      fps: 24,
+      canSplit: true,
+      onFocusPane: vi.fn(),
+      onSelectTab: vi.fn(),
+      onOpenGraphTab: vi.fn(),
+      onOpenAnalyticsTab,
+      onRenameTab: vi.fn(),
+      onDuplicateTab: vi.fn(),
+      onCloseTab: vi.fn(),
+      onReorderTabs: vi.fn(),
+      onMoveTabToPane: vi.fn(),
+      onReceiveExternalTab: vi.fn(),
+      onDockTab: vi.fn(),
+      onSplitPane: vi.fn(),
+      onClosePane: vi.fn(),
+      onUpdateGraphTab,
+      onSetMetric: vi.fn(),
+      onSetQnormExp: vi.fn(),
+      onSetOutlierSigma: vi.fn(),
+      onSetDatasetOutlierSigma: vi.fn(),
+      onToggleOverlay,
+      onWindowChange: vi.fn(),
+      onZoomToFrame: vi.fn(),
+    });
+
+    const tabBar = container.querySelector('[data-pane-tab-bar="pane-graph"]')!;
+    const actionsSlot = tabBar.querySelector('[data-pane-tab-actions]')!;
+    expect(actionsSlot).not.toBeNull();
+
+    const overlaysBtn = actionsSlot.querySelector<HTMLButtonElement>('[data-dataset-overlays-trigger]')!;
+    const analyticsBtn = actionsSlot.querySelector<HTMLButtonElement>('[data-open-analytics]')!;
+    const saveBtn = actionsSlot.querySelector<HTMLButtonElement>('[data-save-chart-trigger]')!;
+    const settingsBtn = actionsSlot.querySelector<HTMLButtonElement>('[data-chart-settings-trigger]')!;
+
+    expect(overlaysBtn).not.toBeNull();
+    expect(analyticsBtn).not.toBeNull();
+    expect(saveBtn).not.toBeNull();
+    expect(settingsBtn).not.toBeNull();
+
+    // Verify exact order: Overlay -> Analytics -> Save -> Settings (icon-only).
+    expect(overlaysBtn.textContent?.trim()).toBe('Overlay');
+    expect(analyticsBtn.textContent?.trim()).toBe('Analytics');
+    expect(saveBtn.textContent?.trim()).toBe('Save');
+    expect(settingsBtn.textContent?.trim()).toBe('');
+    expect(settingsBtn.getAttribute('aria-label')).toBe('Chart settings');
+
+    expect(Boolean(overlaysBtn.compareDocumentPosition(analyticsBtn) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
+    expect(Boolean(analyticsBtn.compareDocumentPosition(saveBtn) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
+    expect(Boolean(saveBtn.compareDocumentPosition(settingsBtn) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
+
+    // Overlay checklist popover toggles secondary dataset and closes on Escape.
+    overlaysBtn.click();
+    flushSync();
+    expect(tabBar.querySelector('[data-dataset-overlays-popover]')).not.toBeNull();
+    const secondaryCheckbox = tabBar.querySelector<HTMLInputElement>('[data-overlay-checkbox="ds-s"]')!;
+    secondaryCheckbox.click();
+    flushSync();
+    expect(onToggleOverlay).toHaveBeenCalledWith('tab-g', 'ds-s');
+
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    flushSync();
+    expect(tabBar.querySelector('[data-dataset-overlays-popover]')).toBeNull();
+
+    // Analytics button opens Analytics tab for primary dataset.
+    analyticsBtn.click();
+    expect(onOpenAnalyticsTab).toHaveBeenCalledWith('ds-b', false);
+
+    // Save dropdown exposes Save PNG and Copy PNG actions.
+    saveBtn.click();
+    flushSync();
+    expect(tabBar.querySelector('[data-save-chart-popover]')).not.toBeNull();
+    tabBar.querySelector<HTMLButtonElement>('[data-save-png-action]')?.click();
+    await Promise.resolve();
+    expect(exportMocks.downloadChartCardPng).toHaveBeenCalledTimes(1);
+    expect(tabBar.querySelector('[data-save-chart-popover]')).toBeNull();
+
+    saveBtn.click();
+    flushSync();
+    tabBar.querySelector<HTMLButtonElement>('[data-copy-png-action]')?.click();
+    await Promise.resolve();
+    expect(exportMocks.copyChartCardToClipboard).toHaveBeenCalledTimes(1);
+
+    // Settings popover toggles outlierMode and Butteraugli extra norms, and closes on outside click.
+    settingsBtn.click();
+    flushSync();
+    const settingsPopover = tabBar.querySelector('[data-chart-settings-popover]')!;
+    expect(settingsPopover).not.toBeNull();
+    settingsPopover.querySelector<HTMLButtonElement>('[data-outlier-mode="prune"]')?.click();
+    expect(onUpdateGraphTab).toHaveBeenCalledWith('tab-g', { outlierMode: 'prune' });
+
+    const qnormCheckbox = settingsPopover.querySelector<HTMLInputElement>('[data-norm-toggle="qnorm"]')!;
+    const infCheckbox = settingsPopover.querySelector<HTMLInputElement>('[data-norm-toggle="inf"]')!;
+    expect(qnormCheckbox.checked).toBe(false);
+    expect(infCheckbox.checked).toBe(false);
+    qnormCheckbox.click();
+    expect(onUpdateGraphTab).toHaveBeenCalledWith('tab-g', { showQnorm: true });
+    infCheckbox.click();
+    expect(onUpdateGraphTab).toHaveBeenCalledWith('tab-g', { showInfNorm: true });
+
+    document.body.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+    flushSync();
+    expect(tabBar.querySelector('[data-chart-settings-popover]')).toBeNull();
   });
 });

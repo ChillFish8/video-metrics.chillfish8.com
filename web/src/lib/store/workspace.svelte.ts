@@ -1,3 +1,4 @@
+import { getDatasetColorFamily } from '../echarts';
 import {
   appendLeafToBottom,
   buildBalancedSplitTree,
@@ -9,7 +10,7 @@ import {
   splitLeafInTree,
   updateSplitRatio,
 } from '../layoutTree';
-import { defaultInvertY, overlayColor } from '../metricScale';
+import { defaultInvertY } from '../metricScale';
 import { generateSampleDatasets } from '../sampleData';
 import type {
   AnalyticsReport,
@@ -185,7 +186,7 @@ export class WorkspaceStore {
   ): WorkspaceDataset {
     const report = this.analyzeForDataset(parsed, parsed.metric, parsed.qnormExp, outlierSigma, frameOffset);
     const assignedCursor = colorIndex ?? this.colorCursor;
-    const color = overlayColor(assignedCursor);
+    const color = getDatasetColorFamily(assignedCursor).primary;
     if (colorIndex === undefined) {
       this.colorCursor += 1;
     }
@@ -221,8 +222,8 @@ export class WorkspaceStore {
       datasetIds,
       invertY: settings?.invertY ?? defaultInvertY(dataset.metric),
       showThreeNorm: settings?.showThreeNorm ?? true,
-      showQnorm: settings?.showQnorm ?? dataset.qnorm !== null,
-      showInfNorm: settings?.showInfNorm ?? dataset.infNorm !== null,
+      showQnorm: settings?.showQnorm ?? false,
+      showInfNorm: settings?.showInfNorm ?? false,
       outlierMode: settings?.outlierMode ?? 'markers',
       showShifts: settings?.showShifts ?? true,
       showRollingBaseline: settings?.showRollingBaseline ?? false,
@@ -1080,7 +1081,7 @@ export class WorkspaceStore {
         qnorm,
         infNorm,
         qnormExp: entry.qnormExp,
-        color: overlayColor(index),
+        color: getDatasetColorFamily(index).primary,
         report,
         outlierSigma,
       };

@@ -1,9 +1,10 @@
 <script lang="ts">
-  import { BarChart3, Check, Columns2, Copy, LineChart, Pencil, Plus, Rows2, X } from '@lucide/svelte';
+  import { BarChart3, Check, Copy, LineChart, Pencil, Plus, X } from '@lucide/svelte';
+  import type { Snippet } from 'svelte';
 
   import { clickOutside } from '../clickOutside';
   import { EDITOR_TAB_DRAG_MIME, tabDrag } from '../tabDrag.svelte';
-  import type { EditorTab, PaneOrientation, WorkspaceDataset } from '../types';
+  import type { EditorTab, WorkspaceDataset } from '../types';
   import IconButton from '../ui/IconButton.svelte';
 
   interface TabDragPayload {
@@ -15,12 +16,11 @@
   interface Props {
     paneId: string;
     paneIndex: number;
-    paneCount: number;
     tabs: EditorTab[];
     activeTabId: string | null;
     datasets: WorkspaceDataset[];
     otherPanes?: { id: string; label: string }[];
-    canSplit: boolean;
+    rightActions?: Snippet;
     onSelectTab: (tabId: string) => void;
     onOpenGraphTab: (datasetId: string) => void;
     onOpenAnalyticsTab: (datasetId: string) => void;
@@ -30,18 +30,15 @@
     onReorderTabs: (fromIndex: number, toIndex: number) => void;
     onMoveTabToPane?: (tabId: string, toPaneId: string) => void;
     onReceiveExternalTab: (fromPaneId: string, tabId: string, targetIndex?: number) => void;
-    onSplitPane: (orientation: PaneOrientation) => void;
-    onClosePane: () => void;
   }
 
   let {
     paneId,
     paneIndex,
-    paneCount,
     tabs,
     activeTabId,
     datasets,
-    canSplit,
+    rightActions,
     onSelectTab,
     onOpenGraphTab,
     onOpenAnalyticsTab,
@@ -50,8 +47,6 @@
     onCloseTab,
     onReorderTabs,
     onReceiveExternalTab,
-    onSplitPane,
-    onClosePane,
   }: Props = $props();
 
   let editingTabId = $state<string | null>(null);
@@ -489,27 +484,9 @@
     </div>
   </div>
 
-  <div class="flex shrink-0 items-center gap-0.5">
-    <IconButton
-      label="Split pane side-by-side"
-      icon={Columns2}
-      size="sm"
-      data-split-horizontal
-      disabled={!canSplit}
-      onclick={() => onSplitPane('horizontal')}
-    />
-
-    <IconButton
-      label="Split pane stacked"
-      icon={Rows2}
-      size="sm"
-      data-split-vertical
-      disabled={!canSplit}
-      onclick={() => onSplitPane('vertical')}
-    />
-
-    {#if paneCount > 1}
-      <IconButton label="Close pane" icon={X} size="sm" data-close-pane onclick={onClosePane} />
-    {/if}
-  </div>
+  {#if rightActions}
+    <div data-pane-tab-actions class="ml-auto flex shrink-0 items-center gap-1.5">
+      {@render rightActions()}
+    </div>
+  {/if}
 </div>

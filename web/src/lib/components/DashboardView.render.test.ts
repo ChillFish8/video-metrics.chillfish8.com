@@ -232,15 +232,20 @@ describe('DashboardView integration', () => {
     flushSync();
     expect(container.querySelector('[data-chart-settings-popover]')).toBeNull();
 
-    // Split pane side-by-side and toggle orientation to stacked.
-    const splitHorizontal = container.querySelector('[data-split-horizontal]') as HTMLButtonElement;
+    // Pane split and close-pane buttons are removed from PaneTabBar.
+    expect(container.querySelector('[data-split-horizontal]')).toBeNull();
+    expect(container.querySelector('[data-split-vertical]')).toBeNull();
+    expect(container.querySelector('[data-close-pane]')).toBeNull();
+
+    // Split pane side-by-side via HeaderBar layout preset and toggle orientation to stacked.
+    const splitHorizontal = container.querySelector('[data-layout-preset="horizontal"]') as HTMLButtonElement;
     splitHorizontal.click();
     flushSync();
 
     expect(store.panes).toHaveLength(2);
     expect(container.querySelector('[data-pane-grid]')?.getAttribute('data-orientation')).toBe('horizontal');
 
-    const stackedBtn = container.querySelector('[data-pane-orientation="vertical"]') as HTMLButtonElement;
+    const stackedBtn = container.querySelector('[data-layout-preset="vertical"]') as HTMLButtonElement;
     stackedBtn.click();
     flushSync();
     expect(store.paneOrientation).toBe('vertical');
@@ -258,13 +263,22 @@ describe('DashboardView integration', () => {
     flushSync();
     expect(store.isWindowZoomed).toBe(true);
 
-    // PNG export works.
-    const copyPng = container.querySelector('button[aria-label="Copy PNG"]') as HTMLButtonElement;
-    const savePng = container.querySelector('button[aria-label="Save PNG"]') as HTMLButtonElement;
+    // PNG export via Save dropdown on the tab bar works.
+    const saveTrigger = container.querySelector('[data-save-chart-trigger]') as HTMLButtonElement;
+    saveTrigger.click();
+    flushSync();
+    const copyPng = container.querySelector('[data-copy-png-action]') as HTMLButtonElement;
     copyPng.click();
+    await Promise.resolve();
+    await tick();
+
+    saveTrigger.click();
+    flushSync();
+    const savePng = container.querySelector('[data-save-png-action]') as HTMLButtonElement;
     savePng.click();
     await Promise.resolve();
     await tick();
+
     expect(exportMocks.copyChartCardToClipboard).toHaveBeenCalledTimes(1);
     expect(exportMocks.downloadChartCardPng).toHaveBeenCalledTimes(1);
   });

@@ -1,13 +1,6 @@
 import type { EChartsCoreOption } from './echarts';
-import { DATA_FONT, type ChartTokens } from './echarts';
-import {
-  BUTTERAUGLI_NORM_COLORS,
-  formatDelta,
-  formatFrameLabel,
-  formatValue,
-  metricDecimals,
-  metricMeta,
-} from './metricScale';
+import { DATA_FONT, getDatasetColorFamily, type ChartTokens, type DatasetColorFamily } from './echarts';
+import { formatDelta, formatFrameLabel, formatValue, metricDecimals, metricMeta } from './metricScale';
 import type { ChartSeriesInput, MetricKind, OutlierDisplayMode, OutlierPoint, SceneShift } from './types';
 
 export const DECIMATE_THRESHOLD = 4000;
@@ -67,6 +60,17 @@ export interface ButteraugliVisibility {
 export interface ButteraugliSeriesSource {
   idPrefix: string;
   labelPrefix?: string;
+  primary: Float64Array;
+  qnorm: Float64Array | null;
+  infNorm: Float64Array | null;
+  qnormExp: number;
+  prunedLocalFrames?: ReadonlySet<number>;
+}
+
+export interface DatasetSeriesInput {
+  id: string;
+  name: string;
+  metric: MetricKind;
   primary: Float64Array;
   qnorm: Float64Array | null;
   infNorm: Float64Array | null;
@@ -286,8 +290,9 @@ export function buildSeriesPoints(
 
 export function buildButteraugliNormSeries(
   source: ButteraugliSeriesSource,
-  tokens: ChartTokens,
+  _tokens: ChartTokens,
   visibility: ButteraugliVisibility = {},
+  family: DatasetColorFamily = getDatasetColorFamily(0),
 ): ChartSeriesInput[] {
   const showThree = visibility.threeNorm ?? true;
   const showQnorm = visibility.qnorm ?? true;
@@ -300,7 +305,7 @@ export function buildButteraugliNormSeries(
     result.push({
       id: `${source.idPrefix}-3norm`,
       label: `${prefix}3-norm`,
-      color: tokens[BUTTERAUGLI_NORM_COLORS.threeNorm],
+      color: family.primary,
       values: source.primary,
       ...prunedProp,
     });
@@ -310,7 +315,7 @@ export function buildButteraugliNormSeries(
     result.push({
       id: `${source.idPrefix}-qnorm`,
       label: `${prefix}${source.qnormExp}-norm`,
-      color: tokens[BUTTERAUGLI_NORM_COLORS.qnorm],
+      color: family.secondary,
       values: source.qnorm,
       ...prunedProp,
     });
@@ -320,13 +325,72 @@ export function buildButteraugliNormSeries(
     result.push({
       id: `${source.idPrefix}-inf`,
       label: `${prefix}inf-norm`,
-      color: tokens[BUTTERAUGLI_NORM_COLORS.infNorm],
+      color: family.tertiary,
       values: source.infNorm,
       ...prunedProp,
     });
   }
 
   return result;
+}
+
+export function buildDatasetChartSeries(
+  datasets: readonly DatasetSeriesInput[],
+  visibility: ButteraugliVisibility = {},
+): ChartSeriesInput[] {
+  const showThree = visibility.threeNorm ?? true;
+  const showQnorm = visibility.qnorm ?? false;
+  const showInf = visibility.infNorm ?? false;
+  const items: ChartSeriesInput[] = [];
+
+  for (let index = 0; index < datasets.length; index += 1) {
+    const dataset = datasets[index];
+    const family = getDatasetColorFamily(index);
+    const prunedProp = dataset.prunedLocalFrames != null ? { prunedLocalFrames: dataset.prunedLocalFrames } : {};
+
+    if (dataset.metric === 'butteraugli') {
+      if (showThree) {
+        items.push({
+          id: `${dataset.id}-3norm`,
+          label: `${dataset.name} (3-norm)`,
+          color: family.primary,
+          values: dataset.primary,
+          ...prunedProp,
+        });
+      }
+
+      if (showQnorm && dataset.qnorm !== null && dataset.qnorm.length > 0) {
+        const qLabel = dataset.qnormExp > 0 ? `Q${dataset.qnormExp}-norm` : 'Q-norm';
+        items.push({
+          id: `${dataset.id}-qnorm`,
+          label: `${dataset.name} (${qLabel})`,
+          color: family.secondary,
+          values: dataset.qnorm,
+          ...prunedProp,
+        });
+      }
+
+      if (showInf && dataset.infNorm !== null && dataset.infNorm.length > 0) {
+        items.push({
+          id: `${dataset.id}-inf`,
+          label: `${dataset.name} (inf)`,
+          color: family.tertiary,
+          values: dataset.infNorm,
+          ...prunedProp,
+        });
+      }
+    } else {
+      items.push({
+        id: dataset.id,
+        label: dataset.name,
+        color: family.primary,
+        values: dataset.primary,
+        ...prunedProp,
+      });
+    }
+  }
+
+  return items;
 }
 
 export function formatTimelineTooltip(

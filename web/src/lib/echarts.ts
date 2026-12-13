@@ -72,6 +72,29 @@ export const CHART_TOKEN_FALLBACKS: ChartTokens = {
 
 export const DATA_FONT = "'JetBrains Mono Variable', ui-monospace, SFMono-Regular, monospace";
 
+export interface DatasetColorFamily {
+  name: string;
+  primary: string;
+  secondary: string;
+  tertiary: string;
+}
+
+export const DATASET_COLOR_FAMILIES: readonly DatasetColorFamily[] = [
+  { name: 'violet', primary: '#a78bfa', secondary: '#ddd6fe', tertiary: '#7c3aed' },
+  { name: 'blue', primary: '#60a5fa', secondary: '#bfdbfe', tertiary: '#2563eb' },
+  { name: 'emerald', primary: '#34d399', secondary: '#a7f3d0', tertiary: '#059669' },
+  { name: 'amber', primary: '#fbbf24', secondary: '#fde68a', tertiary: '#d97706' },
+  { name: 'rose', primary: '#fb7185', secondary: '#fecdd3', tertiary: '#e11d48' },
+  { name: 'cyan', primary: '#22d3ee', secondary: '#a5f3fc', tertiary: '#0891b2' },
+  { name: 'orange', primary: '#fb923c', secondary: '#fed7aa', tertiary: '#ea580c' },
+  { name: 'lime', primary: '#a3e635', secondary: '#d9f99d', tertiary: '#65a30d' },
+] as const;
+
+export function getDatasetColorFamily(index: number): DatasetColorFamily {
+  const safeIndex = Math.abs(Math.trunc(index)) % DATASET_COLOR_FAMILIES.length;
+  return DATASET_COLOR_FAMILIES[safeIndex];
+}
+
 function readToken(styles: CSSStyleDeclaration, key: keyof ChartTokens): string {
   const variable = CHART_TOKEN_VARS[key];
   const value = styles.getPropertyValue(variable).trim();

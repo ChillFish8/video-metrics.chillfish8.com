@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import {
   buildButteraugliNormSeries,
+  buildDatasetChartSeries,
   buildPhaseOption,
   buildSeriesPoints,
   buildTimelineOption,
@@ -9,7 +10,7 @@ import {
   formatTimelineTooltip,
   type DecimatePrunedFn,
 } from './chartOption';
-import { CHART_TOKEN_FALLBACKS } from './echarts';
+import { CHART_TOKEN_FALLBACKS, DATASET_COLOR_FAMILIES, getDatasetColorFamily } from './echarts';
 import type { ChartSeriesInput, OutlierPoint, SceneShift } from './types';
 
 function makeSeries(id: string, label: string, color: string, data: number[]): ChartSeriesInput {
@@ -72,7 +73,8 @@ describe('buildTimelineOption', () => {
     expect((normal.yAxis as { inverse: boolean }).inverse).toBe(false);
   });
 
-  it('maps Butteraugli 3-norm, Q-norm, and inf-norm to accent, info, and warn with visibility filtering', () => {
+  it('maps Butteraugli 3-norm, Q-norm, and inf-norm to coordinated family shades with visibility filtering', () => {
+    const family0 = getDatasetColorFamily(0);
     const allNorms = buildButteraugliNormSeries(
       {
         idPrefix: 'clip',
@@ -85,11 +87,8 @@ describe('buildTimelineOption', () => {
     );
 
     expect(allNorms.map((s) => s.label)).toEqual(['3-norm', '5-norm', 'inf-norm']);
-    expect(allNorms.map((s) => s.color)).toEqual([
-      CHART_TOKEN_FALLBACKS.accent,
-      CHART_TOKEN_FALLBACKS.info,
-      CHART_TOKEN_FALLBACKS.warn,
-    ]);
+    expect(allNorms.map((s) => s.color)).toEqual([family0.primary, family0.secondary, family0.tertiary]);
+    expect(new Set(allNorms.map((s) => s.color)).size).toBe(3);
 
     const filteredNorms = buildButteraugliNormSeries(
       {
@@ -115,6 +114,87 @@ describe('buildTimelineOption', () => {
     });
     const seriesList = option.series as { id: string }[];
     expect(seriesList.map((s) => s.id)).toEqual(['clip-3norm', 'clip-inf']);
+  });
+
+  it('assigns distinct color families across overlaid datasets and groups norms within each dataset family', () => {
+    expect(DATASET_COLOR_FAMILIES.length).toBeGreaterThanOrEqual(8);
+    expect(new Set(DATASET_COLOR_FAMILIES.map((family) => family.name)).size).toBe(DATASET_COLOR_FAMILIES.length);
+    expect(new Set(DATASET_COLOR_FAMILIES.map((family) => family.primary)).size).toBe(DATASET_COLOR_FAMILIES.length);
+    for (const family of DATASET_COLOR_FAMILIES) {
+      expect(new Set([family.primary, family.secondary, family.tertiary]).size).toBe(3);
+    }
+
+    const dsA = {
+      id: 'ds-a',
+      name: 'encode-a',
+      metric: 'butteraugli' as const,
+      primary: Float64Array.from([0.8, 0.9]),
+      qnorm: Float64Array.from([1.2, 1.3]),
+      infNorm: Float64Array.from([2.0, 2.2]),
+      qnormExp: 5,
+    };
+    const dsB = {
+      id: 'ds-b',
+      name: 'encode-b',
+      metric: 'butteraugli' as const,
+      primary: Float64Array.from([0.7, 0.85]),
+      qnorm: Float64Array.from([1.1, 1.25]),
+      infNorm: Float64Array.from([1.9, 2.1]),
+      qnormExp: 5,
+    };
+    const dsC = {
+      id: 'ds-c',
+      name: 'encode-c',
+      metric: 'ssimu2' as const,
+      primary: Float64Array.from([84, 85]),
+      qnorm: null,
+      infNorm: null,
+      qnormExp: 0,
+    };
+
+    // Default visibility shows only 3-norm for Butteraugli datasets.
+    const defaultSeries = buildDatasetChartSeries([dsA, dsB, dsC]);
+    expect(defaultSeries.map((s) => s.id)).toEqual(['ds-a-3norm', 'ds-b-3norm', 'ds-c']);
+    expect(defaultSeries.map((s) => s.color)).toEqual([
+      getDatasetColorFamily(0).primary,
+      getDatasetColorFamily(1).primary,
+      getDatasetColorFamily(2).primary,
+    ]);
+
+    // When all norms are enabled, each dataset uses coordinated shades from its own family.
+    const expandedSeries = buildDatasetChartSeries([dsA, dsB, dsC], {
+      threeNorm: true,
+      qnorm: true,
+      infNorm: true,
+    });
+    expect(expandedSeries.map((s) => s.id)).toEqual([
+      'ds-a-3norm',
+      'ds-a-qnorm',
+      'ds-a-inf',
+      'ds-b-3norm',
+      'ds-b-qnorm',
+      'ds-b-inf',
+      'ds-c',
+    ]);
+
+    const family0 = getDatasetColorFamily(0);
+    const family1 = getDatasetColorFamily(1);
+    const family2 = getDatasetColorFamily(2);
+    expect(expandedSeries.slice(0, 3).map((s) => s.color)).toEqual([
+      family0.primary,
+      family0.secondary,
+      family0.tertiary,
+    ]);
+    expect(expandedSeries.slice(3, 6).map((s) => s.color)).toEqual([
+      family1.primary,
+      family1.secondary,
+      family1.tertiary,
+    ]);
+    expect(expandedSeries[6].color).toBe(family2.primary);
+    expect(new Set(expandedSeries.map((s) => s.color)).size).toBe(7);
+
+    // Family assignment wraps cleanly modulo palette length.
+    expect(getDatasetColorFamily(DATASET_COLOR_FAMILIES.length)).toEqual(family0);
   });
 
   it('formats CVVDP axis ticks and tooltips to 3 decimals', () => {

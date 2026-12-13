@@ -66,6 +66,9 @@ describe('WorkspaceStore', () => {
     expect(firstTab.kind).toBe('graph');
     expect(firstTab.invertY).toBe(false);
     expect(secondTab.invertY).toBe(true);
+    expect(secondTab.showThreeNorm).toBe(true);
+    expect(secondTab.showQnorm).toBe(false);
+    expect(secondTab.showInfNorm).toBe(false);
 
     // Appending a mismatched file leaves store state untouched.
     const appendResult = store.ingestRawFiles([{ filename: 'mismatch.json', raw: makeSeriesJson(240) }]);
