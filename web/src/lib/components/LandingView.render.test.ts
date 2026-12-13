@@ -1,0 +1,232 @@
+// @vitest-environment jsdom
+import { createRawSnippet, flushSync, mount, tick, unmount, type Component } from 'svelte';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+import { generateSampleDatasets } from '../sampleData';
+import HeaderBar from './HeaderBar.svelte';
+import LandingView from './LandingView.svelte';
+import { FFVSHIP_EXAMPLES } from './UsageExamples.svelte';
+
+const mounted: Array<Record<string, unknown>> = [];
+
+function render<Props extends Record<string, unknown>>(ComponentType: Component<Props>, props: Props): HTMLElement {
+  const target = document.createElement('div');
+  document.body.appendChild(target);
+  const instance = mount(ComponentType, { target, props });
+  mounted.push(instance);
+  flushSync();
+  return target;
+}
+
+afterEach(() => {
+  while (mounted.length > 0) {
+    const instance = mounted.pop();
+    if (instance) {
+      unmount(instance);
+    }
+  }
+  document.body.innerHTML = '';
+  vi.restoreAllMocks();
+});
+
+describe('LandingView', () => {
+  it('renders site title, privacy subtitle, dropzone, and FFVship usage examples', () => {
+    const onFiles = vi.fn();
+    const container = render(LandingView, { onFiles });
+
+    const heading = container.querySelector('h1');
+    expect(heading?.textContent?.trim()).toBe('video-metrics.chillfish8.com');
+    expect(container.textContent).toContain('zero uploads');
+
+    const dropzone = container.querySelector('[data-dropzone]');
+    expect(dropzone).not.toBeNull();
+
+    const fileInput = dropzone?.querySelector('input[type="file"]') as HTMLInputElement | null;
+    expect(fileInput).not.toBeNull();
+    expect(fileInput?.multiple).toBe(true);
+    expect(fileInput?.accept).toContain('.json');
+
+    for (const example of FFVSHIP_EXAMPLES) {
+      const card = container.querySelector(`[data-example="${example.id}"]`);
+      expect(card).not.toBeNull();
+      expect(card?.textContent).toContain(example.label);
+      expect(card?.textContent).toContain(example.command);
+    }
+  });
+
+  it('dispatches onFiles on drop and loads demo clip when clicked', () => {
+    const onFiles = vi.fn();
+    const container = render(LandingView, { onFiles });
+
+    const dropzone = container.querySelector('[data-dropzone]') as HTMLElement;
+    const droppedFile = new File(['[[85.5],[86.1]]'], 'clip-ssimu2.json', { type: 'application/json' });
+
+    const dropEvent = new Event('drop', { bubbles: true, cancelable: true });
+    Object.defineProperty(dropEvent, 'dataTransfer', {
+      value: { files: [droppedFile] },
+    });
+    dropzone.dispatchEvent(dropEvent);
+
+    expect(onFiles).toHaveBeenCalledTimes(1);
+    expect(onFiles.mock.calls[0][0]).toEqual([droppedFile]);
+
+    const buttons = Array.from(container.querySelectorAll('button'));
+    const demoButton = buttons.find((button) => button.textContent?.includes('Load demo clip'));
+    expect(demoButton).toBeDefined();
+
+    demoButton?.click();
+    flushSync();
+
+    expect(onFiles).toHaveBeenCalledTimes(2);
+    const demoFiles = onFiles.mock.calls[1][0] as File[];
+    expect(demoFiles).toHaveLength(2);
+    expect(demoFiles.map((file) => file.name)).toEqual(['demo-ssimu2.json', 'demo-butteraugli.json']);
+  });
+
+  it('copies each FFVship CLI example to clipboard', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText },
+    });
+
+    const container = render(LandingView, { onFiles: vi.fn() });
+
+    for (const example of FFVSHIP_EXAMPLES) {
+      const copyButton = container.querySelector(
+        `button[aria-label="Copy ${example.label} command"]`,
+      ) as HTMLButtonElement | null;
+      expect(copyButton).not.toBeNull();
+
+      copyButton?.click();
+      await Promise.resolve();
+      await tick();
+
+      expect(writeText).toHaveBeenCalledWith(example.command);
+      expect(copyButton?.textContent).toContain('Copied');
+    }
+
+    expect(writeText).toHaveBeenCalledTimes(3);
+  });
+
+  it('shows dismissible error banner when error prop is provided', () => {
+    const onDismissError = vi.fn();
+    const container = render(LandingView, {
+      error: 'Invalid shared snapshot payload.',
+      onDismissError,
+      onFiles: vi.fn(),
+    });
+
+    const banner = container.querySelector('[data-banner="error"]');
+    expect(banner?.textContent).toContain('Invalid shared snapshot payload.');
+
+    const dismissButton = banner?.querySelector('button[aria-label="Dismiss error"]') as HTMLButtonElement | null;
+    expect(dismissButton).not.toBeNull();
+    dismissButton?.click();
+    expect(onDismissError).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('HeaderBar', () => {
+  it('renders minimal header in landing mode', () => {
+    const container = render(HeaderBar, { mode: 'landing' });
+
+    const header = container.querySelector('header');
+    expect(header?.getAttribute('data-header-mode')).toBe('landing');
+    expect(header?.textContent).toContain('video-metrics');
+    expect(header?.textContent).toContain('100% client-side');
+    expect(header?.querySelector('select[aria-label="Timecode FPS"]')).toBeNull();
+  });
+
+  it('renders dataset controls, callbacks, and shareSlot in dashboard mode', () => {
+    const onFpsChange = vi.fn();
+    const onToggleSyncZoom = vi.fn();
+    const onToggleDrawer = vi.fn();
+    const shareSlot = createRawSnippet(() => ({
+      render: () => '<button data-share-trigger>Share Link</button>',
+    }));
+
+    const container = render(HeaderBar, {
+      mode: 'dashboard',
+      datasetCount: 3,
+      fps: 24,
+      syncZoom: true,
+      drawerOpen: false,
+      onFpsChange,
+      onToggleSyncZoom,
+      onToggleDrawer,
+      shareSlot,
+    });
+
+    const header = container.querySelector('header');
+    expect(header?.getAttribute('data-header-mode')).toBe('dashboard');
+    expect(header?.querySelector('[data-dataset-count]')?.textContent?.trim()).toBe('3 datasets');
+    expect(header?.querySelector('[data-share-trigger]')?.textContent).toBe('Share Link');
+
+    const fpsSelect = header?.querySelector('select[aria-label="Timecode FPS"]') as HTMLSelectElement | null;
+    expect(fpsSelect?.value).toBe('24');
+
+    if (fpsSelect) {
+      fpsSelect.value = '60';
+      fpsSelect.dispatchEvent(new Event('change', { bubbles: true }));
+      expect(onFpsChange).toHaveBeenCalledWith(60);
+
+      fpsSelect.value = '';
+      fpsSelect.dispatchEvent(new Event('change', { bubbles: true }));
+      expect(onFpsChange).toHaveBeenCalledWith(null);
+    }
+
+    const buttons = Array.from(header?.querySelectorAll('button') ?? []);
+    const syncButton = buttons.find((button) => button.textContent?.includes('Sync Zoom'));
+    const drawerButton = buttons.find((button) => button.textContent?.includes('Datasets'));
+
+    expect(syncButton?.getAttribute('aria-pressed')).toBe('true');
+    expect(drawerButton?.getAttribute('aria-pressed')).toBe('false');
+
+    syncButton?.click();
+    drawerButton?.click();
+
+    expect(onToggleSyncZoom).toHaveBeenCalledTimes(1);
+    expect(onToggleDrawer).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('sampleData', () => {
+  it('generates valid SSIMU2 and Butteraugli FFVship JSON with cadence, outliers, and scene shift', () => {
+    const datasets = generateSampleDatasets();
+    expect(datasets).toHaveLength(2);
+
+    const ssimu2Rows = JSON.parse(datasets[0].raw) as number[][];
+    const butterRows = JSON.parse(datasets[1].raw) as number[][];
+
+    expect(ssimu2Rows).toHaveLength(480);
+    expect(butterRows).toHaveLength(480);
+
+    for (const row of ssimu2Rows) {
+      expect(row).toHaveLength(1);
+      expect(Number.isFinite(row[0])).toBe(true);
+    }
+
+    for (const row of butterRows) {
+      expect(row).toHaveLength(3);
+      expect(row[0]).toBeGreaterThanOrEqual(row[1]);
+      expect(row[2]).toBeGreaterThanOrEqual(row[0]);
+    }
+
+    // Scene shift around frame 240: first half mean is clearly higher than second half mean.
+    const firstHalfMean = ssimu2Rows.slice(0, 240).reduce((acc, row) => acc + row[0], 0) / 240;
+    const secondHalfMean = ssimu2Rows.slice(240).reduce((acc, row) => acc + row[0], 0) / 240;
+    expect(firstHalfMean - secondHalfMean).toBeGreaterThan(5);
+
+    // 16-frame cadence: phase 0 mean clearly exceeds phase 8 mean.
+    const phase0 = ssimu2Rows.filter((_, index) => index % 16 === 0);
+    const phase8 = ssimu2Rows.filter((_, index) => index % 16 === 8);
+    const phase0Mean = phase0.reduce((acc, row) => acc + row[0], 0) / phase0.length;
+    const phase8Mean = phase8.reduce((acc, row) => acc + row[0], 0) / phase8.length;
+    expect(phase0Mean - phase8Mean).toBeGreaterThan(2);
+
+    // Outlier dip at frame 73 compared to immediate neighbors.
+    expect(ssimu2Rows[72][0] - ssimu2Rows[73][0]).toBeGreaterThan(6);
+    expect(butterRows[73][1] - butterRows[72][1]).toBeGreaterThan(1);
+  });
+});
