@@ -1,7 +1,4 @@
-use serde::{Deserialize, Serialize};
-
-#[derive(Debug, Copy, Clone, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[derive(Debug, Copy, Clone, Eq, PartialEq)]
 pub enum MetricKind {
     Ssimu2,
     Cvvdp,
@@ -9,6 +6,14 @@ pub enum MetricKind {
 }
 
 impl MetricKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Ssimu2 => "ssimu2",
+            Self::Cvvdp => "cvvdp",
+            Self::Butteraugli => "butteraugli",
+        }
+    }
+
     pub fn from_str_name(value: &str) -> Result<Self, String> {
         match value {
             "ssimu2" => Ok(Self::Ssimu2),
@@ -34,52 +39,110 @@ impl MetricKind {
     }
 }
 
-#[derive(Debug, Copy, Clone, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[derive(Debug, Copy, Clone, Eq, PartialEq)]
 pub enum SharePrecision {
     High,
     Balanced,
     Compact,
 }
 
-#[derive(Debug, Copy, Clone, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+impl SharePrecision {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::High => "high",
+            Self::Balanced => "balanced",
+            Self::Compact => "compact",
+        }
+    }
+
+    pub fn from_str_name(value: &str) -> Result<Self, String> {
+        match value {
+            "high" => Ok(Self::High),
+            "balanced" => Ok(Self::Balanced),
+            "compact" => Ok(Self::Compact),
+            other => Err(format!("unknown share precision: {other}")),
+        }
+    }
+}
+
+#[derive(Debug, Copy, Clone, Eq, PartialEq)]
 pub enum AnomalySignalKind {
     Frame,
     JodDelta,
 }
 
-#[derive(Debug, Copy, Clone, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+impl AnomalySignalKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Frame => "frame",
+            Self::JodDelta => "jod_delta",
+        }
+    }
+}
+
+#[derive(Debug, Copy, Clone, Eq, PartialEq)]
 pub enum ShiftUnit {
     Score,
     JodPerFrame,
 }
 
-#[derive(Debug, Copy, Clone, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+impl ShiftUnit {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Score => "score",
+            Self::JodPerFrame => "jod_per_frame",
+        }
+    }
+}
+
+#[derive(Debug, Copy, Clone, Eq, PartialEq)]
 pub enum OutlierKind {
     Bad,
     Good,
 }
 
-#[derive(Debug, Copy, Clone, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+impl OutlierKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Bad => "bad",
+            Self::Good => "good",
+        }
+    }
+}
+
+#[derive(Debug, Copy, Clone, Eq, PartialEq)]
 pub enum CadenceDetector {
     None,
     Dense,
     Sparse,
 }
 
-#[derive(Debug, Copy, Clone, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+impl CadenceDetector {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Dense => "dense",
+            Self::Sparse => "sparse",
+        }
+    }
+}
+
+#[derive(Debug, Copy, Clone, Eq, PartialEq)]
 pub enum SecondaryDetector {
     Dense,
     Sparse,
 }
 
-#[derive(Debug, Copy, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+impl SecondaryDetector {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Dense => "dense",
+            Self::Sparse => "sparse",
+        }
+    }
+}
+
+#[derive(Debug, Copy, Clone, PartialEq)]
 pub struct MetricErrorBounds {
     pub ssimu2: f64,
     pub cvvdp: f64,
@@ -99,8 +162,7 @@ pub struct ParsedDatasetData {
     pub qnorm_exp: u8,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq)]
 pub struct SummaryStats {
     pub frame_count: usize,
     pub finite_count: usize,
@@ -128,8 +190,7 @@ pub struct SummaryStats {
     pub inf_max: Option<f64>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq)]
 pub struct OutlierPoint {
     pub frame: usize,
     pub value: f64,
@@ -139,8 +200,7 @@ pub struct OutlierPoint {
     pub kind: OutlierKind,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq)]
 pub struct WorstSpan {
     pub start_frame: usize,
     pub end_frame: usize,
@@ -158,8 +218,7 @@ pub struct OutlierAnalysis {
     pub worst_spans: Vec<WorstSpan>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq)]
 pub struct SecondaryCadence {
     pub period: usize,
     pub detector: SecondaryDetector,
@@ -170,8 +229,7 @@ pub struct SecondaryCadence {
     pub best_phase: usize,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq)]
 pub struct CadenceResult {
     pub detected: bool,
     pub detector: CadenceDetector,
@@ -190,8 +248,7 @@ pub struct CadenceResult {
     pub summary: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq)]
 pub struct SceneShift {
     pub frame: usize,
     pub before_median: f64,
@@ -215,23 +272,56 @@ pub struct AnalyticsReportData {
     pub scene_shifts: Vec<SceneShift>,
 }
 
-#[derive(Debug, Copy, Clone, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[derive(Debug, Copy, Clone, Eq, PartialEq)]
 pub enum OutlierDisplayMode {
     Markers,
     Raw,
     Prune,
 }
 
-#[derive(Debug, Copy, Clone, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+impl OutlierDisplayMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Markers => "markers",
+            Self::Raw => "raw",
+            Self::Prune => "prune",
+        }
+    }
+
+    pub fn from_str_name(value: &str) -> Result<Self, String> {
+        match value {
+            "markers" => Ok(Self::Markers),
+            "raw" => Ok(Self::Raw),
+            "prune" => Ok(Self::Prune),
+            other => Err(format!("unknown outlier display mode: {other}")),
+        }
+    }
+}
+
+#[derive(Debug, Copy, Clone, Eq, PartialEq)]
 pub enum SharePaneOrientation {
     Horizontal,
     Vertical,
 }
 
-#[derive(Debug, Copy, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+impl SharePaneOrientation {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Horizontal => "horizontal",
+            Self::Vertical => "vertical",
+        }
+    }
+
+    pub fn from_str_name(value: &str) -> Result<Self, String> {
+        match value {
+            "horizontal" => Ok(Self::Horizontal),
+            "vertical" => Ok(Self::Vertical),
+            other => Err(format!("unknown pane orientation: {other}")),
+        }
+    }
+}
+
+#[derive(Debug, Copy, Clone, PartialEq)]
 pub struct ShareGraphSettings {
     pub invert_y: bool,
     pub show_rolling_baseline: bool,
@@ -244,32 +334,26 @@ pub struct ShareGraphSettings {
     pub show_inf_norm: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "lowercase")]
+#[derive(Debug, Clone, PartialEq)]
 pub enum ShareEditorTab {
     Graph {
         title: String,
-        #[serde(rename = "datasetIndices")]
         dataset_indices: Vec<usize>,
-        #[serde(default)]
         settings: Option<ShareGraphSettings>,
     },
     Analytics {
         title: String,
-        #[serde(rename = "datasetIndex")]
         dataset_index: usize,
     },
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ShareLayoutPane {
     pub active_tab_index: usize,
     pub tabs: Vec<ShareEditorTab>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ShareWorkspaceLayout {
     pub orientation: SharePaneOrientation,
     pub panes: Vec<ShareLayoutPane>,
@@ -285,8 +369,7 @@ pub struct CodecDataset {
     pub inf_norm: Option<Vec<f64>>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ShareEncodeResult {
     pub allowed: bool,
     pub precision: SharePrecision,

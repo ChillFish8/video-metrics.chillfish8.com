@@ -1,10 +1,9 @@
 use std::io::Write;
 
-use base64::Engine;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use flate2::Compression;
 use flate2::write::DeflateEncoder;
 
+use crate::base64url;
 use crate::bitpack::{
     PFOR_BLOCK_LEN,
     RICE_BLOCK_LEN,
@@ -44,14 +43,14 @@ fn deflate_and_b64(raw: &[u8]) -> String {
     let mut encoder = DeflateEncoder::new(Vec::new(), Compression::best());
     encoder.write_all(raw).expect("deflate write");
     let compressed = encoder.finish().expect("deflate finish");
-    URL_SAFE_NO_PAD.encode(&compressed)
+    base64url::encode(&compressed)
 }
 
 fn encode_v2_raw_b64(body: &[u8]) -> String {
     let mut wire = Vec::with_capacity(1 + body.len());
     wire.push(0x06);
     wire.extend_from_slice(body);
-    URL_SAFE_NO_PAD.encode(&wire)
+    base64url::encode(&wire)
 }
 
 fn encode_v2_deflated_b64(body: &[u8]) -> String {
@@ -61,7 +60,7 @@ fn encode_v2_deflated_b64(body: &[u8]) -> String {
     let mut wire = Vec::with_capacity(1 + compressed.len());
     wire.push(0x07);
     wire.extend_from_slice(&compressed);
-    URL_SAFE_NO_PAD.encode(&wire)
+    base64url::encode(&wire)
 }
 
 fn minimal_v1_dataset_bytes(frame_count: u32) -> Vec<u8> {
@@ -1066,7 +1065,7 @@ fn v2_deflated_flag_selects_smaller_framing() {
     }];
     let sparse_res = encode_share(&sparse_cvvdp, 0, None, None, Some(SharePrecision::High)).expect("sparse");
     let sparse_token = sparse_res.encoded.as_deref().expect("sparse token");
-    let sparse_wire = URL_SAFE_NO_PAD.decode(sparse_token).expect("b64");
+    let sparse_wire = base64url::decode(sparse_token).expect("b64");
     assert_eq!(
         sparse_wire[0], 0x07,
         "expected sparse CVVDP to use deflated framing"
@@ -1096,7 +1095,7 @@ fn v2_deflated_flag_selects_smaller_framing() {
     }];
     let dense_res = encode_share(&dense_ssimu2, 0, None, None, Some(SharePrecision::High)).expect("dense");
     let dense_token = dense_res.encoded.as_deref().expect("dense token");
-    let dense_wire = URL_SAFE_NO_PAD.decode(dense_token).expect("b64");
+    let dense_wire = base64url::decode(dense_token).expect("b64");
     assert_eq!(dense_wire[0], 0x06, "expected dense Rice SSIMU2 to skip DEFLATE");
     let dense_dec = decode_share(dense_token).expect("decode dense");
     assert_eq!(dense_dec.datasets[0].frame_count, 1200);

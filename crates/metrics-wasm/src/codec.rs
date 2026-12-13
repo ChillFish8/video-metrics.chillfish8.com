@@ -1,11 +1,10 @@
 use std::io::{Read, Write};
 
-use base64::Engine;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use flate2::Compression;
 use flate2::read::DeflateDecoder;
 use flate2::write::DeflateEncoder;
 
+use crate::base64url;
 use crate::bitpack::{
     Predictor,
     QuantDomain,
@@ -118,9 +117,7 @@ pub fn decode_share(encoded: &str) -> Result<DecodedShareData, String> {
         ));
     }
 
-    let wire = URL_SAFE_NO_PAD
-        .decode(encoded)
-        .map_err(|err| format!("invalid base64url payload: {err}"))?;
+    let wire = base64url::decode(encoded).map_err(|err| format!("invalid base64url payload: {err}"))?;
 
     let first_byte = *wire.first().ok_or("unexpected end of share payload")?;
     if (first_byte & WIRE_V2_PREFIX_MASK) == WIRE_V2_PREFIX {
@@ -190,7 +187,7 @@ fn encode_profile(
         buf
     };
 
-    let encoded = URL_SAFE_NO_PAD.encode(&wire);
+    let encoded = base64url::encode(&wire);
     let encoded_bytes = encoded.len();
     let fragment_bytes = FRAGMENT_PREFIX_BYTES + encoded_bytes;
     let allowed = fragment_bytes < MAX_SHARE_FRAGMENT_BYTES && encoded_bytes <= MAX_SHARE_ENCODED_BYTES;
