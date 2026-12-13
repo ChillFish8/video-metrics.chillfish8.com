@@ -1,0 +1,7 @@
+.claude/
+target/
+dist/
+node_modules/
+web/dist/
+web/src/lib/wasm/pkg/
+

@@ -1,0 +1,167 @@
+export type MetricKind = 'ssimu2' | 'cvvdp' | 'butteraugli';
+export type SharePrecision = 'high' | 'balanced' | 'compact';
+export type AnomalySignalKind = 'frame' | 'jod_delta';
+export type ShiftUnit = 'score' | 'jod_per_frame';
+
+export interface MetricErrorBounds {
+  ssimu2: number;
+  cvvdp: number;
+  butteraugli: number;
+}
+
+export interface ParsedDataset {
+  name: string;
+  metric: MetricKind;
+  metricInferred: boolean;
+  frameCount: number;
+  columnCount: number;
+  primary: Float64Array;
+  qnorm: Float64Array | null;
+  infNorm: Float64Array | null;
+  qnormExp: number;
+}
+
+export interface SummaryStats {
+  frameCount: number;
+  finiteCount: number;
+  missingCount: number;
+  pooledScore: number;
+  mean: number;
+  std: number;
+  min: number;
+  max: number;
+  p1: number;
+  p5: number;
+  p25: number;
+  median: number;
+  p75: number;
+  p95: number;
+  p99: number;
+  iqr: number;
+  mad: number;
+  tailSpread: number;
+  diffStd: number;
+  meanAbsDiff: number;
+  maxAbsDiff: number;
+  windowStd: number;
+  qnormPooled: number | null;
+  infMax: number | null;
+}
+
+export interface OutlierPoint {
+  frame: number;
+  /** Always in plotted primary coordinate space so markers align with the chart line. */
+  value: number;
+  localBaseline: number;
+  /** Residual in detection space (frame delta vs median, or JOD step delta for CVVDP). */
+  localDelta: number;
+  robustZ: number;
+  kind: 'bad' | 'good';
+}
+
+export interface WorstSpan {
+  startFrame: number;
+  endFrame: number;
+  peakFrame: number;
+  peakValue: number;
+  localDelta: number;
+  robustZ: number;
+}
+
+export interface SecondaryCadence {
+  period: number;
+  detector: 'dense' | 'sparse';
+  r2Adj: number;
+  peakZ: number;
+  amplitude: number;
+  worstPhase: number;
+  bestPhase: number;
+}
+
+export interface CadenceResult {
+  detected: boolean;
+  detector: 'none' | 'dense' | 'sparse';
+  period: number | null;
+  confidence: number;
+  r2Adj: number;
+  acf: number;
+  peakZ: number;
+  amplitude: number;
+  gopShare: number;
+  consistency: number;
+  worstPhase: number | null;
+  bestPhase: number | null;
+  phaseProfile: number[];
+  secondary: SecondaryCadence | null;
+  summary: string;
+}
+
+export interface SceneShift {
+  frame: number;
+  beforeMedian: number;
+  afterMedian: number;
+  delta: number;
+  strength: number;
+  unit: ShiftUnit;
+}
+
+export interface AnalyticsReport {
+  metric: MetricKind;
+  anomalySignal: AnomalySignalKind;
+  summary: SummaryStats;
+  /** Always rolling median of plotted `primary` (same length as input, NaN where missing). */
+  rollingBaseline: Float64Array;
+  badOutlierCount: number;
+  goodOutlierCount: number;
+  outliers: OutlierPoint[];
+  worstSpans: WorstSpan[];
+  cadence: CadenceResult;
+  sceneShifts: SceneShift[];
+}
+
+export interface ShareLayoutTab {
+  title: string;
+  tiles: number[][];
+}
+
+export interface ShareEncodeDatasetInput {
+  name: string;
+  metric: MetricKind;
+  qnormExp: number;
+  primary: Float64Array;
+  qnorm: Float64Array | null;
+  infNorm: Float64Array | null;
+}
+
+export interface ShareEncodeRequest {
+  precision?: SharePrecision;
+  datasets: ShareEncodeDatasetInput[];
+  layout?: ShareLayoutTab[];
+}
+
+export interface ShareEncodeResult {
+  allowed: boolean;
+  precision: SharePrecision;
+  encoded: string | null;
+  /** Full `#d=<encoded>` length in bytes (`3 + encodedBytes`). Must be `< 4096` when allowed. */
+  fragmentBytes: number;
+  encodedBytes: number;
+  compressedBytes: number;
+  limitBytes: number;
+  maxErrorByMetric: MetricErrorBounds;
+  reason: string | null;
+}
+
+export interface ShareDecodeResult {
+  precision: SharePrecision;
+  datasets: ParsedDataset[];
+  layout: ShareLayoutTab[] | null;
+}
+
+export interface ChartSeriesInput {
+  id: string;
+  label: string;
+  color: string;
+  values: Float64Array;
+  dashed?: boolean;
+}

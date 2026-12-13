@@ -1,0 +1,66 @@
+/* Utilities must win over preflight, so declare the layer order first. */
+@layer theme, base, utilities;
+
+@import 'tailwindcss/theme.css' layer(theme);
+@import 'tailwindcss/preflight.css' layer(base);
+@import 'tailwindcss/utilities.css' layer(utilities);
+
+/* Tokens for the whole UI. `static` emits every variable, because charts read them from JS. */
+@theme static {
+  --color-page: #0c0c0e;
+  --color-panel: #141417;
+  --color-raised: #1c1c20;
+  --color-well: #08080a;
+  --color-rule: rgb(255 255 255 / 0.07);
+  --color-rule-strong: rgb(255 255 255 / 0.14);
+
+  --color-fg: #ededef;
+  --color-muted: #a1a1aa;
+  --color-hint: #71717a;
+
+  --color-accent: #a78bfa;
+  --color-accent-strong: #c4b5fd;
+  --color-accent-soft: rgb(167 139 250 / 0.12);
+  --color-on-accent: #1a1033;
+
+  --color-ok: #4ade80;
+  --color-warn: #fbbf24;
+  --color-danger: #f87171;
+  --color-info: #60a5fa;
+
+  --font-sans: 'Inter Variable', ui-sans-serif, system-ui, sans-serif;
+  --font-mono: 'JetBrains Mono Variable', ui-monospace, SFMono-Regular, monospace;
+}
+
+/* Preflight leaves buttons with the default cursor and centred text, so set both here. */
+@layer base {
+  button {
+    text-align: inherit;
+    cursor: pointer;
+  }
+
+  button:disabled {
+    cursor: not-allowed;
+  }
+
+  html {
+    background-color: var(--color-page);
+  }
+
+  body {
+    background-color: var(--color-page);
+    color: var(--color-fg);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+}
+
+:root {
+  color-scheme: dark;
+}
+
+/* Live numbers must not jitter. */
+.font-data {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
