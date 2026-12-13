@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { BarChart3, Copy, Download, Layers, SlidersHorizontal, X } from '@lucide/svelte';
+  import { BarChart3, Copy, Download, Info, Layers, SlidersHorizontal, X } from '@lucide/svelte';
 
   import { clickOutside } from '../clickOutside';
   import { readChartTokens } from '../echarts';
@@ -15,6 +15,7 @@
   import type { ChartSeriesInput, GraphTab, MetricKind, OutlierDisplayMode, WorkspaceDataset } from '../types';
   import Badge from '../ui/Badge.svelte';
   import Button from '../ui/Button.svelte';
+  import Tooltip from '../ui/Tooltip.svelte';
   import { decimateViewport, decimateViewportPruned, isWasmReady } from '../wasm/client';
   import MetricChart from './MetricChart.svelte';
 
@@ -25,7 +26,15 @@
   ];
 
   const QNORM_EXPONENTS: readonly number[] = [2, 3, 4, 5, 6, 8];
-  const SIGMA_OPTIONS: readonly number[] = [3.0, 3.5, 4.5];
+
+  const OUTLIER_SENSITIVITY_OPTIONS: readonly { sigma: number; label: string; hint: string }[] = [
+    { sigma: 2.5, label: 'Strict', hint: 'Flags subtle dips and spikes (2.5σ)' },
+    { sigma: 3.5, label: 'Default', hint: 'Balanced outlier detection (3.5σ)' },
+    { sigma: 5.0, label: 'Extreme', hint: 'Flags only severe outliers (5.0σ)' },
+  ];
+
+  const OUTLIER_SENSITIVITY_TOOLTIP =
+    "How far a frame must deviate from nearby frames' median (in robust MAD / σ units) to be flagged as an outlier. Lower values flag more spikes; higher values flag only extreme outliers.";
 
   const OUTLIER_MODE_OPTIONS: readonly { mode: OutlierDisplayMode; label: string }[] = [
     { mode: 'markers', label: 'Markers' },
@@ -458,7 +467,7 @@
           {#if settingsOpen}
             <div
               data-chart-settings-popover
-              class="absolute top-full right-0 z-30 mt-1.5 w-64 rounded-lg border border-rule-strong bg-raised p-3 text-xs shadow-xl"
+              class="absolute top-full right-0 z-30 mt-1.5 w-72 rounded-lg border border-rule-strong bg-raised p-3 text-xs shadow-xl"
             >
               <div class="mb-2.5 flex items-center justify-between text-[11px] font-medium text-muted">
                 <span class="inline-flex items-center gap-1">
@@ -496,20 +505,34 @@
               </div>
 
               <div class="mb-3 border-t border-rule pt-2.5">
-                <span class="mb-1.5 block text-[11px] text-muted">Outlier sensitivity</span>
+                <div class="mb-1.5 flex items-center gap-1 text-[11px] text-muted">
+                  <span>Outlier sensitivity</span>
+                  <Tooltip text={OUTLIER_SENSITIVITY_TOOLTIP} side="top">
+                    <span
+                      data-outlier-sensitivity-help
+                      title={OUTLIER_SENSITIVITY_TOOLTIP}
+                      aria-label={OUTLIER_SENSITIVITY_TOOLTIP}
+                      class="inline-flex cursor-help items-center text-hint transition-colors hover:text-fg"
+                    >
+                      <Info size={12} aria-hidden="true" />
+                    </span>
+                  </Tooltip>
+                </div>
                 <div role="group" aria-label="Outlier sensitivity" class="grid grid-cols-3 gap-1">
-                  {#each SIGMA_OPTIONS as sigma (sigma)}
-                    {@const selected = Math.abs(tab.outlierSigma - sigma) < 0.01}
+                  {#each OUTLIER_SENSITIVITY_OPTIONS as option (option.sigma)}
+                    {@const selected = Math.abs(tab.outlierSigma - option.sigma) < 0.01}
                     <button
                       type="button"
-                      data-outlier-sigma={sigma.toFixed(1)}
+                      data-outlier-sigma={option.sigma.toFixed(1)}
                       aria-pressed={selected}
-                      onclick={() => onSetOutlierSigma(sigma)}
-                      class="rounded border py-1 font-mono text-[11px] transition-colors {selected
+                      title={option.hint}
+                      onclick={() => onSetOutlierSigma(option.sigma)}
+                      class="flex flex-col items-center rounded border px-1.5 py-1 text-[11px] leading-tight transition-colors {selected
                         ? 'border-rule-strong bg-panel text-fg'
                         : 'border-rule bg-page text-muted hover:text-fg'}"
                     >
-                      {sigma.toFixed(1)}σ
+                      <span class="font-medium">{option.label}</span>
+                      <span class="font-mono text-[10px] opacity-80">{option.sigma.toFixed(1)}σ</span>
                     </button>
                   {/each}
                 </div>

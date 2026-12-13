@@ -1,10 +1,11 @@
 <script lang="ts">
-  import { Activity, Crosshair, LineChart, TriangleAlert } from '@lucide/svelte';
+  import { Activity, Crosshair, Info, LineChart, TriangleAlert } from '@lucide/svelte';
 
   import { formatDelta, formatFrameLabel, formatScore, formatTimecode, metricMeta } from '../metricScale';
   import type { MetricKind, WorkspaceDataset } from '../types';
   import Badge from '../ui/Badge.svelte';
   import Button from '../ui/Button.svelte';
+  import Tooltip from '../ui/Tooltip.svelte';
   import PhaseChart from './PhaseChart.svelte';
 
   const METRIC_OPTIONS: readonly { kind: MetricKind; label: string }[] = [
@@ -14,7 +15,23 @@
   ];
 
   const QNORM_EXPONENTS: readonly number[] = [2, 3, 4, 5, 6, 8];
-  const SIGMA_OPTIONS: readonly number[] = [3.0, 3.5, 4.5];
+
+  const OUTLIER_SENSITIVITY_OPTIONS: readonly { sigma: number; label: string; hint: string }[] = [
+    { sigma: 2.5, label: 'Strict', hint: 'Flags subtle dips and spikes (2.5σ)' },
+    { sigma: 3.5, label: 'Default', hint: 'Balanced outlier detection (3.5σ)' },
+    { sigma: 5.0, label: 'Extreme', hint: 'Flags only severe outliers (5.0σ)' },
+  ];
+
+  const OUTLIER_SENSITIVITY_TOOLTIP =
+    "How far a frame must deviate from nearby frames' median (in robust MAD / σ units) to be flagged as an outlier. Lower values flag more spikes; higher values flag only extreme outliers.";
+  const WORST_FRAMES_TOOLTIP =
+    'Frames or contiguous spans that deviated most severely from their surrounding local median at the active outlier sensitivity threshold.';
+  const COL_FRAME_TOOLTIP =
+    'Frame index (or contiguous frame range) and timestamp of the detected outlier span. Click a row to zoom the graph to it.';
+  const COL_PEAK_TOOLTIP = 'Worst metric score recorded at the peak frame of this outlier span.';
+  const COL_LOCAL_DELTA_TOOLTIP = 'Score difference between the peak frame and the surrounding rolling local median.';
+  const COL_SEVERITY_TOOLTIP =
+    'Robust z-score (in MAD / σ units) measuring how extreme this dip or spike is relative to nearby frames. Higher σ means a more severe outlier.';
 
   interface Props {
     dataset: WorkspaceDataset;
@@ -30,6 +47,7 @@
 
   const report = $derived(dataset.report);
   const cadence = $derived(report.cadence);
+  const hasCadenceProfile = $derived(cadence.detected && cadence.phaseProfile.length > 0);
   const summary = $derived(report.summary);
   const meta = $derived(metricMeta(dataset.metric));
   const visibleWorstSpans = $derived(report.worstSpans.slice(0, 10));
@@ -128,25 +146,43 @@
       </select>
     {/if}
 
-    <div
-      role="group"
-      aria-label="Outlier sensitivity"
-      class="inline-flex items-center rounded-md border border-rule bg-page p-0.5"
-    >
-      {#each SIGMA_OPTIONS as sigma (sigma)}
-        {@const selected = Math.abs(dataset.outlierSigma - sigma) < 0.01}
-        <button
-          type="button"
-          data-outlier-sigma={sigma.toFixed(1)}
-          aria-pressed={selected}
-          onclick={() => onSetOutlierSigma(sigma)}
-          class="h-6 rounded border px-1.5 font-mono text-[11px] transition-colors {selected
-            ? 'border-rule-strong bg-raised text-fg'
-            : 'border-transparent text-muted hover:text-fg'}"
-        >
-          {sigma.toFixed(1)}σ
-        </button>
-      {/each}
+    <div class="inline-flex items-center gap-1.5">
+      <span class="inline-flex items-center gap-1 text-[11px] text-muted">
+        <span>Outlier sensitivity</span>
+        <Tooltip text={OUTLIER_SENSITIVITY_TOOLTIP} side="bottom">
+          <span
+            data-outlier-sensitivity-help
+            title={OUTLIER_SENSITIVITY_TOOLTIP}
+            aria-label={OUTLIER_SENSITIVITY_TOOLTIP}
+            class="inline-flex cursor-help items-center text-hint transition-colors hover:text-fg"
+          >
+            <Info size={12} aria-hidden="true" />
+          </span>
+        </Tooltip>
+      </span>
+
+      <div
+        role="group"
+        aria-label="Outlier sensitivity"
+        class="inline-flex items-center rounded-md border border-rule bg-page p-0.5"
+      >
+        {#each OUTLIER_SENSITIVITY_OPTIONS as option (option.sigma)}
+          {@const selected = Math.abs(dataset.outlierSigma - option.sigma) < 0.01}
+          <button
+            type="button"
+            data-outlier-sigma={option.sigma.toFixed(1)}
+            aria-pressed={selected}
+            title={option.hint}
+            onclick={() => onSetOutlierSigma(option.sigma)}
+            class="h-6 rounded border px-1.5 text-[11px] transition-colors {selected
+              ? 'border-rule-strong bg-raised text-fg'
+              : 'border-transparent text-muted hover:text-fg'}"
+          >
+            <span>{option.label}</span>
+            <span class="ml-1 font-mono text-[10px] opacity-80">({option.sigma.toFixed(1)}σ)</span>
+          </button>
+        {/each}
+      </div>
     </div>
 
     <div class="flex flex-wrap items-center gap-1.5">
@@ -237,12 +273,12 @@
     <span class="text-fg">{summary.frameCount}f</span>
   </div>
 
-  <div class="flex flex-col gap-4 p-4">
-    <div class="grid grid-cols-1 gap-4 lg:grid-cols-2">
-      <div class="flex flex-col gap-2">
+  <div data-analytics-sections class="flex flex-col gap-5 p-4">
+    {#if hasCadenceProfile}
+      <section data-cadence-section class="flex w-full flex-col gap-2">
         <div class="flex flex-wrap items-center justify-between gap-2">
           <h3 class="m-0 text-xs font-semibold text-fg">Mini-GOP &amp; Keyframe Cadence</h3>
-          {#if cadence.detected && cadence.period !== null}
+          {#if cadence.period !== null}
             <span class="font-data text-[11px] text-muted">
               {cadence.detector} · R² {cadence.r2Adj.toFixed(2)} · GOP share {formatPercent(cadence.gopShare)}
             </span>
@@ -251,88 +287,142 @@
 
         <p class="m-0 text-xs leading-relaxed text-muted">{cadence.summary}</p>
 
-        {#if cadence.detected && cadence.phaseProfile.length > 0}
-          <PhaseChart
-            phaseProfile={cadence.phaseProfile}
-            worstPhase={cadence.worstPhase}
-            bestPhase={cadence.bestPhase}
-            metric={dataset.metric}
-            heightPx={156}
-          />
+        <PhaseChart
+          phaseProfile={cadence.phaseProfile}
+          worstPhase={cadence.worstPhase}
+          bestPhase={cadence.bestPhase}
+          metric={dataset.metric}
+          heightPx={156}
+        />
 
-          <div class="flex flex-wrap items-center gap-x-4 gap-y-1 font-data text-[11px] text-hint">
-            <span>ACF {cadence.acf.toFixed(2)}</span>
-            <span>consistency {formatPercent(cadence.consistency)}</span>
-            <span>amp {formatScore(cadence.amplitude, dataset.metric)}</span>
-            {#if cadence.worstPhase !== null}
-              <span class="text-danger">worst phase {cadence.worstPhase}</span>
-            {/if}
-            {#if cadence.bestPhase !== null}
-              <span class="text-ok">best phase {cadence.bestPhase}</span>
-            {/if}
-            {#if cadence.secondary}
-              <span class="text-muted">
-                secondary {cadence.secondary.period}f ({cadence.secondary.detector}, z {cadence.secondary.peakZ.toFixed(
-                  1,
-                )})
-              </span>
-            {/if}
-          </div>
-        {/if}
-      </div>
-
-      <div class="flex flex-col gap-2">
-        <div class="flex items-center justify-between gap-2">
-          <h3 class="m-0 text-xs font-semibold text-fg">Worst Frames</h3>
-          <span class="font-data text-[11px] text-hint">Click row to zoom</span>
+        <div class="flex flex-wrap items-center gap-x-4 gap-y-1 font-data text-[11px] text-hint">
+          <span>ACF {cadence.acf.toFixed(2)}</span>
+          <span>consistency {formatPercent(cadence.consistency)}</span>
+          <span>amp {formatScore(cadence.amplitude, dataset.metric)}</span>
+          {#if cadence.worstPhase !== null}
+            <span class="text-danger">worst phase {cadence.worstPhase}</span>
+          {/if}
+          {#if cadence.bestPhase !== null}
+            <span class="text-ok">best phase {cadence.bestPhase}</span>
+          {/if}
+          {#if cadence.secondary}
+            <span class="text-muted">
+              secondary {cadence.secondary.period}f ({cadence.secondary.detector}, z {cadence.secondary.peakZ.toFixed(
+                1,
+              )})
+            </span>
+          {/if}
         </div>
+      </section>
+    {/if}
 
-        {#if visibleWorstSpans.length === 0}
-          <p class="m-0 rounded-md border border-rule bg-well px-3 py-4 text-xs text-hint">
-            No severe dips or spikes detected at {dataset.outlierSigma.toFixed(1)}σ.
-          </p>
-        {:else}
-          <div class="overflow-x-auto rounded-md border border-rule bg-well">
-            <table class="w-full border-collapse text-left font-data text-xs">
-              <thead>
-                <tr class="border-b border-rule text-[11px] text-hint">
-                  <th class="px-2.5 py-1.5 font-medium">Frame</th>
-                  <th class="px-2.5 py-1.5 font-medium">Peak</th>
-                  <th class="px-2.5 py-1.5 font-medium">Local Δ</th>
-                  <th class="px-2.5 py-1.5 font-medium">Z</th>
-                </tr>
-              </thead>
-              <tbody>
-                {#each visibleWorstSpans as span (span.peakFrame)}
-                  {@const spanRadius = Math.max(24, (span.endFrame - span.startFrame + 1) * 3)}
-                  <tr class="border-b border-rule/60 last:border-b-0">
-                    <td class="p-0" colspan="4">
-                      <button
-                        type="button"
-                        data-worst-span-row={span.peakFrame}
-                        onclick={() => onZoomToFrame(span.peakFrame, spanRadius)}
-                        class="grid w-full grid-cols-4 items-center px-2.5 py-1.5 text-left transition-colors hover:bg-white/[0.06] focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-accent"
-                      >
-                        <span class="flex items-center gap-1 text-fg">
-                          <Crosshair size={11} class="shrink-0 text-muted" aria-hidden="true" />
-                          {formatSpanLabel(span.startFrame, span.endFrame, span.peakFrame)}
-                        </span>
-                        <span class="text-fg">{formatScore(span.peakValue, dataset.metric)}</span>
-                        <span class="text-danger">{formatDelta(span.localDelta, dataset.metric)}</span>
-                        <span class="text-muted">{span.robustZ.toFixed(1)}σ</span>
-                      </button>
-                    </td>
-                  </tr>
-                {/each}
-              </tbody>
-            </table>
-          </div>
-        {/if}
+    <section data-worst-frames-section class="flex w-full flex-col gap-2">
+      <div class="flex items-center justify-between gap-2">
+        <div class="inline-flex items-center gap-1.5">
+          <h3 class="m-0 text-xs font-semibold text-fg">Worst Frames</h3>
+          <Tooltip text={WORST_FRAMES_TOOLTIP} side="top">
+            <span
+              data-worst-frames-help
+              title={WORST_FRAMES_TOOLTIP}
+              aria-label={WORST_FRAMES_TOOLTIP}
+              class="inline-flex cursor-help items-center text-hint transition-colors hover:text-fg"
+            >
+              <Info size={12} aria-hidden="true" />
+            </span>
+          </Tooltip>
+        </div>
+        <span class="font-data text-[11px] text-hint">Click row to zoom</span>
       </div>
-    </div>
+
+      {#if visibleWorstSpans.length === 0}
+        <p class="m-0 rounded-md border border-rule bg-well px-3 py-4 text-xs text-hint">
+          No severe dips or spikes detected at {dataset.outlierSigma.toFixed(1)}σ.
+        </p>
+      {:else}
+        <div class="overflow-x-auto rounded-md border border-rule bg-well">
+          <table class="w-full border-collapse text-left font-data text-xs">
+            <thead>
+              <tr class="border-b border-rule text-[11px] text-hint">
+                <th class="px-2.5 py-1.5 font-medium">
+                  <Tooltip text={COL_FRAME_TOOLTIP} side="top">
+                    <span
+                      data-col-help="frame"
+                      title={COL_FRAME_TOOLTIP}
+                      class="inline-flex cursor-help items-center gap-1"
+                    >
+                      <span>Frame</span>
+                      <Info size={11} aria-hidden="true" />
+                    </span>
+                  </Tooltip>
+                </th>
+                <th class="px-2.5 py-1.5 font-medium">
+                  <Tooltip text={COL_PEAK_TOOLTIP} side="top">
+                    <span
+                      data-col-help="peak"
+                      title={COL_PEAK_TOOLTIP}
+                      class="inline-flex cursor-help items-center gap-1"
+                    >
+                      <span>Peak</span>
+                      <Info size={11} aria-hidden="true" />
+                    </span>
+                  </Tooltip>
+                </th>
+                <th class="px-2.5 py-1.5 font-medium">
+                  <Tooltip text={COL_LOCAL_DELTA_TOOLTIP} side="top">
+                    <span
+                      data-col-help="local-delta"
+                      title={COL_LOCAL_DELTA_TOOLTIP}
+                      class="inline-flex cursor-help items-center gap-1"
+                    >
+                      <span>Δ Local</span>
+                      <Info size={11} aria-hidden="true" />
+                    </span>
+                  </Tooltip>
+                </th>
+                <th class="px-2.5 py-1.5 font-medium">
+                  <Tooltip text={COL_SEVERITY_TOOLTIP} side="top">
+                    <span
+                      data-col-help="severity"
+                      title={COL_SEVERITY_TOOLTIP}
+                      class="inline-flex cursor-help items-center gap-1"
+                    >
+                      <span>Severity</span>
+                      <Info size={11} aria-hidden="true" />
+                    </span>
+                  </Tooltip>
+                </th>
+              </tr>
+            </thead>
+            <tbody>
+              {#each visibleWorstSpans as span (span.peakFrame)}
+                {@const spanRadius = Math.max(24, (span.endFrame - span.startFrame + 1) * 3)}
+                <tr class="border-b border-rule/60 last:border-b-0">
+                  <td class="p-0" colspan="4">
+                    <button
+                      type="button"
+                      data-worst-span-row={span.peakFrame}
+                      onclick={() => onZoomToFrame(span.peakFrame, spanRadius)}
+                      class="grid w-full grid-cols-4 items-center px-2.5 py-1.5 text-left transition-colors hover:bg-white/[0.06] focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-accent"
+                    >
+                      <span class="flex items-center gap-1 text-fg">
+                        <Crosshair size={11} class="shrink-0 text-muted" aria-hidden="true" />
+                        {formatSpanLabel(span.startFrame, span.endFrame, span.peakFrame)}
+                      </span>
+                      <span class="text-fg">{formatScore(span.peakValue, dataset.metric)}</span>
+                      <span class="text-danger">{formatDelta(span.localDelta, dataset.metric)}</span>
+                      <span class="text-muted">{span.robustZ.toFixed(1)}σ</span>
+                    </button>
+                  </td>
+                </tr>
+              {/each}
+            </tbody>
+          </table>
+        </div>
+      {/if}
+    </section>
 
     {#if report.sceneShifts.length > 0}
-      <div class="flex flex-col gap-1.5">
+      <section class="flex w-full flex-col gap-1.5">
         <h3 class="m-0 text-xs font-semibold text-fg">Scene Shifts</h3>
         <div class="flex flex-wrap gap-1.5">
           {#each report.sceneShifts as shift (shift.frame)}
@@ -347,7 +437,7 @@
             </button>
           {/each}
         </div>
-      </div>
+      </section>
     {/if}
   </div>
 </div>
