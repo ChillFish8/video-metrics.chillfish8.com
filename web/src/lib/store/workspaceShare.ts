@@ -249,6 +249,9 @@ export function normalizeHighlightRanges(
     } else if (range.datasetIds === null) {
       entry.datasetIds = null;
     }
+    if (typeof range.originDatasetId === 'string' && range.originDatasetId.trim().length > 0) {
+      entry.originDatasetId = range.originDatasetId.trim();
+    }
 
     normalized.push(entry);
     if (normalized.length >= MAX_HIGHLIGHT_RANGES) {
@@ -279,12 +282,14 @@ export function appendHighlightRange(
     .map((entry) => entry.color)
     .filter((color): color is string => typeof color === 'string' && color.trim().length > 0);
   const color = range.color?.trim() || pickNonConflictingOklchColor([...existingColors, ...extraUsedColors]);
+  const originDatasetId = range.originDatasetId?.trim();
   const added: HighlightRange = {
     id: range.id?.trim() || createId(),
     start,
     end,
     color,
     ...(range.datasetIds !== undefined ? { datasetIds: range.datasetIds ? [...range.datasetIds] : null } : {}),
+    ...(originDatasetId ? { originDatasetId } : {}),
   };
 
   return { ranges: [...existing, added], added };

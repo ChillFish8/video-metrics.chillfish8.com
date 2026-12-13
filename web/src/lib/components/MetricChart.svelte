@@ -1,24 +1,28 @@
 <script lang="ts">
   import { GripHorizontal, Highlighter, MousePointer2, Trash2, ZoomIn } from '@lucide/svelte';
 
-  import {
-    buildTimelineOption,
-    isHighlightVisibleOnChart,
-    resolveHighlightId,
-    TIMELINE_GRID,
-    type DecimateFn,
-    type DecimatePrunedFn,
-  } from '../chartOption';
+  import { buildTimelineOption, TIMELINE_GRID, type DecimateFn, type DecimatePrunedFn } from '../chartOption';
   import { echarts, GLOBAL_CHART_SYNC_GROUP, readChartTokens, registerChartTheme, type EChartsType } from '../echarts';
   import { graphInteraction, type GraphDragMode } from '../graphInteraction.svelte';
   import {
+    buildVisibleHighlights,
+    computePannedWindow,
+    computeWheelZoomWindow,
     findHighlightBodyHit,
     findHighlightEdgeHit,
     findOverlappingHighlightsAtFrame,
+    isEditableTarget,
+    isSpacePanBlockedTarget,
     pickNextOverlappingHighlightId,
+    type BrushDragSession,
+    type BrushOverlayState,
+    type MoveDragSession,
+    type PanDragSession,
+    type ResizeDragSession,
+    type SelectedHighlightOverlay,
     type VisibleHighlightEntry,
   } from '../highlightGeometry';
-  import { defaultHighlightColor, formatTimecode } from '../metricScale';
+  import { formatTimecode } from '../metricScale';
   import type { ChartSeriesInput, MetricKind, OutlierDisplayMode, OutlierPoint, SceneShift } from '../types';
 
   interface Props {
@@ -43,67 +47,6 @@
     onOutlierClick?: (frame: number) => void;
     onWindowChange?: (startLocal: number, endLocal: number) => void;
     onUpdateHighlight?: (id: string, start: number, end: number) => void;
-  }
-
-  interface BrushDragSession {
-    pointerId: number;
-    mode: GraphDragMode;
-    additiveHighlight: boolean;
-    startDisplayFrame: number;
-    startX: number;
-    currentX: number;
-    plotLeft: number;
-    plotRight: number;
-    curStart: number;
-    curEnd: number;
-    active: boolean;
-  }
-
-  interface ResizeDragSession {
-    pointerId: number;
-    highlightId: string;
-    anchorFrame: number;
-    initialStart: number;
-    initialEnd: number;
-    plotLeft: number;
-    plotRight: number;
-    curStart: number;
-    curEnd: number;
-  }
-
-  interface MoveDragSession {
-    pointerId: number;
-    highlightId: string;
-    startOffsetX: number;
-    initialStart: number;
-    initialEnd: number;
-    span: number;
-    plotLeft: number;
-    plotRight: number;
-    curStart: number;
-    curEnd: number;
-  }
-
-  interface SelectedHighlightOverlay {
-    id: string;
-    start: number;
-    end: number;
-    leftPx: number;
-    rightPx: number;
-    widthPx: number;
-    centerPx: number;
-    color: string;
-  }
-
-  interface BrushOverlayState {
-    mode: GraphDragMode;
-    leftPx: number;
-    widthPx: number;
-    startDisplayFrame: number;
-    endDisplayFrame: number;
-    frameSpan: number;
-    labelText: string;
-    alignRight: boolean;
   }
 
   const BRUSH_DRAG_THRESHOLD_PX = 4;
@@ -139,14 +82,40 @@
   let hoveringResizeEdge = $state(false);
   let activeResizeDrag = $state(false);
   let activeMoveDrag = $state(false);
+  let activePanDrag = $state(false);
+  let spaceHeld = $state(false);
+  let shiftHeld = $state(false);
   let layoutRevision = $state(0);
 
   let brushDrag: BrushDragSession | null = null;
   let resizeDrag: ResizeDragSession | null = null;
   let moveDrag: MoveDragSession | null = null;
+  let panDrag: PanDragSession | null = null;
+  let hoveringChart = false;
   let suppressNextClick = false;
 
   const resolvedWindowEnd = $derived(windowEnd ?? Math.max(frameCount - 1, 0));
+  const originDatasetId = $derived.by(() => {
+    const firstSeriesId = series[0]?.id?.trim();
+    return firstSeriesId ? firstSeriesId.replace(/-(?:3norm|qnorm|inf|baseline)$/, '') : undefined;
+  });
+  const isZoomedIn = $derived.by(() => {
+    if (frameCount <= 1) return false;
+    const { maxLocalFrame, curStart, curEnd } = getClampedWindow();
+    return curEnd - curStart < maxLocalFrame;
+  });
+  const panCursorReady = $derived((spaceHeld || shiftHeld) && onWindowChange != null && isZoomedIn);
+  const wrapperCursor = $derived(
+    activePanDrag || activeMoveDrag
+      ? 'grabbing'
+      : activeResizeDrag
+        ? 'ew-resize'
+        : panCursorReady
+          ? 'grab'
+          : hoveringResizeEdge
+            ? 'ew-resize'
+            : undefined,
+  );
   const hasSelectedHighlight = $derived(
     graphInteraction.selectedHighlightId !== null &&
       graphInteraction.findHighlightIndexById(graphInteraction.selectedHighlightId) >= 0,
@@ -164,9 +133,7 @@
       rect != null && rect.width > TIMELINE_GRID.left + TIMELINE_GRID.right
         ? rect.width - TIMELINE_GRID.right
         : plotLeft + 1;
-    const maxLocalFrame = Math.max(frameCount - 1, 0);
-    const curStart = Math.max(0, Math.min(maxLocalFrame, Math.floor(windowStart)));
-    const curEnd = Math.max(curStart, Math.min(maxLocalFrame, Math.ceil(resolvedWindowEnd)));
+    const { curStart, curEnd } = getClampedWindow();
     const visible = getVisibleHighlights(plotLeft, plotRight, curStart, curEnd);
     const match = visible.find((entry) => entry.id === graphInteraction.selectedHighlightId);
     if (match == null) {
@@ -186,6 +153,13 @@
       color: match.color,
     };
   });
+
+  function getClampedWindow() {
+    const maxLocalFrame = Math.max(frameCount - 1, 0);
+    const curStart = Math.max(0, Math.min(maxLocalFrame, Math.floor(windowStart)));
+    const curEnd = Math.max(curStart, Math.min(maxLocalFrame, Math.ceil(resolvedWindowEnd)));
+    return { maxLocalFrame, curStart, curEnd };
+  }
 
   function getPlotRect(): DOMRect | null {
     const target = container ?? wrapper;
@@ -246,67 +220,15 @@
     curStart: number,
     curEnd: number,
   ): VisibleHighlightEntry[] {
-    if (frameCount <= 0) {
-      return [];
-    }
-
-    const domainMin = frameOffset;
-    const domainMax = frameOffset + Math.max(frameCount - 1, 0);
-    const axisMin = frameOffset + curStart;
-    const axisMax = Math.max(frameOffset + curEnd, axisMin + 1);
-    const entries: VisibleHighlightEntry[] = [];
-
-    for (let index = 0; index < graphInteraction.highlightRanges.length; index++) {
-      const range = graphInteraction.highlightRanges[index];
-      if (!isHighlightVisibleOnChart(range, series)) {
-        continue;
-      }
-
-      if (!Number.isFinite(range.start) || !Number.isFinite(range.end)) {
-        continue;
-      }
-
-      const rawStart = Math.round(Math.min(range.start, range.end));
-      const rawEnd = Math.round(Math.max(range.start, range.end));
-      if (rawEnd < domainMin || rawStart > domainMax) {
-        continue;
-      }
-
-      const clampedStart = Math.max(domainMin, rawStart);
-      const clampedEnd = Math.min(domainMax, rawEnd);
-      if (clampedEnd < axisMin || clampedStart > axisMax) {
-        continue;
-      }
-
-      const visibleStart = Math.max(axisMin, clampedStart);
-      const visibleEnd = Math.min(axisMax, clampedEnd);
-      const startPx = displayFrameToPixel(visibleStart, plotLeft, plotRight, curStart, curEnd);
-      const endPx = displayFrameToPixel(visibleEnd, plotLeft, plotRight, curStart, curEnd);
-
-      entries.push({
-        id: resolveHighlightId(range, index),
-        start: clampedStart,
-        end: clampedEnd,
-        startPx,
-        endPx,
-        color: range.color?.trim() || defaultHighlightColor(index),
-      });
-    }
-
-    return entries;
-  }
-
-  function isEditableTarget(target: EventTarget | null): boolean {
-    if (!(target instanceof HTMLElement)) {
-      return false;
-    }
-
-    const tag = target.tagName;
-    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') {
-      return true;
-    }
-
-    return target.isContentEditable;
+    return buildVisibleHighlights({
+      highlightRanges: graphInteraction.highlightRanges,
+      series,
+      frameCount,
+      frameOffset,
+      curStart,
+      curEnd,
+      projectFrameToPixel: (displayFrame) => displayFrameToPixel(displayFrame, plotLeft, plotRight, curStart, curEnd),
+    });
   }
 
   function buildBrushLabel(
@@ -389,6 +311,23 @@
     activeMoveDrag = false;
   }
 
+  function cancelPanDrag(restoreInitial: boolean): void {
+    if (panDrag == null) {
+      return;
+    }
+
+    const session = panDrag;
+    releaseCapture(session.pointerId);
+
+    if (restoreInitial && session.active) {
+      onWindowChange?.(session.initialStart, session.initialEnd);
+    }
+
+    panDrag = null;
+    activePanDrag = false;
+    suppressNextClick = false;
+  }
+
   function startSelectedHighlightResize(event: PointerEvent, edge: 'start' | 'end'): void {
     if (event.button !== 0 || selectedHighlightOverlay === null || frameCount <= 1) {
       return;
@@ -399,9 +338,7 @@
     if (rect == null) return;
 
     const { plotLeft, plotRight } = getPlotBounds(rect);
-    const maxLocalFrame = Math.max(frameCount - 1, 0);
-    const curStart = Math.max(0, Math.min(maxLocalFrame, Math.floor(windowStart)));
-    const curEnd = Math.max(curStart, Math.min(maxLocalFrame, Math.ceil(resolvedWindowEnd)));
+    const { curStart, curEnd } = getClampedWindow();
     const pointerId = event.pointerId ?? 0;
 
     resizeDrag = {
@@ -431,9 +368,7 @@
     if (rect == null) return;
 
     const { plotLeft, plotRight } = getPlotBounds(rect);
-    const maxLocalFrame = Math.max(frameCount - 1, 0);
-    const curStart = Math.max(0, Math.min(maxLocalFrame, Math.floor(windowStart)));
-    const curEnd = Math.max(curStart, Math.min(maxLocalFrame, Math.ceil(resolvedWindowEnd)));
+    const { curStart, curEnd } = getClampedWindow();
     const pointerId = event.pointerId ?? 0;
     const offsetX = Math.max(plotLeft, Math.min(plotRight, event.clientX - rect.left));
 
@@ -458,9 +393,15 @@
     cancelBrushDrag();
     cancelResizeDrag(false);
     cancelMoveDrag(false);
+    cancelPanDrag(false);
+  }
+
+  function handlePointerEnter(): void {
+    hoveringChart = true;
   }
 
   function handlePointerLeave(): void {
+    hoveringChart = false;
     if (!activeResizeDrag) {
       hoveringResizeEdge = false;
     }
@@ -490,19 +431,36 @@
       return;
     }
 
-    const maxLocalFrame = Math.max(frameCount - 1, 0);
-    const curStart = Math.max(0, Math.min(maxLocalFrame, Math.floor(windowStart)));
-    const curEnd = Math.max(curStart, Math.min(maxLocalFrame, Math.ceil(resolvedWindowEnd)));
+    const { maxLocalFrame, curStart, curEnd } = getClampedWindow();
     const clickedDisplayFrame = pixelToDisplayFrame(offsetX, plotLeft, plotRight, curStart, curEnd);
+    const additiveHighlight = event.ctrlKey || event.metaKey;
+    const canPan = onWindowChange != null && curEnd - curStart < maxLocalFrame;
 
-    if (event.shiftKey) {
+    if (event.shiftKey || spaceHeld) {
       event.preventDefault();
-      graphInteraction.applyShiftClick(clickedDisplayFrame, event.ctrlKey || event.metaKey);
-      suppressNextClick = true;
+      if (canPan && (!additiveHighlight || spaceHeld)) {
+        panDrag = {
+          pointerId: event.pointerId ?? 0,
+          startClientX: event.clientX,
+          plotWidth: Math.max(plotRight - plotLeft, 1),
+          initialStart: curStart,
+          initialEnd: curEnd,
+          lastStart: curStart,
+          lastEnd: curEnd,
+          active: false,
+          shiftClickFrame: event.shiftKey ? clickedDisplayFrame : null,
+          additiveShiftClick: additiveHighlight,
+        };
+        return;
+      }
+
+      if (event.shiftKey) {
+        graphInteraction.applyShiftClick(clickedDisplayFrame, additiveHighlight, originDatasetId);
+        suppressNextClick = true;
+      }
       return;
     }
 
-    const additiveHighlight = event.ctrlKey || event.metaKey;
     if (!additiveHighlight && graphInteraction.dragMode === 'select') {
       const visibleHighlights = getVisibleHighlights(plotLeft, plotRight, curStart, curEnd);
       const edgeHit = findHighlightEdgeHit(offsetX, visibleHighlights, graphInteraction.selectedHighlightId);
@@ -574,6 +532,35 @@
   }
 
   function handlePointerMove(event: PointerEvent): void {
+    if (panDrag != null) {
+      if ((event.pointerId ?? 0) !== panDrag.pointerId) return;
+
+      const deltaPx = event.clientX - panDrag.startClientX;
+      if (!panDrag.active) {
+        if (Math.abs(deltaPx) < BRUSH_DRAG_THRESHOLD_PX) return;
+
+        panDrag.active = true;
+        activePanDrag = true;
+        suppressNextClick = true;
+        wrapper?.setPointerCapture?.(panDrag.pointerId);
+      }
+
+      const maxLocalFrame = Math.max(frameCount - 1, 0);
+      const next = computePannedWindow(
+        panDrag.initialStart,
+        panDrag.initialEnd,
+        deltaPx,
+        panDrag.plotWidth,
+        maxLocalFrame,
+      );
+      if (next.start !== panDrag.lastStart || next.end !== panDrag.lastEnd) {
+        panDrag.lastStart = next.start;
+        panDrag.lastEnd = next.end;
+        onWindowChange?.(next.start, next.end);
+      }
+      return;
+    }
+
     if (resizeDrag != null) {
       if ((event.pointerId ?? 0) !== resizeDrag.pointerId) return;
 
@@ -662,9 +649,7 @@
         return;
       }
 
-      const maxLocalFrame = Math.max(frameCount - 1, 0);
-      const curStart = Math.max(0, Math.min(maxLocalFrame, Math.floor(windowStart)));
-      const curEnd = Math.max(curStart, Math.min(maxLocalFrame, Math.ceil(resolvedWindowEnd)));
+      const { curStart, curEnd } = getClampedWindow();
       const visibleHighlights = getVisibleHighlights(plotLeft, plotRight, curStart, curEnd);
       hoveringResizeEdge =
         findHighlightEdgeHit(offsetX, visibleHighlights, graphInteraction.selectedHighlightId) !== null;
@@ -723,6 +708,19 @@
   }
 
   function handlePointerUp(event: PointerEvent): void {
+    if (panDrag != null && (event.pointerId ?? 0) === panDrag.pointerId) {
+      const session = panDrag;
+      releaseCapture(session.pointerId);
+      panDrag = null;
+      activePanDrag = false;
+
+      if (!session.active && session.shiftClickFrame !== null) {
+        graphInteraction.applyShiftClick(session.shiftClickFrame, session.additiveShiftClick, originDatasetId);
+        suppressNextClick = true;
+      }
+      return;
+    }
+
     if (resizeDrag != null && (event.pointerId ?? 0) === resizeDrag.pointerId) {
       releaseCapture(resizeDrag.pointerId);
       resizeDrag = null;
@@ -748,6 +746,7 @@
         const range = {
           start: overlay.startDisplayFrame,
           end: overlay.endDisplayFrame,
+          ...(originDatasetId ? { originDatasetId } : {}),
         };
         if (session.additiveHighlight) {
           graphInteraction.addHighlightRange(range);
@@ -772,7 +771,29 @@
   }
 
   function handleWindowKeydown(event: KeyboardEvent): void {
+    if (event.key === 'Shift') {
+      shiftHeld = true;
+      return;
+    }
+
+    if (event.code === 'Space' || event.key === ' ') {
+      if (isSpacePanBlockedTarget(event.target) || isSpacePanBlockedTarget(document.activeElement)) {
+        return;
+      }
+
+      spaceHeld = true;
+      const chartFocused = wrapper != null && wrapper.contains(document.activeElement);
+      if (hoveringChart || activePanDrag || panDrag !== null || chartFocused) {
+        event.preventDefault();
+      }
+      return;
+    }
+
     if (event.key === 'Escape') {
+      if (panDrag !== null) {
+        event.preventDefault();
+        cancelPanDrag(true);
+      }
       if (brushDrag !== null) {
         event.preventDefault();
         cancelBrushDrag();
@@ -802,6 +823,19 @@
     }
   }
 
+  function handleWindowKeyup(event: KeyboardEvent): void {
+    if (event.key === 'Shift') {
+      shiftHeld = false;
+    } else if (event.code === 'Space' || event.key === ' ') {
+      spaceHeld = false;
+    }
+  }
+
+  function handleWindowBlur(): void {
+    spaceHeld = false;
+    shiftHeld = false;
+  }
+
   function handleDoubleClick(event: MouseEvent): void {
     if (frameCount <= 1) return;
 
@@ -816,9 +850,7 @@
       return;
     }
 
-    const maxLocalFrame = Math.max(frameCount - 1, 0);
-    const clampedStart = Math.max(0, Math.min(maxLocalFrame, Math.floor(windowStart)));
-    const clampedEnd = Math.max(clampedStart, Math.min(maxLocalFrame, Math.ceil(resolvedWindowEnd)));
+    const { maxLocalFrame, curStart: clampedStart, curEnd: clampedEnd } = getClampedWindow();
 
     if (graphInteraction.dragMode === 'select') {
       const displayFrame = pixelToDisplayFrame(offsetX, plotLeft, plotRight, clampedStart, clampedEnd);
@@ -871,33 +903,15 @@
 
       event.preventDefault();
 
-      const maxLocalFrame = Math.max(frameCount - 1, 0);
-      const curStart = Math.max(0, Math.min(maxLocalFrame, Math.floor(windowStart)));
-      const curEnd = Math.max(curStart, Math.min(maxLocalFrame, Math.ceil(resolvedWindowEnd)));
-      const curSpan = Math.max(curEnd - curStart, 1);
-
+      const { maxLocalFrame, curStart, curEnd } = getClampedWindow();
       const offsetX = event.clientX - el.getBoundingClientRect().left;
       const converted = instance.convertFromPixel({ xAxisIndex: 0 }, offsetX);
       const displayAnchor =
         typeof converted === 'number' && Number.isFinite(converted) ? converted : frameOffset + (curStart + curEnd) / 2;
-      const localAnchor = Math.max(curStart, Math.min(curEnd, displayAnchor - frameOffset));
-      const anchorRatio = (localAnchor - curStart) / curSpan;
+      const next = computeWheelZoomWindow(curStart, curEnd, maxLocalFrame, displayAnchor - frameOffset, event.deltaY);
 
-      const factor = event.deltaY < 0 ? 0.8 : 1.25;
-      const nextSpan = Math.max(1, Math.min(maxLocalFrame, Math.round(curSpan * factor)));
-      let nextStart = Math.round(localAnchor - anchorRatio * nextSpan);
-      let nextEnd = nextStart + nextSpan;
-
-      if (nextStart < 0) {
-        nextStart = 0;
-        nextEnd = Math.min(maxLocalFrame, nextSpan);
-      } else if (nextEnd > maxLocalFrame) {
-        nextEnd = maxLocalFrame;
-        nextStart = Math.max(0, maxLocalFrame - nextSpan);
-      }
-
-      if (nextStart !== curStart || nextEnd !== curEnd) {
-        onWindowChange(nextStart, nextEnd);
+      if (next.start !== curStart || next.end !== curEnd) {
+        onWindowChange(next.start, next.end);
       }
     };
 
@@ -932,6 +946,7 @@
       cancelBrushDrag();
       cancelResizeDrag(false);
       cancelMoveDrag(false);
+      cancelPanDrag(false);
       el.removeEventListener('wheel', handleWheel);
       observer.disconnect();
       instance.off('click', handleClick as (params: unknown) => void);
@@ -982,7 +997,7 @@
   });
 </script>
 
-<svelte:window onkeydown={handleWindowKeydown} />
+<svelte:window onkeydown={handleWindowKeydown} onkeyup={handleWindowKeyup} onblur={handleWindowBlur} />
 
 <div
   bind:this={wrapper}
@@ -998,7 +1013,8 @@
         ? 'cursor-crosshair'
         : ''}"
   style:height={heightPx !== undefined ? `${heightPx}px` : undefined}
-  style:cursor={activeResizeDrag || hoveringResizeEdge ? 'ew-resize' : activeMoveDrag ? 'grabbing' : undefined}
+  style:cursor={wrapperCursor}
+  onpointerenter={handlePointerEnter}
   onpointerdown={handlePointerDown}
   onpointermove={handlePointerMove}
   onpointerup={handlePointerUp}

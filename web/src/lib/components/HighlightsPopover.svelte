@@ -160,7 +160,9 @@
       return;
     }
 
-    const defaultIds = datasets.length > 0 ? [datasets[0].id] : [];
+    const originId = range.originDatasetId?.trim();
+    const hasOrigin = originId ? datasets.some((dataset) => dataset.id === originId) : false;
+    const defaultIds = hasOrigin && originId ? [originId] : datasets.length > 0 ? [datasets[0].id] : [];
     onUpdateRange(index, { datasetIds: defaultIds });
   }
 

@@ -443,4 +443,35 @@ describe('HighlightsPopover', () => {
       document.removeEventListener('click', documentClickSpy, true);
     }
   });
+
+  it('defaults Local scope to originDatasetId when present in datasets and falls back to first dataset otherwise', () => {
+    const onUpdateRange = vi.fn();
+    const ranges: HighlightRange[] = [
+      { id: 'hl-origin', start: 100, end: 150, color: '#fbbf24', datasetIds: null, originDatasetId: 'ds-2' },
+      { id: 'hl-missing', start: 200, end: 250, color: '#22d3ee', datasetIds: null, originDatasetId: 'ds-deleted' },
+    ];
+
+    const container = render(HighlightsPopover, {
+      highlightRanges: ranges,
+      datasets: makeDatasets(),
+      fps: null,
+      onZoomToRange: vi.fn(),
+      onUpdateRange,
+      onRemoveRange: vi.fn(),
+      onClearAll: vi.fn(),
+    });
+
+    container.querySelector<HTMLButtonElement>('[data-highlights-trigger]')?.click();
+    flushSync();
+
+    const scope0 = container.querySelector<HTMLElement>('[data-highlight-scope="0"]')!;
+    scope0.querySelector<HTMLButtonElement>('[data-scope-option="local"]')!.click();
+    flushSync();
+    expect(onUpdateRange).toHaveBeenLastCalledWith(0, { datasetIds: ['ds-2'] });
+
+    const scope1 = container.querySelector<HTMLElement>('[data-highlight-scope="1"]')!;
+    scope1.querySelector<HTMLButtonElement>('[data-scope-option="local"]')!.click();
+    flushSync();
+    expect(onUpdateRange).toHaveBeenLastCalledWith(1, { datasetIds: ['ds-1'] });
+  });
 });

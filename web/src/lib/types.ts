@@ -10,6 +10,7 @@ export interface HighlightRange {
   label?: string;
   color?: string;
   datasetIds?: string[] | null;
+  originDatasetId?: string;
 }
 export type ShiftUnit = 'score' | 'jod_per_frame';
 export type OutlierDisplayMode = 'markers' | 'raw' | 'prune';

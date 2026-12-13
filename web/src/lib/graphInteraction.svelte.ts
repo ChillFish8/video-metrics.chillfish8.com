@@ -201,7 +201,7 @@ class GraphInteractionState {
     }
   }
 
-  applyShiftClick(clickedFrame: number, additive: boolean): void {
+  applyShiftClick(clickedFrame: number, additive: boolean, originDatasetId?: string): void {
     if (!Number.isFinite(clickedFrame)) {
       return;
     }
@@ -214,15 +214,30 @@ class GraphInteractionState {
 
     const start = Math.min(anchor, safeClicked);
     const end = Math.max(anchor, safeClicked);
+    const trimmedOrigin = originDatasetId?.trim() || undefined;
 
     if (additive) {
       const color = pickNonConflictingOklchColor(this.collectUsedColors(true));
-      this.boundStore.addHighlightRange({ start, end, color });
+      this.boundStore.addHighlightRange({
+        start,
+        end,
+        color,
+        ...(trimmedOrigin ? { originDatasetId: trimmedOrigin } : {}),
+      });
     } else {
       const existing = this.boundStore.highlightRanges[0];
       const existingColor = existing?.color?.trim() || pickNonConflictingOklchColor(this.collectUsedColors(false));
       const id = existing?.id?.trim() || this.createHighlightId();
-      this.boundStore.setHighlightRanges([{ id, start, end, color: existingColor }]);
+      const resolvedOrigin = trimmedOrigin || existing?.originDatasetId?.trim() || undefined;
+      this.boundStore.setHighlightRanges([
+        {
+          id,
+          start,
+          end,
+          color: existingColor,
+          ...(resolvedOrigin ? { originDatasetId: resolvedOrigin } : {}),
+        },
+      ]);
       if (this.selectedHighlightId !== null && this.selectedHighlightId !== id) {
         this.selectedHighlightId = null;
       }

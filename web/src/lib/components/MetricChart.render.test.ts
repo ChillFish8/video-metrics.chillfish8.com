@@ -1008,3 +1008,166 @@ describe('MetricChart highlight mode and floating tool pill', () => {
     expect(onWindowChange).toHaveBeenCalledWith(0, 199);
   });
 });
+
+describe('MetricChart Shift / Space drag panning', () => {
+  it('pans zoomed window on Shift+drag preserving exact span, clamping at bounds, updating cursor, and restoring on Escape', () => {
+    const onWindowChange = vi.fn();
+    const { wrapper } = renderChart({
+      metric: 'ssimu2',
+      series: makeSeries(480),
+      frameCount: 480,
+      frameOffset: 0,
+      windowStart: 100,
+      windowEnd: 200,
+      invertY: false,
+      fps: 24,
+      heightPx: CHART_HEIGHT,
+      onWindowChange,
+    });
+
+    const plotLeft = TIMELINE_GRID.left;
+    const plotWidth = CHART_WIDTH - TIMELINE_GRID.left - TIMELINE_GRID.right;
+
+    // Holding Shift over a zoomed chart shows grab cursor
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Shift', bubbles: true }));
+    flushSync();
+    expect(wrapper.style.cursor).toBe('grab');
+
+    // Drag right by 25% of plotWidth -> shifts backward by 25 frames: [100..200] -> [75..175]
+    const startX = plotLeft + plotWidth * 0.5;
+    wrapper.dispatchEvent(createPointerEvent('pointerdown', { clientX: startX, clientY: 120, shiftKey: true }));
+    wrapper.dispatchEvent(
+      createPointerEvent('pointermove', { clientX: startX + plotWidth * 0.25, clientY: 120, shiftKey: true }),
+    );
+    flushSync();
+
+    expect(wrapper.style.cursor).toBe('grabbing');
+    expect(onWindowChange).toHaveBeenLastCalledWith(75, 175);
+
+    // Drag left past start -> shifts forward by 25 frames: [100..200] -> [125..225]
+    wrapper.dispatchEvent(
+      createPointerEvent('pointermove', { clientX: startX - plotWidth * 0.25, clientY: 120, shiftKey: true }),
+    );
+    flushSync();
+    expect(onWindowChange).toHaveBeenLastCalledWith(125, 225);
+
+    // Drag far right -> clamps to [0..100] preserving exact span of 100
+    wrapper.dispatchEvent(
+      createPointerEvent('pointermove', { clientX: startX + plotWidth * 2, clientY: 120, shiftKey: true }),
+    );
+    flushSync();
+    expect(onWindowChange).toHaveBeenLastCalledWith(0, 100);
+
+    // Drag far left -> clamps to [379..479] preserving exact span of 100
+    wrapper.dispatchEvent(
+      createPointerEvent('pointermove', { clientX: startX - plotWidth * 4, clientY: 120, shiftKey: true }),
+    );
+    flushSync();
+    expect(onWindowChange).toHaveBeenLastCalledWith(379, 479);
+
+    // Escape cancels active pan drag and restores initial [100..200]
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    flushSync();
+    expect(onWindowChange).toHaveBeenLastCalledWith(100, 200);
+    expect(wrapper.style.cursor).toBe('grab');
+
+    window.dispatchEvent(new KeyboardEvent('keyup', { key: 'Shift', bubbles: true }));
+    flushSync();
+    expect(wrapper.style.cursor).toBe('');
+  });
+
+  it('pans identically on Space+drag across drag modes, prevents scroll while hovering, and ignores Space in editable/button targets', () => {
+    const onWindowChange = vi.fn();
+    const { wrapper } = renderChart({
+      metric: 'ssimu2',
+      series: makeSeries(480),
+      frameCount: 480,
+      frameOffset: 0,
+      windowStart: 100,
+      windowEnd: 200,
+      invertY: false,
+      fps: null,
+      heightPx: CHART_HEIGHT,
+      onWindowChange,
+    });
+
+    graphInteraction.setDragMode('select');
+    flushSync();
+
+    // Space inside a focused <button> is ignored
+    const button = document.createElement('button');
+    document.body.appendChild(button);
+    button.focus();
+    const buttonSpace = new KeyboardEvent('keydown', { key: ' ', code: 'Space', bubbles: true, cancelable: true });
+    button.dispatchEvent(buttonSpace);
+    flushSync();
+    expect(buttonSpace.defaultPrevented).toBe(false);
+    expect(wrapper.style.cursor).toBe('');
+    button.blur();
+    button.remove();
+
+    // Hovering chart + pressing Space prevents default page scroll and shows grab cursor
+    wrapper.dispatchEvent(createPointerEvent('pointerenter', { clientX: 200, clientY: 120 }));
+    const chartSpace = new KeyboardEvent('keydown', { key: ' ', code: 'Space', bubbles: true, cancelable: true });
+    window.dispatchEvent(chartSpace);
+    flushSync();
+    expect(chartSpace.defaultPrevented).toBe(true);
+    expect(wrapper.style.cursor).toBe('grab');
+
+    // Drag left by 50% of plotWidth in Select mode -> shifts forward by 50 frames: [100..200] -> [150..250]
+    const plotLeft = TIMELINE_GRID.left;
+    const plotWidth = CHART_WIDTH - TIMELINE_GRID.left - TIMELINE_GRID.right;
+    const startX = plotLeft + plotWidth * 0.7;
+
+    wrapper.dispatchEvent(createPointerEvent('pointerdown', { clientX: startX, clientY: 120 }));
+    wrapper.dispatchEvent(createPointerEvent('pointermove', { clientX: startX - plotWidth * 0.5, clientY: 120 }));
+    flushSync();
+    expect(wrapper.style.cursor).toBe('grabbing');
+    expect(onWindowChange).toHaveBeenLastCalledWith(150, 250);
+
+    wrapper.dispatchEvent(createPointerEvent('pointerup', { clientX: startX - plotWidth * 0.5, clientY: 120 }));
+    flushSync();
+    expect(wrapper.style.cursor).toBe('grab');
+
+    // Window blur resets held Space state
+    window.dispatchEvent(new Event('blur'));
+    flushSync();
+    expect(wrapper.style.cursor).toBe('');
+  });
+
+  it('preserves sub-4px Shift+click highlight range selection when zoomed and records originDatasetId', () => {
+    const onWindowChange = vi.fn();
+    const { wrapper } = renderChart({
+      metric: 'ssimu2',
+      series: [{ id: 'ds-2-3norm', label: 'Encode B', color: '#f472b6', values: makeSeries(480)[0].values }],
+      frameCount: 480,
+      frameOffset: 0,
+      windowStart: 100,
+      windowEnd: 200,
+      invertY: false,
+      fps: null,
+      heightPx: CHART_HEIGHT,
+      onWindowChange,
+    });
+
+    graphInteraction.setAnchorFrame(120);
+
+    const plotLeft = TIMELINE_GRID.left;
+    const plotWidth = CHART_WIDTH - TIMELINE_GRID.left - TIMELINE_GRID.right;
+    const clickX = plotLeft + plotWidth * 0.5;
+
+    // Sub-4px Shift+click (2px jitter) triggers Shift+click highlight selection, NOT pan
+    wrapper.dispatchEvent(createPointerEvent('pointerdown', { clientX: clickX, clientY: 120, shiftKey: true }));
+    wrapper.dispatchEvent(createPointerEvent('pointermove', { clientX: clickX + 2, clientY: 120, shiftKey: true }));
+    wrapper.dispatchEvent(createPointerEvent('pointerup', { clientX: clickX + 2, clientY: 120, shiftKey: true }));
+    flushSync();
+
+    expect(onWindowChange).not.toHaveBeenCalled();
+    expect(graphInteraction.highlightRanges).toHaveLength(1);
+    expect(graphInteraction.highlightRanges[0]).toMatchObject({
+      start: 120,
+      end: 150,
+      originDatasetId: 'ds-2',
+    });
+  });
+});

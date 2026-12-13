@@ -55,6 +55,10 @@
               <strong class="text-fg">Scroll wheel</strong> on a chart or the top timeline zooms around the cursor.
               <strong class="text-fg">Double-click</strong> resets zoom.
             </li>
+            <li>
+              <kbd class={KBD_CLASS}>Shift</kbd> / <kbd class={KBD_CLASS}>Space</kbd> +
+              <strong class="text-fg">Drag</strong> pans across a zoomed clip.
+            </li>
             <li>Hovering syncs dashed crosshairs across all open graphs.</li>
           </ul>
         </section>
