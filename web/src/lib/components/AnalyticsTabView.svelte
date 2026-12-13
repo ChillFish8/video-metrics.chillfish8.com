@@ -15,8 +15,6 @@
     { kind: 'butteraugli', label: 'Butteraugli' },
   ];
 
-  const QNORM_EXPONENTS: readonly number[] = [2, 3, 4, 5, 6, 8];
-
   const OUTLIER_SENSITIVITY_LEVELS: readonly { label: string; sigma: number }[] = [
     { label: 'Low', sigma: 5.0 },
     { label: 'Medium', sigma: 3.5 },
@@ -39,13 +37,13 @@
     dataset: WorkspaceDataset;
     fps: number | null;
     onSetMetric: (datasetId: string, metric: MetricKind) => void;
-    onSetQnormExp: (datasetId: string, qnormExp: number) => void;
+    onSetQnormExp?: (datasetId: string, qnormExp: number) => void;
     onSetOutlierSigma: (sigma: number) => void;
     onZoomToFrame: (displayFrame: number, radius?: number) => void;
     onOpenGraph: (datasetId: string, duplicate?: boolean) => void;
   }
 
-  let { dataset, fps, onSetMetric, onSetQnormExp, onSetOutlierSigma, onZoomToFrame, onOpenGraph }: Props = $props();
+  let { dataset, fps, onSetMetric, onSetOutlierSigma, onZoomToFrame, onOpenGraph }: Props = $props();
 
   const report = $derived(dataset.report);
   const cadence = $derived(report.cadence);
@@ -128,14 +126,6 @@
     return `f${frame}`;
   }
 
-  function handleQnormChange(event: Event): void {
-    const select = event.currentTarget as HTMLSelectElement;
-    const parsed = Number(select.value);
-    if (Number.isFinite(parsed) && parsed > 0) {
-      onSetQnormExp(dataset.id, parsed);
-    }
-  }
-
   function handleFocusFrame(displayFrame: number, radius: number): void {
     graphInteraction.pulseFrame(displayFrame);
     onZoomToFrame(displayFrame, radius);
@@ -172,27 +162,6 @@
 
     {#if dataset.metricInferred}
       <Badge tone="neutral" title="Metric was inferred from value distribution">auto</Badge>
-    {/if}
-
-    {#if dataset.metric === 'butteraugli' && dataset.qnorm !== null}
-      <Tooltip text="Power-mean exponent used to pool the Q-norm summary score across frames" side="bottom">
-        <label
-          data-qnorm-pool-control
-          class="inline-flex h-7 items-center gap-1 rounded-md border border-rule-strong bg-page px-1.5 text-[11px] text-muted"
-        >
-          <span>Q-pool</span>
-          <select
-            aria-label="Butteraugli Q-norm pooling exponent"
-            value={String(dataset.qnormExp || 5)}
-            onchange={handleQnormChange}
-            class="bg-transparent font-mono text-xs text-fg focus-visible:outline-none"
-          >
-            {#each QNORM_EXPONENTS as exp (exp)}
-              <option value={String(exp)} class="bg-panel text-fg">Q{exp}</option>
-            {/each}
-          </select>
-        </label>
-      </Tooltip>
     {/if}
 
     <div data-outlier-sensitivity-group class="inline-flex items-center gap-2 border-l border-rule pl-3">

@@ -424,6 +424,54 @@ describe('AnalyticsTabView', () => {
     expect(graphInteraction.phaseOverlays).toHaveLength(0);
     expect(container.querySelector('[data-active-phase-chips]')).toBeNull();
   });
+
+  it('omits the Q-pool exponent selector for Butteraugli datasets with qnorm values', () => {
+    const frameCount = 240;
+    const primary = new Float64Array(frameCount);
+    const qnorm = new Float64Array(frameCount);
+    const infNorm = new Float64Array(frameCount);
+    for (let i = 0; i < frameCount; i += 1) {
+      primary[i] = 0.8 + Math.sin(i / 6) * 0.1;
+      qnorm[i] = 1.2 + Math.sin(i / 6) * 0.15;
+      infNorm[i] = 2.1 + Math.sin(i / 6) * 0.2;
+    }
+
+    const report = analyzeSeries(primary, {
+      metric: 'butteraugli',
+      qnorm,
+      infNorm,
+      qnormExp: 5,
+      outlierSigma: 3.5,
+    });
+    const butteraugliDataset: WorkspaceDataset = {
+      id: 'ds-butteraugli',
+      name: 'butter.json',
+      metric: 'butteraugli',
+      metricInferred: false,
+      frameCount,
+      columnCount: 3,
+      primary,
+      qnorm,
+      infNorm,
+      qnormExp: 5,
+      color: '#a78bfa',
+      report,
+      outlierSigma: 3.5,
+    };
+
+    const container = render(AnalyticsTabView, {
+      dataset: butteraugliDataset,
+      fps: 24,
+      onSetMetric: vi.fn(),
+      onSetOutlierSigma: vi.fn(),
+      onZoomToFrame: vi.fn(),
+      onOpenGraph: vi.fn(),
+    });
+
+    expect(container.querySelector('[data-qnorm-pool-control]')).toBeNull();
+    expect(container.querySelector('select[aria-label="Butteraugli Q-norm pooling exponent"]')).toBeNull();
+    expect(container.textContent).not.toContain('Q-pool');
+  });
 });
 
 describe('GraphTabView outlier sensitivity controls', () => {

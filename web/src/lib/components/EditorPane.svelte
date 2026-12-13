@@ -105,7 +105,7 @@
     onClosePane?: () => void;
     onUpdateGraphTab: (tabId: string, patch: Partial<Omit<GraphTab, 'id' | 'kind'>>) => void;
     onSetMetric: (datasetId: string, metric: MetricKind) => void;
-    onSetQnormExp: (datasetId: string, qnormExp: number) => void;
+    onSetQnormExp?: (datasetId: string, qnormExp: number) => void;
     onSetOutlierSigma: (tabId: string, sigma: number) => void;
     onSetDatasetOutlierSigma: (datasetId: string, sigma: number) => void;
     onToggleOverlay: (tabId: string, datasetId: string) => void;
@@ -141,7 +141,6 @@
     onDockPane,
     onUpdateGraphTab,
     onSetMetric,
-    onSetQnormExp,
     onSetOutlierSigma,
     onSetDatasetOutlierSigma,
     onToggleOverlay,
@@ -820,7 +819,6 @@
           wheelZoomEnabled={isActivePane}
           onUpdateTab={(patch) => onUpdateGraphTab(activeTab.id, patch)}
           {onSetMetric}
-          {onSetQnormExp}
           onToggleOverlay={(datasetId) => onToggleOverlay(activeTab.id, datasetId)}
           {onWindowChange}
           onZoomToFrame={handleGraphZoomToFrame}
@@ -830,7 +828,6 @@
           dataset={analyticsDataset}
           {fps}
           {onSetMetric}
-          {onSetQnormExp}
           onSetOutlierSigma={(sigma) => onSetDatasetOutlierSigma(analyticsDataset.id, sigma)}
           {onZoomToFrame}
           onOpenGraph={(datasetId, duplicate) => {

@@ -25,8 +25,6 @@
     { kind: 'butteraugli', label: 'Butteraugli' },
   ];
 
-  const QNORM_EXPONENTS: readonly number[] = [2, 3, 4, 5, 6, 8];
-
   const OUTLIER_SENSITIVITY_LEVELS: readonly { label: string; sigma: number }[] = [
     { label: 'Low', sigma: 5.0 },
     { label: 'Medium', sigma: 3.5 },
@@ -55,7 +53,7 @@
     wheelZoomEnabled?: boolean;
     onUpdateTab?: (patch: Partial<Omit<GraphTab, 'id' | 'kind'>>) => void;
     onSetMetric: (datasetId: string, metric: MetricKind) => void;
-    onSetQnormExp: (datasetId: string, qnormExp: number) => void;
+    onSetQnormExp?: (datasetId: string, qnormExp: number) => void;
     onSetOutlierSigma?: (sigma: number) => void;
     onToggleOverlay: (datasetId: string) => void;
     onWindowChange: (startLocal: number, endLocal: number) => void;
@@ -75,7 +73,6 @@
     wheelZoomEnabled = true,
     onUpdateTab,
     onSetMetric,
-    onSetQnormExp,
     onSetOutlierSigma,
     onToggleOverlay,
     onWindowChange,
@@ -243,18 +240,6 @@
       toast.error(message);
     }
   }
-
-  function handleQnormChange(event: Event): void {
-    if (!primaryDataset) {
-      return;
-    }
-
-    const select = event.currentTarget as HTMLSelectElement;
-    const parsed = Number(select.value);
-    if (Number.isFinite(parsed) && parsed > 0) {
-      onSetQnormExp(primaryDataset.id, parsed);
-    }
-  }
 </script>
 
 {#if primaryDataset}
@@ -416,30 +401,6 @@
                 </button>
               </span>
             {/each}
-          </div>
-        {/if}
-        {#if primaryDataset.metric === 'butteraugli' && primaryDataset.qnorm !== null}
-          <div data-qnorm-pool-control class="ml-auto inline-flex items-center gap-1.5 border-l border-rule pl-3">
-            <Tooltip text="Power-mean exponent used to pool the Q-norm summary score across frames" side="bottom">
-              <label
-                class="inline-flex h-6 items-center gap-1 rounded border border-rule-strong bg-page px-1.5 font-sans text-[11px] text-muted"
-              >
-                <span>Pool Q</span>
-                <select
-                  aria-label="Butteraugli Q-norm pooling exponent"
-                  value={String(primaryDataset.qnormExp || 5)}
-                  onchange={handleQnormChange}
-                  class="bg-transparent font-mono text-[11px] text-fg focus-visible:outline-none"
-                >
-                  {#each QNORM_EXPONENTS as exp (exp)}
-                    <option value={String(exp)} class="bg-panel text-fg">{exp}</option>
-                  {/each}
-                </select>
-              </label>
-            </Tooltip>
-            {#if summary.qnormPooled !== null}
-              <span class="font-medium text-fg">{formatScore(summary.qnormPooled, primaryDataset.metric)}</span>
-            {/if}
           </div>
         {/if}
         {#if !hideInlineActions && onUpdateTab && onSetOutlierSigma}

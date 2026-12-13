@@ -319,6 +319,11 @@ describe('GraphTabView', () => {
     expect(container.querySelector('[data-save-chart-trigger]')).toBeNull();
     expect(container.querySelector('[data-chart-settings-trigger]')).toBeNull();
 
+    // Pool Q exponent selector is removed from the Butteraugli stats bar.
+    expect(container.querySelector('[data-qnorm-pool-control]')).toBeNull();
+    expect(compactStats?.textContent).not.toContain('Pool Q');
+    expect(container.querySelector('select[aria-label="Butteraugli Q-norm pooling exponent"]')).toBeNull();
+
     // Butteraugli defaults with Q-norm and inf-norm off only plot 3-norm.
     const lastCall = chartMocks.instances[0].setOption.mock.calls.at(-1);
     const option = lastCall?.[0] as { series?: Array<{ id?: string; type?: string }> } | undefined;
