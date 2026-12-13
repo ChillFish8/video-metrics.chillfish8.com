@@ -8,6 +8,7 @@ import {
   buildTimelineZoomOption,
   DECIMATE_THRESHOLD,
   formatTimelineTooltip,
+  type DecimatePrunedFn,
 } from './chartOption';
 import { CHART_TOKEN_FALLBACKS } from './echarts';
 import type { ChartSeriesInput, OutlierPoint, SceneShift } from './types';
@@ -232,6 +233,219 @@ describe('buildTimelineOption', () => {
     expect(zooms[1].type).toBe('slider');
     expect(zooms[1].filterMode).toBe('none');
     expect(zooms[1].showDetail).toBe(false);
+  });
+
+  it('shifts X-axis bounds, series points, and tooltip labels by frameOffset without re-zeroing', () => {
+    const option = buildTimelineOption({
+      metric: 'ssimu2',
+      series: [makeSeries('s1', 'encode', CHART_TOKEN_FALLBACKS.accent, [80, 81, 82, 83])],
+      frameCount: 4,
+      frameOffset: 500,
+      invertY: false,
+      fps: 25,
+      tokens: CHART_TOKEN_FALLBACKS,
+    });
+
+    const xAxis = option.xAxis as { min: number; max: number; minInterval: number };
+    expect(xAxis.min).toBe(500);
+    expect(xAxis.max).toBe(503);
+    expect(xAxis.minInterval).toBe(1);
+
+    const seriesList = option.series as { data: [number, number | null][] }[];
+    expect(seriesList[0].data).toEqual([
+      [500, 80],
+      [501, 81],
+      [502, 82],
+      [503, 83],
+    ]);
+
+    const tooltip = option.tooltip as {
+      formatter: (
+        params: { seriesName: string; seriesType: string; color: string; value: [number, number] }[],
+      ) => string;
+    };
+    const html = tooltip.formatter([
+      { seriesName: 'encode', seriesType: 'line', color: CHART_TOKEN_FALLBACKS.accent, value: [500, 80] },
+    ]);
+    expect(html).toContain('frame 500 · 00:20.000');
+  });
+
+  it('uses global window domain, compact bottom grid, and filters out-of-window outliers and shifts', () => {
+    const outliers: OutlierPoint[] = [
+      { frame: 505, value: 60, localBaseline: 80, localDelta: -20, robustZ: -6, kind: 'bad' },
+      { frame: 520, value: 62, localBaseline: 80, localDelta: -18, robustZ: -5, kind: 'bad' },
+      { frame: 550, value: 95, localBaseline: 80, localDelta: 15, robustZ: 5, kind: 'good' },
+    ];
+    const sceneShifts: SceneShift[] = [
+      { frame: 508, beforeMedian: 80, afterMedian: 75, delta: -5, strength: 5, unit: 'score' },
+      { frame: 525, beforeMedian: 75, afterMedian: 82, delta: 7, strength: 6, unit: 'score' },
+      { frame: 560, beforeMedian: 82, afterMedian: 78, delta: -4, strength: 4, unit: 'score' },
+    ];
+
+    const option = buildTimelineOption({
+      metric: 'ssimu2',
+      series: [makeSeries('s1', 'encode', CHART_TOKEN_FALLBACKS.accent, new Array(80).fill(80))],
+      frameCount: 80,
+      frameOffset: 500,
+      useGlobalWindow: true,
+      visibleStart: 10,
+      visibleEnd: 40,
+      invertY: false,
+      fps: null,
+      tokens: CHART_TOKEN_FALLBACKS,
+      outliers,
+      sceneShifts,
+      outlierMode: 'markers',
+      showShifts: true,
+    });
+
+    const xAxis = option.xAxis as { min: number; max: number; minInterval: number };
+    expect(xAxis.min).toBe(510);
+    expect(xAxis.max).toBe(540);
+    expect(xAxis.minInterval).toBe(1);
+    expect((option.grid as { bottom: number }).bottom).toBe(26);
+
+    const seriesList = option.series as {
+      id: string;
+      data: { value: [number, number] }[];
+      markLine?: { data: { xAxis: number }[] };
+    }[];
+    expect(seriesList[0].markLine?.data).toEqual([{ xAxis: 525, name: 'shift 525' }]);
+
+    const badScatter = seriesList.find((s) => s.id === '__outliers_bad');
+    const goodScatter = seriesList.find((s) => s.id === '__outliers_good');
+    expect(badScatter?.data.map((item) => item.value[0])).toEqual([520]);
+    expect(goodScatter).toBeUndefined();
+  });
+
+  it('configures dashed vertical axisPointer on top-level, tooltip, and xAxis without xAxis label', () => {
+    const option = buildTimelineOption({
+      metric: 'ssimu2',
+      series: [makeSeries('s1', 'encode', CHART_TOKEN_FALLBACKS.accent, [80, 81, 82])],
+      frameCount: 3,
+      invertY: false,
+      fps: null,
+      tokens: CHART_TOKEN_FALLBACKS,
+    });
+
+    const topPointer = option.axisPointer as { type: string; lineStyle: { type: string } };
+    const tooltipPointer = (option.tooltip as { axisPointer: { type: string; lineStyle: { type: string } } })
+      .axisPointer;
+    const xAxisPointer = (
+      option.xAxis as {
+        axisPointer: { show: boolean; type: string; label: { show: boolean }; lineStyle: { type: string } };
+      }
+    ).axisPointer;
+
+    expect(topPointer.type).toBe('line');
+    expect(topPointer.lineStyle.type).toBe('dashed');
+    expect(tooltipPointer.type).toBe('line');
+    expect(tooltipPointer.lineStyle.type).toBe('dashed');
+    expect(xAxisPointer.show).toBe(true);
+    expect(xAxisPointer.type).toBe('line');
+    expect(xAxisPointer.label.show).toBe(false);
+    expect(xAxisPointer.lineStyle.type).toBe('dashed');
+  });
+
+  it('prunes outlier frames in non-decimated, decimatePruned, fallback, and multi-norm Butteraugli paths', () => {
+    const values = Float64Array.from([80, 30, Number.NaN, 82, 99, 81]);
+    const pruned = new Set([1, 4]);
+
+    const smallPoints = buildSeriesPoints(values, 0, 5, undefined, DECIMATE_THRESHOLD, 500, pruned);
+    expect(smallPoints).toEqual([
+      [500, 80],
+      [502, null],
+      [503, 82],
+      [505, 81],
+    ]);
+
+    const large = new Float64Array(DECIMATE_THRESHOLD + 200);
+    for (let i = 0; i < large.length; i++) {
+      large[i] = 80 + Math.sin(i * 0.01);
+    }
+    large[1000] = 20;
+    large[2000] = 99.5;
+    for (let i = 3000; i < 3050; i++) {
+      large[i] = Number.NaN;
+    }
+
+    const mockDecimate = vi.fn(() => Float64Array.from([0, 80]));
+    const mockDecimatePruned = vi.fn<DecimatePrunedFn>(() => Float64Array.from([0, 80, 3010, Number.NaN, 4199, 80.5]));
+    const largePruned = new Set([2000, 1000]);
+
+    const decimatedWithWasm = buildSeriesPoints(
+      large,
+      0,
+      large.length - 1,
+      mockDecimate,
+      DECIMATE_THRESHOLD,
+      500,
+      largePruned,
+      mockDecimatePruned,
+    );
+    expect(mockDecimate).not.toHaveBeenCalled();
+    expect(mockDecimatePruned).toHaveBeenCalledTimes(1);
+    expect(mockDecimatePruned.mock.calls[0]?.[4]).toEqual(Uint32Array.from([1000, 2000]));
+    expect(decimatedWithWasm).toEqual([
+      [500, 80],
+      [3510, null],
+      [4699, 80.5],
+    ]);
+
+    const fallbackPoints = buildSeriesPoints(
+      large,
+      0,
+      large.length - 1,
+      mockDecimate,
+      DECIMATE_THRESHOLD,
+      500,
+      largePruned,
+      undefined,
+    );
+    expect(mockDecimate).not.toHaveBeenCalled();
+    expect(fallbackPoints.length).toBeGreaterThan(0);
+    let sawNullGap = false;
+    for (const [x, y] of fallbackPoints) {
+      expect(x).toBeGreaterThanOrEqual(500);
+      if (y === null) {
+        expect(x).toBeGreaterThanOrEqual(3500);
+        expect(x).toBeLessThan(3550);
+        sawNullGap = true;
+      } else {
+        expect(y).toBeGreaterThanOrEqual(78.9);
+        expect(y).toBeLessThanOrEqual(81.1);
+      }
+    }
+    expect(sawNullGap).toBe(true);
+
+    const baNorms = buildButteraugliNormSeries(
+      {
+        idPrefix: 'ba',
+        primary: Float64Array.from([1.0, 9.5, 1.1]),
+        qnorm: Float64Array.from([1.2, 11.0, 1.3]),
+        infNorm: Float64Array.from([2.0, 25.0, 2.1]),
+        qnormExp: 5,
+        prunedLocalFrames: new Set([1]),
+      },
+      CHART_TOKEN_FALLBACKS,
+    );
+    const baOption = buildTimelineOption({
+      metric: 'butteraugli',
+      series: baNorms,
+      frameCount: 3,
+      invertY: true,
+      fps: null,
+      tokens: CHART_TOKEN_FALLBACKS,
+      outlierMode: 'prune',
+      outliers: [{ frame: 1, value: 9.5, localBaseline: 1.05, localDelta: 8.45, robustZ: 9.0, kind: 'bad' }],
+    });
+
+    const baSeries = baOption.series as { id: string; connectNulls: boolean; data: [number, number | null][] }[];
+    expect(baSeries.map((s) => s.id)).toEqual(['ba-3norm', 'ba-qnorm', 'ba-inf']);
+    for (const entry of baSeries) {
+      expect(entry.connectNulls).toBe(false);
+      expect(entry.data.map(([x]) => x)).toEqual([0, 2]);
+    }
   });
 });
 

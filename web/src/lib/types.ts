@@ -2,6 +2,10 @@ export type MetricKind = 'ssimu2' | 'cvvdp' | 'butteraugli';
 export type SharePrecision = 'high' | 'balanced' | 'compact';
 export type AnomalySignalKind = 'frame' | 'jod_delta';
 export type ShiftUnit = 'score' | 'jod_per_frame';
+export type OutlierDisplayMode = 'markers' | 'raw' | 'prune';
+export type PaneOrientation = 'horizontal' | 'vertical';
+export type EditorTabKind = 'graph' | 'analytics';
+export type SharePaneOrientation = PaneOrientation;
 
 export interface MetricErrorBounds {
   ssimu2: number;
@@ -124,6 +128,67 @@ export interface ShareLayoutTab {
   tiles: number[][];
 }
 
+export type ShareEditorTab =
+  | { kind: 'graph'; title: string; datasetIndices: number[] }
+  | { kind: 'analytics'; title: string; datasetIndex: number };
+
+export interface ShareLayoutPane {
+  activeTabIndex: number;
+  tabs: ShareEditorTab[];
+}
+
+export interface ShareWorkspaceLayout {
+  orientation: SharePaneOrientation;
+  panes: ShareLayoutPane[];
+}
+
+export interface WorkspaceDataset {
+  id: string;
+  name: string;
+  metric: MetricKind;
+  metricInferred: boolean;
+  frameCount: number;
+  columnCount: number;
+  primary: Float64Array;
+  qnorm: Float64Array | null;
+  infNorm: Float64Array | null;
+  qnormExp: number;
+  color: string;
+  report: AnalyticsReport;
+  outlierSigma: number;
+}
+
+export interface GraphTab {
+  id: string;
+  kind: 'graph';
+  title: string;
+  datasetIds: string[];
+  invertY: boolean;
+  showThreeNorm: boolean;
+  showQnorm: boolean;
+  showInfNorm: boolean;
+  outlierMode: OutlierDisplayMode;
+  showShifts: boolean;
+  showRollingBaseline: boolean;
+  showReferenceBands: boolean;
+  outlierSigma: number;
+}
+
+export interface AnalyticsTab {
+  id: string;
+  kind: 'analytics';
+  title: string;
+  datasetId: string;
+}
+
+export type EditorTab = GraphTab | AnalyticsTab;
+
+export interface EditorPaneState {
+  id: string;
+  tabs: EditorTab[];
+  activeTabId: string | null;
+}
+
 export interface ShareEncodeDatasetInput {
   name: string;
   metric: MetricKind;
@@ -164,4 +229,6 @@ export interface ChartSeriesInput {
   color: string;
   values: Float64Array;
   dashed?: boolean;
+  /** Local 0-based frame indices to omit when outlier pruning is enabled. */
+  prunedLocalFrames?: ReadonlySet<number>;
 }

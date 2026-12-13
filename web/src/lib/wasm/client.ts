@@ -7,6 +7,7 @@ import type {
   ShareEncodeResult,
 } from '../types';
 import { getWasm, initWasm, initWasmFromBytes, isWasmReady } from './loader';
+import { decimate_viewport_pruned } from './pkg/metrics_wasm.js';
 
 export { initWasm, initWasmFromBytes, isWasmReady };
 
@@ -62,6 +63,21 @@ export function decimateViewport(
 ): Float64Array {
   try {
     return getWasm().decimate_viewport(values, startFrame, endFrame, maxPoints);
+  } catch (error: unknown) {
+    throw normalizeError(error);
+  }
+}
+
+export function decimateViewportPruned(
+  values: Float64Array,
+  startFrame: number,
+  endFrame: number,
+  maxPoints: number,
+  skipFrames: Uint32Array,
+): Float64Array {
+  try {
+    getWasm();
+    return decimate_viewport_pruned(values, startFrame, endFrame, maxPoints, skipFrames);
   } catch (error: unknown) {
     throw normalizeError(error);
   }

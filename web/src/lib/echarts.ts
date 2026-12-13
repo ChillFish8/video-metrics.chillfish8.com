@@ -30,6 +30,7 @@ export { echarts };
 export type { EChartsCoreOption, EChartsType };
 
 export const CHART_THEME_NAME = 'av1ate-dark';
+export const GLOBAL_CHART_SYNC_GROUP = 'video-metrics-global-sync';
 
 export interface ChartTokens {
   fg: string;

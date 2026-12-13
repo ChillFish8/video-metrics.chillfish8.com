@@ -8,7 +8,7 @@ import {
   metricDecimals,
   metricMeta,
 } from './metricScale';
-import type { ChartSeriesInput, MetricKind, OutlierPoint, SceneShift } from './types';
+import type { ChartSeriesInput, MetricKind, OutlierDisplayMode, OutlierPoint, SceneShift } from './types';
 
 export const DECIMATE_THRESHOLD = 4000;
 
@@ -19,6 +19,14 @@ export type DecimateFn = (
   maxPoints: number,
 ) => Float64Array;
 
+export type DecimatePrunedFn = (
+  values: Float64Array,
+  startFrame: number,
+  endFrame: number,
+  maxPoints: number,
+  skipFrames: Uint32Array,
+) => Float64Array;
+
 export interface TimelineOptionInput {
   metric: MetricKind;
   series: ChartSeriesInput[];
@@ -26,11 +34,15 @@ export interface TimelineOptionInput {
   invertY: boolean;
   fps: number | null;
   tokens: ChartTokens;
+  frameOffset?: number;
+  useGlobalWindow?: boolean;
   visibleStart?: number;
   visibleEnd?: number;
   decimate?: DecimateFn;
+  decimatePruned?: DecimatePrunedFn;
   outliers?: OutlierPoint[];
   sceneShifts?: SceneShift[];
+  outlierMode?: OutlierDisplayMode;
   showOutliers?: boolean;
   showShifts?: boolean;
   showReferenceBands?: boolean;
@@ -58,6 +70,7 @@ export interface ButteraugliSeriesSource {
   qnorm: Float64Array | null;
   infNorm: Float64Array | null;
   qnormExp: number;
+  prunedLocalFrames?: ReadonlySet<number>;
 }
 
 interface TooltipParam {
@@ -86,37 +99,184 @@ function clampFrameWindow(length: number, startFrame?: number, endFrame?: number
   return [clampedStart, clampedEnd];
 }
 
+function buildSortedSkipArray(prunedLocalFrames: ReadonlySet<number>, start: number, end: number): Uint32Array {
+  const indices: number[] = [];
+  for (const frame of prunedLocalFrames) {
+    if (frame >= start && frame <= end) {
+      indices.push(frame);
+    }
+  }
+
+  indices.sort((left, right) => left - right);
+  return Uint32Array.from(indices);
+}
+
+function decimatePrunedFallback(
+  values: Float64Array,
+  start: number,
+  end: number,
+  maxPoints: number,
+  frameOffset: number,
+  prunedLocalFrames: ReadonlySet<number>,
+): [number, number | null][] {
+  const pointLimit = Math.max(maxPoints, 4);
+  const visibleCount = end - start + 1;
+  const bucketCount = Math.floor(pointLimit / 2);
+  const points: [number, number | null][] = [];
+  let lastWasNan = false;
+
+  for (let bucket = 0; bucket < bucketCount; bucket++) {
+    const bucketStart = start + Math.floor((bucket * visibleCount) / bucketCount);
+    const bucketEnd = start + Math.floor(((bucket + 1) * visibleCount) / bucketCount);
+
+    if (bucketStart >= bucketEnd) {
+      continue;
+    }
+
+    let minFrame = 0;
+    let minVal = Number.POSITIVE_INFINITY;
+    let maxFrame = 0;
+    let maxVal = Number.NEGATIVE_INFINITY;
+    let hasFinite = false;
+    let firstNan: number | null = null;
+    let lastNan: number | null = null;
+
+    for (let frame = bucketStart; frame < bucketEnd; frame++) {
+      if (prunedLocalFrames.has(frame)) {
+        continue;
+      }
+
+      const value = values[frame];
+      if (!Number.isFinite(value)) {
+        if (firstNan === null) {
+          firstNan = frame;
+        }
+        lastNan = frame;
+        continue;
+      }
+
+      if (!hasFinite) {
+        minFrame = frame;
+        minVal = value;
+        maxFrame = frame;
+        maxVal = value;
+        hasFinite = true;
+      } else {
+        if (value < minVal) {
+          minFrame = frame;
+          minVal = value;
+        }
+        if (value > maxVal) {
+          maxFrame = frame;
+          maxVal = value;
+        }
+      }
+    }
+
+    if (!hasFinite) {
+      if (firstNan !== null && !lastWasNan) {
+        const midFrame = bucketStart + Math.floor((bucketEnd - bucketStart) / 2);
+        points.push([midFrame + frameOffset, null]);
+        lastWasNan = true;
+      }
+      continue;
+    }
+
+    const firstFrame = minFrame <= maxFrame ? minFrame : maxFrame;
+    const firstVal = minFrame <= maxFrame ? minVal : maxVal;
+    const secondFrame = minFrame <= maxFrame ? maxFrame : minFrame;
+    const secondVal = minFrame <= maxFrame ? maxVal : minVal;
+
+    if (firstNan !== null && firstNan < firstFrame && !lastWasNan) {
+      points.push([firstNan + frameOffset, null]);
+    }
+
+    points.push([firstFrame + frameOffset, firstVal]);
+    lastWasNan = false;
+
+    if (firstFrame !== secondFrame) {
+      for (let frame = firstFrame + 1; frame < secondFrame; frame++) {
+        if (prunedLocalFrames.has(frame)) {
+          continue;
+        }
+        if (!Number.isFinite(values[frame])) {
+          points.push([frame + frameOffset, null]);
+          break;
+        }
+      }
+
+      points.push([secondFrame + frameOffset, secondVal]);
+    }
+
+    if (lastNan !== null && lastNan > secondFrame) {
+      points.push([lastNan + frameOffset, null]);
+      lastWasNan = true;
+    }
+  }
+
+  return points;
+}
+
 export function buildSeriesPoints(
   values: Float64Array,
   startFrame?: number,
   endFrame?: number,
   decimate?: DecimateFn,
   maxPoints: number = DECIMATE_THRESHOLD,
+  frameOffset: number = 0,
+  prunedLocalFrames?: ReadonlySet<number>,
+  decimatePruned?: DecimatePrunedFn,
 ): [number, number | null][] {
   if (values.length === 0) return [];
 
   const [start, end] = clampFrameWindow(values.length, startFrame, endFrame);
   const visibleCount = end - start + 1;
+  const hasPruned = prunedLocalFrames != null && prunedLocalFrames.size > 0;
 
-  if (visibleCount > maxPoints && decimate != null) {
-    const interleaved = decimate(values, start, end, maxPoints);
-    const pointCount = Math.floor(interleaved.length / 2);
-    const points: [number, number | null][] = new Array(pointCount);
+  if (visibleCount > maxPoints) {
+    if (hasPruned) {
+      if (decimatePruned != null) {
+        const skipFrames = buildSortedSkipArray(prunedLocalFrames, start, end);
+        const interleaved = decimatePruned(values, start, end, maxPoints, skipFrames);
+        const pointCount = Math.floor(interleaved.length / 2);
+        const points: [number, number | null][] = new Array(pointCount);
 
-    for (let i = 0; i < pointCount; i++) {
-      const x = interleaved[i * 2];
-      const y = interleaved[i * 2 + 1];
-      points[i] = [x, Number.isFinite(y) ? y : null];
+        for (let i = 0; i < pointCount; i++) {
+          const localX = interleaved[i * 2];
+          const y = interleaved[i * 2 + 1];
+          points[i] = [localX + frameOffset, Number.isFinite(y) ? y : null];
+        }
+
+        return points;
+      }
+
+      return decimatePrunedFallback(values, start, end, maxPoints, frameOffset, prunedLocalFrames);
     }
 
-    return points;
+    if (decimate != null) {
+      const interleaved = decimate(values, start, end, maxPoints);
+      const pointCount = Math.floor(interleaved.length / 2);
+      const points: [number, number | null][] = new Array(pointCount);
+
+      for (let i = 0; i < pointCount; i++) {
+        const localX = interleaved[i * 2];
+        const y = interleaved[i * 2 + 1];
+        points[i] = [localX + frameOffset, Number.isFinite(y) ? y : null];
+      }
+
+      return points;
+    }
   }
 
-  const points: [number, number | null][] = new Array(visibleCount);
+  const points: [number, number | null][] = [];
   for (let i = 0; i < visibleCount; i++) {
-    const frame = start + i;
-    const val = values[frame];
-    points[i] = [frame, Number.isFinite(val) ? val : null];
+    const localFrame = start + i;
+    if (hasPruned && prunedLocalFrames.has(localFrame)) {
+      continue;
+    }
+
+    const val = values[localFrame];
+    points.push([localFrame + frameOffset, Number.isFinite(val) ? val : null]);
   }
 
   return points;
@@ -131,6 +291,7 @@ export function buildButteraugliNormSeries(
   const showQnorm = visibility.qnorm ?? true;
   const showInf = visibility.infNorm ?? true;
   const prefix = source.labelPrefix ? `${source.labelPrefix} ` : '';
+  const prunedProp = source.prunedLocalFrames != null ? { prunedLocalFrames: source.prunedLocalFrames } : {};
   const result: ChartSeriesInput[] = [];
 
   if (showThree) {
@@ -139,6 +300,7 @@ export function buildButteraugliNormSeries(
       label: `${prefix}3-norm`,
       color: tokens[BUTTERAUGLI_NORM_COLORS.threeNorm],
       values: source.primary,
+      ...prunedProp,
     });
   }
 
@@ -148,6 +310,7 @@ export function buildButteraugliNormSeries(
       label: `${prefix}${source.qnormExp}-norm`,
       color: tokens[BUTTERAUGLI_NORM_COLORS.qnorm],
       values: source.qnorm,
+      ...prunedProp,
     });
   }
 
@@ -157,6 +320,7 @@ export function buildButteraugliNormSeries(
       label: `${prefix}inf-norm`,
       color: tokens[BUTTERAUGLI_NORM_COLORS.infNorm],
       values: source.infNorm,
+      ...prunedProp,
     });
   }
 
@@ -281,11 +445,15 @@ export function buildTimelineOption(input: TimelineOptionInput): EChartsCoreOpti
     invertY,
     fps,
     tokens,
+    frameOffset = 0,
+    useGlobalWindow = false,
     visibleStart,
     visibleEnd,
     decimate,
+    decimatePruned,
     outliers = [],
     sceneShifts = [],
+    outlierMode,
     showOutliers = false,
     showShifts = false,
     showReferenceBands = false,
@@ -293,11 +461,19 @@ export function buildTimelineOption(input: TimelineOptionInput): EChartsCoreOpti
   } = input;
 
   const decimals = metricDecimals(metric);
-  const axisMax = Math.max(frameCount - 1, 1);
+  const [clampedStart, clampedEnd] = clampFrameWindow(frameCount, visibleStart, visibleEnd);
+  const axisMin = useGlobalWindow ? frameOffset + clampedStart : frameOffset;
+  const axisMax = useGlobalWindow
+    ? Math.max(frameOffset + clampedEnd, axisMin + 1)
+    : Math.max(frameOffset + frameCount - 1, frameOffset + 1);
+  const gridBottom = useGlobalWindow ? 26 : 52;
+  const effectiveOutlierMode: OutlierDisplayMode = outlierMode ?? (showOutliers ? 'markers' : 'raw');
   const axisText = { color: tokens.muted, fontFamily: DATA_FONT, fontSize: 10 };
+  const dashedPointerLine = { color: tokens.muted, width: 1, type: 'dashed' as const };
   const visibleSeries = series.filter((entry) => !hiddenSeriesIds?.has(entry.id));
 
-  const markLine = showShifts && sceneShifts.length > 0 ? buildSceneShiftMarkLine(sceneShifts, tokens) : undefined;
+  const visibleShifts = sceneShifts.filter((shift) => shift.frame >= axisMin && shift.frame <= axisMax);
+  const markLine = showShifts && visibleShifts.length > 0 ? buildSceneShiftMarkLine(visibleShifts, tokens) : undefined;
   const markArea = showReferenceBands ? buildReferenceBandMarkArea(metric, tokens) : undefined;
 
   const builtSeries: Record<string, unknown>[] = [];
@@ -313,7 +489,17 @@ export function buildTimelineOption(input: TimelineOptionInput): EChartsCoreOpti
     });
   } else {
     visibleSeries.forEach((entry, index) => {
-      const points = buildSeriesPoints(entry.values, visibleStart, visibleEnd, decimate, DECIMATE_THRESHOLD);
+      const prunedFrames = effectiveOutlierMode === 'prune' ? entry.prunedLocalFrames : undefined;
+      const points = buildSeriesPoints(
+        entry.values,
+        visibleStart,
+        visibleEnd,
+        decimate,
+        DECIMATE_THRESHOLD,
+        frameOffset,
+        prunedFrames,
+        decimatePruned,
+      );
 
       builtSeries.push({
         type: 'line',
@@ -336,9 +522,10 @@ export function buildTimelineOption(input: TimelineOptionInput): EChartsCoreOpti
     });
   }
 
-  if (showOutliers && outliers.length > 0) {
-    const badOutliers = outliers.filter((point) => point.kind === 'bad');
-    const goodOutliers = outliers.filter((point) => point.kind === 'good');
+  if (effectiveOutlierMode === 'markers' && outliers.length > 0) {
+    const visibleOutliers = outliers.filter((point) => point.frame >= axisMin && point.frame <= axisMax);
+    const badOutliers = visibleOutliers.filter((point) => point.kind === 'bad');
+    const goodOutliers = visibleOutliers.filter((point) => point.kind === 'good');
 
     if (badOutliers.length > 0) {
       builtSeries.push({
@@ -385,16 +572,18 @@ export function buildTimelineOption(input: TimelineOptionInput): EChartsCoreOpti
       left: 56,
       right: 16,
       top: 14,
-      bottom: 52,
+      bottom: gridBottom,
     },
     axisPointer: {
-      lineStyle: {
-        color: tokens.ruleStrong,
-        width: 1,
-      },
+      type: 'line',
+      lineStyle: dashedPointerLine,
     },
     tooltip: {
       trigger: 'axis',
+      axisPointer: {
+        type: 'line',
+        lineStyle: dashedPointerLine,
+      },
       confine: true,
       backgroundColor: tokens.surface,
       borderWidth: 1,
@@ -426,12 +615,19 @@ export function buildTimelineOption(input: TimelineOptionInput): EChartsCoreOpti
     },
     xAxis: {
       type: 'value',
-      min: 0,
+      min: axisMin,
       max: axisMax,
+      minInterval: 1,
       axisLabel: axisText,
       axisLine: { show: false },
       axisTick: { show: false },
       splitLine: { show: false },
+      axisPointer: {
+        show: true,
+        type: 'line',
+        label: { show: false },
+        lineStyle: dashedPointerLine,
+      },
     },
     yAxis: {
       type: 'value',

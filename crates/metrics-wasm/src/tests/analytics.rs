@@ -1,6 +1,6 @@
 use crate::analytics::{analyze, compute_summary, power_mean};
 use crate::changepoints::detect_scene_shifts;
-use crate::decimate::decimate_series;
+use crate::decimate::{decimate_series, decimate_series_with_skips};
 use crate::types::{AnomalySignalKind, MetricKind, ShiftUnit};
 
 #[test]
@@ -185,4 +185,94 @@ fn decimator_preserves_extrema_and_nan_gaps_on_100k_frames() {
     assert_eq!(passthrough.len(), 20);
     assert_eq!(passthrough[0], 100.0);
     assert_eq!(passthrough[18], 109.0);
+}
+
+#[test]
+fn decimate_with_skips_omits_skipped_and_keeps_nan_in_non_decimated_window() {
+    let values = [80.0, 35.0, f64::NAN, 81.0, 99.5, 82.0];
+    let result = decimate_series_with_skips(&values, 0, 5, 100, &[4, 1, 1]);
+
+    assert_eq!(result.len(), 8);
+    assert_eq!(result[0], 0.0);
+    assert_eq!(result[1], 80.0);
+    assert_eq!(result[2], 2.0);
+    assert!(result[3].is_nan());
+    assert_eq!(result[4], 3.0);
+    assert_eq!(result[5], 81.0);
+    assert_eq!(result[6], 5.0);
+    assert_eq!(result[7], 82.0);
+}
+
+#[test]
+fn decimate_with_skips_excludes_outlier_spikes_and_preserves_nan_gaps() {
+    let frame_count = 12_000usize;
+    let mut values = Vec::with_capacity(frame_count);
+    for frame in 0..frame_count {
+        values.push(80.0 + (frame as f64 * 0.01).sin());
+    }
+
+    values[3000] = 35.0;
+    values[6000] = 99.5;
+    for item in &mut values[9000..9200] {
+        *item = f64::NAN;
+    }
+
+    let decimated = decimate_series_with_skips(&values, 0, frame_count - 1, 1000, &[6000, 3000, 6000]);
+    assert_eq!(decimated.len() % 2, 0);
+    assert!(!decimated.is_empty());
+
+    let mut saw_nan_in_gap = false;
+    let mut prev_x = -1.0;
+
+    let (pairs, _) = decimated.as_chunks::<2>();
+    for pair in pairs {
+        let x = pair[0];
+        let y = pair[1];
+        assert!(x >= prev_x);
+        prev_x = x;
+
+        if y.is_nan() {
+            assert!((9000.0..9200.0).contains(&x));
+            saw_nan_in_gap = true;
+        } else {
+            assert!(
+                (78.9..=81.1).contains(&y),
+                "unexpected finite value {y} at frame {x}"
+            );
+        }
+    }
+
+    assert!(saw_nan_in_gap);
+}
+
+#[test]
+fn decimate_with_skips_returns_empty_for_all_skipped_windows() {
+    let small = [80.0, 81.0, 82.0, 83.0];
+    let small_skips = [3, 0, 2, 1];
+    assert!(decimate_series_with_skips(&small, 0, 3, 100, &small_skips).is_empty());
+
+    let large = vec![80.0; 5000];
+    let large_skips: Vec<u32> = (0..5000).collect();
+    assert!(decimate_series_with_skips(&large, 0, 4999, 1000, &large_skips).is_empty());
+}
+
+#[test]
+fn decimate_with_skips_emits_no_nan_for_contiguous_skipped_buckets() {
+    let frame_count = 12_000usize;
+    let mut values = Vec::with_capacity(frame_count);
+    for frame in 0..frame_count {
+        values.push(80.0 + (frame as f64 * 0.01).sin());
+    }
+
+    let skip_frames: Vec<u32> = (4000..4200).collect();
+    let decimated = decimate_series_with_skips(&values, 0, frame_count - 1, 1000, &skip_frames);
+    assert!(!decimated.is_empty());
+
+    let (pairs, _) = decimated.as_chunks::<2>();
+    for pair in pairs {
+        let frame = pair[0];
+        let value = pair[1];
+        assert!(!value.is_nan(), "unexpected NaN at frame {frame}");
+        assert!(!(4000.0..4200.0).contains(&frame));
+    }
 }

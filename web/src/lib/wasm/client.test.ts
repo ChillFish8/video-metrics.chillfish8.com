@@ -8,6 +8,7 @@ import { buildShareFragment, buildShareUrl, extractSharePayloadFromUrl } from '.
 import {
   analyzeSeries,
   decimateViewport,
+  decimateViewportPruned,
   decodeSharePayload,
   encodeSharePayload,
   initWasmFromBytes,
@@ -131,6 +132,40 @@ describe('WASM client end-to-end', () => {
 
     expect(sawMinSpike).toBe(true);
     expect(sawMaxSpike).toBe(true);
+    expect(sawGap).toBe(true);
+  });
+
+  it('prunes skipped outlier frames while keeping genuine NaN gaps in decimateViewportPruned', () => {
+    const length = 12_000;
+    const values = new Float64Array(length);
+    for (let i = 0; i < length; i += 1) {
+      values[i] = 80 + Math.sin(i * 0.01);
+    }
+    values[3000] = 35.0;
+    values[6000] = 99.5;
+    for (let i = 9000; i < 9200; i += 1) {
+      values[i] = Number.NaN;
+    }
+
+    const pruned = decimateViewportPruned(values, 0, length - 1, 1000, Uint32Array.from([3000, 6000]));
+    expect(pruned).toBeInstanceOf(Float64Array);
+    expect(pruned.length % 2).toBe(0);
+    expect(pruned.length).toBeGreaterThan(0);
+
+    let sawGap = false;
+    for (let i = 0; i < pruned.length; i += 2) {
+      const x = pruned[i];
+      const y = pruned[i + 1];
+      if (Number.isNaN(y)) {
+        expect(x).toBeGreaterThanOrEqual(9000);
+        expect(x).toBeLessThan(9200);
+        sawGap = true;
+      } else {
+        expect(y).toBeGreaterThanOrEqual(78.9);
+        expect(y).toBeLessThanOrEqual(81.1);
+      }
+    }
+
     expect(sawGap).toBe(true);
   });
 

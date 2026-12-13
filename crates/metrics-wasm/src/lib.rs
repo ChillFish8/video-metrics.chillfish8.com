@@ -199,6 +199,17 @@ pub fn decimate_viewport(
 }
 
 #[wasm_bindgen]
+pub fn decimate_viewport_pruned(
+    values: &[f64],
+    start_frame: usize,
+    end_frame: usize,
+    max_points: usize,
+    skip_frames: &[u32],
+) -> Vec<f64> {
+    self::decimate::decimate_series_with_skips(values, start_frame, end_frame, max_points, skip_frames)
+}
+
+#[wasm_bindgen]
 pub fn encode_share_payload(meta: JsValue, series_arrays: Array) -> Result<JsValue, JsValue> {
     let request: ShareEncodeMeta =
         serde_wasm_bindgen::from_value(meta).map_err(|err| JsValue::from_str(&err.to_string()))?;

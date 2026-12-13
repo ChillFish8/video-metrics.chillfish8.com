@@ -3,6 +3,19 @@
 /// Preserves exact local extrema per bucket in chronological order and retains
 /// `NaN` gap markers so charts with `connectNulls: false` keep visual breaks.
 pub fn decimate_series(values: &[f64], start_frame: usize, end_frame: usize, max_points: usize) -> Vec<f64> {
+    decimate_series_with_skips(values, start_frame, end_frame, max_points, &[])
+}
+
+/// Min-max-preserving viewport decimator that omits `skip_frames` before bucket extrema.
+///
+/// Excluded frames are omitted completely while genuine `NaN` frames still emit gap markers.
+pub fn decimate_series_with_skips(
+    values: &[f64],
+    start_frame: usize,
+    end_frame: usize,
+    max_points: usize,
+    skip_frames: &[u32],
+) -> Vec<f64> {
     if values.is_empty() {
         return Vec::new();
     }
@@ -15,6 +28,7 @@ pub fn decimate_series(values: &[f64], start_frame: usize, end_frame: usize, max
         return Vec::new();
     }
 
+    let sorted_skips = prepare_sorted_skips(skip_frames);
     let point_limit = max_points.max(4);
     let visible_count = end - start + 1;
 
@@ -22,7 +36,12 @@ pub fn decimate_series(values: &[f64], start_frame: usize, end_frame: usize, max
         let mut output = Vec::with_capacity(visible_count * 2);
 
         for (offset, &value) in values[start..=end].iter().enumerate() {
-            output.push((start + offset) as f64);
+            let frame = start + offset;
+            if is_skipped(&sorted_skips, frame) {
+                continue;
+            }
+
+            output.push(frame as f64);
             output.push(value);
         }
 
@@ -41,10 +60,10 @@ pub fn decimate_series(values: &[f64], start_frame: usize, end_frame: usize, max
             continue;
         }
 
-        let summary = summarize_bucket(values, bucket_start, bucket_end);
+        let summary = summarize_bucket(values, bucket_start, bucket_end, &sorted_skips);
 
         let Some((min_frame, min_val, max_frame, max_val)) = summary.extrema else {
-            if !last_was_nan {
+            if summary.first_nan.is_some() && !last_was_nan {
                 let mid_frame = bucket_start + (bucket_end - bucket_start) / 2;
                 output.push(mid_frame as f64);
                 output.push(f64::NAN);
@@ -72,7 +91,7 @@ pub fn decimate_series(values: &[f64], start_frame: usize, end_frame: usize, max
         last_was_nan = false;
 
         if first_frame != second_frame {
-            if let Some(mid_nan) = find_nan_between(values, first_frame, second_frame) {
+            if let Some(mid_nan) = find_nan_between(values, first_frame, second_frame, &sorted_skips) {
                 output.push(mid_nan as f64);
                 output.push(f64::NAN);
             }
@@ -93,13 +112,33 @@ pub fn decimate_series(values: &[f64], start_frame: usize, end_frame: usize, max
     output
 }
 
+fn prepare_sorted_skips(skip_frames: &[u32]) -> Vec<usize> {
+    if skip_frames.is_empty() {
+        return Vec::new();
+    }
+
+    let mut sorted: Vec<usize> = skip_frames.iter().map(|&frame| frame as usize).collect();
+    sorted.sort_unstable();
+    sorted.dedup();
+    sorted
+}
+
+fn is_skipped(sorted_skips: &[usize], frame: usize) -> bool {
+    !sorted_skips.is_empty() && sorted_skips.binary_search(&frame).is_ok()
+}
+
 struct BucketSummary {
     extrema: Option<(usize, f64, usize, f64)>,
     first_nan: Option<usize>,
     last_nan: Option<usize>,
 }
 
-fn summarize_bucket(values: &[f64], bucket_start: usize, bucket_end: usize) -> BucketSummary {
+fn summarize_bucket(
+    values: &[f64],
+    bucket_start: usize,
+    bucket_end: usize,
+    sorted_skips: &[usize],
+) -> BucketSummary {
     let mut min_frame = 0usize;
     let mut min_val = f64::INFINITY;
     let mut max_frame = 0usize;
@@ -110,6 +149,10 @@ fn summarize_bucket(values: &[f64], bucket_start: usize, bucket_end: usize) -> B
 
     for (offset, &value) in values[bucket_start..bucket_end].iter().enumerate() {
         let frame = bucket_start + offset;
+
+        if is_skipped(sorted_skips, frame) {
+            continue;
+        }
 
         if !value.is_finite() {
             if first_nan.is_none() {
@@ -150,14 +193,24 @@ fn summarize_bucket(values: &[f64], bucket_start: usize, bucket_end: usize) -> B
     }
 }
 
-fn find_nan_between(values: &[f64], first_frame: usize, second_frame: usize) -> Option<usize> {
+fn find_nan_between(
+    values: &[f64],
+    first_frame: usize,
+    second_frame: usize,
+    sorted_skips: &[usize],
+) -> Option<usize> {
     if second_frame <= first_frame + 1 {
         return None;
     }
 
     for (offset, &value) in values[(first_frame + 1)..second_frame].iter().enumerate() {
+        let frame = first_frame + 1 + offset;
+        if is_skipped(sorted_skips, frame) {
+            continue;
+        }
+
         if !value.is_finite() {
-            return Some(first_frame + 1 + offset);
+            return Some(frame);
         }
     }
 
