@@ -7,12 +7,15 @@ use flate2::read::DeflateDecoder;
 use flate2::write::DeflateEncoder;
 
 use crate::bitpack::{
-    pack_pfor128_deltas,
+    Predictor,
+    QuantDomain,
+    decode_cross_series_v2,
+    decode_series_v1,
+    decode_series_v2,
+    encode_cross_series_v2,
+    encode_series_v2,
     read_varint_u32,
-    unpack_pfor128_deltas,
     write_varint_u32,
-    zigzag_decode,
-    zigzag_encode,
 };
 use crate::types::{
     CodecDataset,
@@ -38,7 +41,9 @@ pub const MAX_TABS_PER_PANE: usize = 16;
 pub const MAX_TOTAL_TABS: usize = 32;
 
 const FORMAT_VERSION_V1: u8 = 1;
-const FORMAT_VERSION_V2: u8 = 2;
+const WIRE_V2_PREFIX_MASK: u8 = 0xFE;
+const WIRE_V2_PREFIX: u8 = 0x06;
+const WIRE_FLAG_DEFLATED: u8 = 0x01;
 const FRAGMENT_PREFIX_BYTES: usize = 3;
 const MAX_DECODE_INPUT_CHARS: usize = 8192;
 const MAX_DECOMPRESSED_BYTES: usize = 2 * 1024 * 1024;
@@ -50,7 +55,6 @@ const MAX_TITLE_BYTES: usize = 32;
 const MAX_TILE_DATASETS: usize = 8;
 const MAX_V1_TABS: usize = 16;
 const MAX_V1_TILES_PER_TAB: usize = 16;
-const MAX_QUANTIZED_ABS: f64 = 1_000_000_000.0;
 const MAX_FPS_X1000: u32 = 1_000_000;
 const MIN_OUTLIER_SIGMA_TENTHS: u8 = 10;
 const MAX_OUTLIER_SIGMA_TENTHS: u8 = 100;
@@ -114,12 +118,33 @@ pub fn decode_share(encoded: &str) -> Result<DecodedShareData, String> {
         ));
     }
 
-    let compressed = URL_SAFE_NO_PAD
+    let wire = URL_SAFE_NO_PAD
         .decode(encoded)
         .map_err(|err| format!("invalid base64url payload: {err}"))?;
 
+    let first_byte = *wire.first().ok_or("unexpected end of share payload")?;
+    if (first_byte & WIRE_V2_PREFIX_MASK) == WIRE_V2_PREFIX {
+        let is_deflated = (first_byte & WIRE_FLAG_DEFLATED) != 0;
+        let payload = &wire[1..];
+        if is_deflated {
+            let raw = inflate_bounded(payload)?;
+            return decode_binary_v2(&raw);
+        }
+
+        return decode_binary_v2(payload);
+    }
+
+    let raw = inflate_bounded(&wire)?;
+    let version = *raw.first().ok_or("unexpected end of share payload")?;
+    match version {
+        FORMAT_VERSION_V1 => decode_binary_v1(&raw),
+        other => Err(format!("unsupported share version: {other}")),
+    }
+}
+
+fn inflate_bounded(input: &[u8]) -> Result<Vec<u8>, String> {
     let mut raw = Vec::new();
-    DeflateDecoder::new(compressed.as_slice())
+    DeflateDecoder::new(input)
         .take((MAX_DECOMPRESSED_BYTES + 1) as u64)
         .read_to_end(&mut raw)
         .map_err(|err| format!("deflate decode failed: {err}"))?;
@@ -130,12 +155,17 @@ pub fn decode_share(encoded: &str) -> Result<DecodedShareData, String> {
         ));
     }
 
-    let version = *raw.first().ok_or("unexpected end of share payload")?;
-    match version {
-        FORMAT_VERSION_V1 => decode_binary_v1(&raw),
-        FORMAT_VERSION_V2 => decode_binary_v2(&raw),
-        other => Err(format!("unsupported share version: {other}")),
-    }
+    Ok(raw)
+}
+
+fn deflate_bytes(raw: &[u8]) -> Result<Vec<u8>, String> {
+    let mut encoder = DeflateEncoder::new(Vec::new(), Compression::best());
+    encoder
+        .write_all(raw)
+        .map_err(|err| format!("deflate write failed: {err}"))?;
+    encoder
+        .finish()
+        .map_err(|err| format!("deflate finish failed: {err}"))
 }
 
 fn encode_profile(
@@ -146,16 +176,21 @@ fn encode_profile(
     precision: SharePrecision,
 ) -> Result<ShareEncodeResult, String> {
     let raw = encode_binary_v2(datasets, start_frame_offset, fps, layout, precision)?;
+    let deflated = deflate_bytes(&raw)?;
 
-    let mut encoder = DeflateEncoder::new(Vec::new(), Compression::best());
-    encoder
-        .write_all(&raw)
-        .map_err(|err| format!("deflate write failed: {err}"))?;
-    let compressed = encoder
-        .finish()
-        .map_err(|err| format!("deflate finish failed: {err}"))?;
+    let wire = if deflated.len() < raw.len() {
+        let mut buf = Vec::with_capacity(1 + deflated.len());
+        buf.push(WIRE_V2_PREFIX | WIRE_FLAG_DEFLATED);
+        buf.extend_from_slice(&deflated);
+        buf
+    } else {
+        let mut buf = Vec::with_capacity(1 + raw.len());
+        buf.push(WIRE_V2_PREFIX);
+        buf.extend_from_slice(&raw);
+        buf
+    };
 
-    let encoded = URL_SAFE_NO_PAD.encode(&compressed);
+    let encoded = URL_SAFE_NO_PAD.encode(&wire);
     let encoded_bytes = encoded.len();
     let fragment_bytes = FRAGMENT_PREFIX_BYTES + encoded_bytes;
     let allowed = fragment_bytes < MAX_SHARE_FRAGMENT_BYTES && encoded_bytes <= MAX_SHARE_ENCODED_BYTES;
@@ -169,7 +204,7 @@ fn encode_profile(
         encoded: allowed.then_some(encoded),
         fragment_bytes,
         encoded_bytes,
-        compressed_bytes: compressed.len(),
+        compressed_bytes: wire.len(),
         limit_bytes: MAX_SHARE_FRAGMENT_BYTES,
         max_error_by_metric: error_bounds(precision),
         reason,
@@ -224,7 +259,6 @@ fn encode_binary_v2(
     }
 
     let mut out = Vec::new();
-    out.push(FORMAT_VERSION_V2);
     out.push(flags);
 
     if start_frame_offset > 0 {
@@ -308,15 +342,35 @@ fn encode_datasets(
         out.extend_from_slice(&scale.to_le_bytes());
 
         if dataset.metric == MetricKind::Butteraugli {
+            let capture_ref = dataset.qnorm.is_some();
+            let three_norm_ref = encode_series_v2(
+                &dataset.primary,
+                scale,
+                Predictor::Avg12,
+                QuantDomain::Log1p,
+                capture_ref,
+                out,
+            );
             if let Some(qnorm) = &dataset.qnorm {
-                encode_series(qnorm, scale, out);
+                encode_cross_series_v2(qnorm, scale, QuantDomain::Log1p, &three_norm_ref, out);
             }
-            encode_series(&dataset.primary, scale, out);
             if let Some(inf_norm) = &dataset.inf_norm {
-                encode_series(inf_norm, scale, out);
+                encode_series_v2(inf_norm, scale, Predictor::Avg12, QuantDomain::Log1p, false, out);
             }
         } else {
-            encode_series(&dataset.primary, scale, out);
+            let predictor = match dataset.metric {
+                MetricKind::Ssimu2 => Predictor::Avg12,
+                MetricKind::Cvvdp => Predictor::D1,
+                MetricKind::Butteraugli => unreachable!(),
+            };
+            encode_series_v2(
+                &dataset.primary,
+                scale,
+                predictor,
+                QuantDomain::Linear,
+                false,
+                out,
+            );
         }
     }
 
@@ -458,51 +512,6 @@ fn encode_layout_v2(
     Ok(())
 }
 
-fn encode_series(series: &[f64], scale_recip: u16, out: &mut Vec<u8>) {
-    let has_nulls = series.iter().any(|value| !value.is_finite());
-    out.push(u8::from(has_nulls));
-
-    if has_nulls {
-        let start = out.len();
-        out.resize(start + series.len().div_ceil(8), 0);
-        for (index, &value) in series.iter().enumerate() {
-            if value.is_finite() {
-                out[start + (index >> 3)] |= 1u8 << (index & 7);
-            }
-        }
-    }
-
-    let scale = f64::from(scale_recip);
-    let quantize = |value: f64| {
-        (value * scale)
-            .round()
-            .clamp(-MAX_QUANTIZED_ABS, MAX_QUANTIZED_ABS) as i32
-    };
-    let first_q = if series[0].is_finite() {
-        quantize(series[0])
-    } else {
-        0
-    };
-    write_varint_u32(out, zigzag_encode(first_q));
-
-    if series.len() <= 1 {
-        return;
-    }
-
-    let mut prev = first_q;
-    let mut deltas = Vec::with_capacity(series.len() - 1);
-    for &value in &series[1..] {
-        if value.is_finite() {
-            let quantized = quantize(value);
-            deltas.push(quantized - prev);
-            prev = quantized;
-        } else {
-            deltas.push(0);
-        }
-    }
-    pack_pfor128_deltas(&deltas, out);
-}
-
 fn decode_precision(flags: u8) -> Result<SharePrecision, String> {
     match (flags >> 1) & 0x03 {
         0 => Ok(SharePrecision::High),
@@ -515,6 +524,7 @@ fn decode_precision(flags: u8) -> Result<SharePrecision, String> {
 fn decode_datasets(
     reader: &mut ByteReader<'_>,
     dataset_count: usize,
+    is_v2: bool,
 ) -> Result<Vec<ParsedDatasetData>, String> {
     let mut datasets = Vec::with_capacity(dataset_count);
     let mut total_samples = 0usize;
@@ -560,7 +570,11 @@ fn decode_datasets(
             return Err(format!("decoded samples exceed {MAX_TOTAL_SAMPLES}"));
         }
 
-        let (primary, qnorm, inf_norm) = decode_columns(reader, metric, mask, frame_count, scale)?;
+        let (primary, qnorm, inf_norm) = if is_v2 {
+            decode_columns_v2(reader, metric, mask, frame_count, scale)?
+        } else {
+            decode_columns_v1(reader, metric, mask, frame_count, scale)?
+        };
         datasets.push(ParsedDatasetData {
             name,
             metric,
@@ -582,11 +596,6 @@ fn decode_binary_v2(raw: &[u8]) -> Result<DecodedShareData, String> {
         bytes: raw,
         cursor: 0,
     };
-
-    let version = reader.read_u8()?;
-    if version != FORMAT_VERSION_V2 {
-        return Err(format!("unsupported share version: {version}"));
-    }
 
     let flags = reader.read_u8()?;
     if (flags & !V2_ALLOWED_FLAGS_MASK) != 0 {
@@ -627,7 +636,7 @@ fn decode_binary_v2(raw: &[u8]) -> Result<DecodedShareData, String> {
         return Err(format!("invalid dataset count: {dataset_count}"));
     }
 
-    let datasets = decode_datasets(&mut reader, dataset_count)?;
+    let datasets = decode_datasets(&mut reader, dataset_count, true)?;
 
     let layout = if has_layout {
         Some(decode_layout_v2(&mut reader, dataset_count)?)
@@ -672,7 +681,7 @@ fn decode_binary_v1(raw: &[u8]) -> Result<DecodedShareData, String> {
         return Err(format!("invalid dataset count: {dataset_count}"));
     }
 
-    let datasets = decode_datasets(&mut reader, dataset_count)?;
+    let datasets = decode_datasets(&mut reader, dataset_count, false)?;
 
     let layout = if has_layout {
         decode_layout_v1_as_v2(&mut reader, dataset_count)?
@@ -876,7 +885,7 @@ fn decode_layout_v1_as_v2(
 
 type DecodedColumns = (Vec<f64>, Option<Vec<f64>>, Option<Vec<f64>>);
 
-fn decode_columns(
+fn decode_columns_v1(
     reader: &mut ByteReader<'_>,
     metric: MetricKind,
     mask: u8,
@@ -884,74 +893,110 @@ fn decode_columns(
     scale: u16,
 ) -> Result<DecodedColumns, String> {
     if metric != MetricKind::Butteraugli {
-        let primary = decode_series(reader, frame_count, scale)?;
+        let primary = decode_series_v1(reader.bytes, &mut reader.cursor, frame_count, scale)?;
         return Ok((primary, None, None));
     }
 
     let col0 = ((mask & 0b001) != 0)
-        .then(|| decode_series(reader, frame_count, scale))
+        .then(|| decode_series_v1(reader.bytes, &mut reader.cursor, frame_count, scale))
         .transpose()?;
     let col1 = ((mask & 0b010) != 0)
-        .then(|| decode_series(reader, frame_count, scale))
+        .then(|| decode_series_v1(reader.bytes, &mut reader.cursor, frame_count, scale))
         .transpose()?;
     let col2 = ((mask & 0b100) != 0)
-        .then(|| decode_series(reader, frame_count, scale))
+        .then(|| decode_series_v1(reader.bytes, &mut reader.cursor, frame_count, scale))
         .transpose()?;
 
-    match (col1, col0, col2) {
+    assemble_butteraugli_columns(col1, col0, col2)
+}
+
+fn decode_columns_v2(
+    reader: &mut ByteReader<'_>,
+    metric: MetricKind,
+    mask: u8,
+    frame_count: usize,
+    scale: u16,
+) -> Result<DecodedColumns, String> {
+    if metric != MetricKind::Butteraugli {
+        let predictor = match metric {
+            MetricKind::Ssimu2 => Predictor::Avg12,
+            MetricKind::Cvvdp => Predictor::D1,
+            MetricKind::Butteraugli => unreachable!(),
+        };
+        let (primary, _) = decode_series_v2(
+            reader.bytes,
+            &mut reader.cursor,
+            frame_count,
+            scale,
+            predictor,
+            QuantDomain::Linear,
+            false,
+        )?;
+        return Ok((primary, None, None));
+    }
+
+    let has_qnorm = (mask & 0b001) != 0;
+    let has_three_norm = (mask & 0b010) != 0;
+    let has_inf_norm = (mask & 0b100) != 0;
+
+    let (col1, three_norm_ref) = if has_three_norm {
+        let (vals, refs) = decode_series_v2(
+            reader.bytes,
+            &mut reader.cursor,
+            frame_count,
+            scale,
+            Predictor::Avg12,
+            QuantDomain::Log1p,
+            has_qnorm,
+        )?;
+        (Some(vals), Some(refs))
+    } else {
+        (None, None)
+    };
+
+    let col0 = if has_qnorm {
+        let vals = decode_cross_series_v2(
+            reader.bytes,
+            &mut reader.cursor,
+            frame_count,
+            scale,
+            QuantDomain::Log1p,
+            three_norm_ref.as_deref(),
+        )?;
+        Some(vals)
+    } else {
+        None
+    };
+
+    let col2 = if has_inf_norm {
+        let (vals, _) = decode_series_v2(
+            reader.bytes,
+            &mut reader.cursor,
+            frame_count,
+            scale,
+            Predictor::Avg12,
+            QuantDomain::Log1p,
+            false,
+        )?;
+        Some(vals)
+    } else {
+        None
+    };
+
+    assemble_butteraugli_columns(col1, col0, col2)
+}
+
+fn assemble_butteraugli_columns(
+    three_norm: Option<Vec<f64>>,
+    qnorm: Option<Vec<f64>>,
+    inf_norm: Option<Vec<f64>>,
+) -> Result<DecodedColumns, String> {
+    match (three_norm, qnorm, inf_norm) {
         (Some(primary), qnorm, inf_norm) => Ok((primary, qnorm, inf_norm)),
         (None, Some(primary), inf_norm) => Ok((primary, None, inf_norm)),
         (None, None, Some(primary)) => Ok((primary, None, None)),
         (None, None, None) => Err(String::from("butteraugli dataset has no active columns")),
     }
-}
-
-fn decode_series(
-    reader: &mut ByteReader<'_>,
-    frame_count: usize,
-    scale_recip: u16,
-) -> Result<Vec<f64>, String> {
-    let has_nulls = reader.read_u8()?;
-    if has_nulls > 1 {
-        return Err(format!("invalid has_nulls flag: {has_nulls}"));
-    }
-
-    let bitmap = if has_nulls == 1 {
-        Some(reader.read_slice(frame_count.div_ceil(8))?)
-    } else {
-        None
-    };
-
-    let first_varint = read_varint_u32(reader.bytes, &mut reader.cursor)?;
-    let first_q = zigzag_decode(first_varint);
-    let deltas = if frame_count > 1 {
-        unpack_pfor128_deltas(reader.bytes, &mut reader.cursor, frame_count - 1)?
-    } else {
-        Vec::new()
-    };
-
-    let scale = f64::from(scale_recip);
-    let mut values = Vec::with_capacity(frame_count);
-    let mut acc = first_q;
-    let first_valid = bitmap.is_none_or(|bytes| (bytes[0] & 1) != 0);
-    values.push(
-        if first_valid {
-            f64::from(acc) / scale
-        } else {
-            f64::NAN
-        },
-    );
-
-    for (offset, delta) in deltas.into_iter().enumerate() {
-        acc = acc
-            .checked_add(delta)
-            .ok_or("quantized delta overflow during decode")?;
-        let idx = offset + 1;
-        let valid = bitmap.is_none_or(|bytes| (bytes[idx >> 3] & (1u8 << (idx & 7))) != 0);
-        values.push(if valid { f64::from(acc) / scale } else { f64::NAN });
-    }
-
-    Ok(values)
 }
 
 fn validate_column_mask(metric: MetricKind, mask: u8, qnorm_exp: u8) -> Result<(), String> {
@@ -990,17 +1035,17 @@ fn error_bounds(precision: SharePrecision) -> MetricErrorBounds {
         SharePrecision::High => MetricErrorBounds {
             ssimu2: 0.025,
             cvvdp: 0.0005,
-            butteraugli: 0.0025,
+            butteraugli: 0.0050,
         },
         SharePrecision::Balanced => MetricErrorBounds {
             ssimu2: 0.050,
             cvvdp: 0.0010,
-            butteraugli: 0.0050,
+            butteraugli: 0.0100,
         },
         SharePrecision::Compact => MetricErrorBounds {
             ssimu2: 0.125,
             cvvdp: 0.0025,
-            butteraugli: 0.0100,
+            butteraugli: 0.0200,
         },
     }
 }

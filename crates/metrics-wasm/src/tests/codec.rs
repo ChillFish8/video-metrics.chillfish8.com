@@ -7,9 +7,13 @@ use flate2::write::DeflateEncoder;
 
 use crate::bitpack::{
     PFOR_BLOCK_LEN,
+    RICE_BLOCK_LEN,
     pack_pfor128_deltas,
+    pack_rice64_deltas,
+    predict_avg12,
     read_varint_u32,
     unpack_pfor128_deltas,
+    unpack_rice64_deltas,
     write_varint_u32,
     zigzag_decode,
     zigzag_encode,
@@ -43,7 +47,24 @@ fn deflate_and_b64(raw: &[u8]) -> String {
     URL_SAFE_NO_PAD.encode(&compressed)
 }
 
-fn minimal_v2_dataset_bytes(frame_count: u32) -> Vec<u8> {
+fn encode_v2_raw_b64(body: &[u8]) -> String {
+    let mut wire = Vec::with_capacity(1 + body.len());
+    wire.push(0x06);
+    wire.extend_from_slice(body);
+    URL_SAFE_NO_PAD.encode(&wire)
+}
+
+fn encode_v2_deflated_b64(body: &[u8]) -> String {
+    let mut encoder = DeflateEncoder::new(Vec::new(), Compression::best());
+    encoder.write_all(body).expect("deflate write");
+    let compressed = encoder.finish().expect("deflate finish");
+    let mut wire = Vec::with_capacity(1 + compressed.len());
+    wire.push(0x07);
+    wire.extend_from_slice(&compressed);
+    URL_SAFE_NO_PAD.encode(&wire)
+}
+
+fn minimal_v1_dataset_bytes(frame_count: u32) -> Vec<u8> {
     let mut bytes = Vec::new();
     bytes.push(1);
     bytes.push(b'a');
@@ -57,6 +78,47 @@ fn minimal_v2_dataset_bytes(frame_count: u32) -> Vec<u8> {
         pack_pfor128_deltas(&deltas, &mut bytes);
     }
     bytes
+}
+
+fn minimal_v2_dataset_bytes(frame_count: u32) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    bytes.push(1);
+    bytes.push(b'a');
+    bytes.extend_from_slice(&[0, 0b001, 0]);
+    write_varint_u32(&mut bytes, frame_count);
+    bytes.extend_from_slice(&20u16.to_le_bytes());
+    bytes.push(0);
+    write_varint_u32(&mut bytes, 0);
+    if frame_count > 1 {
+        let deltas = vec![0i32; frame_count as usize - 1];
+        pack_rice64_deltas(&deltas, &mut bytes);
+    }
+    bytes
+}
+
+fn butteraugli_log_scale(precision: SharePrecision) -> f64 {
+    match precision {
+        SharePrecision::High => 200.0,
+        SharePrecision::Balanced => 100.0,
+        SharePrecision::Compact => 50.0,
+    }
+}
+
+fn assert_butteraugli_log_bound(original: f64, decoded: f64, precision: SharePrecision, nominal_bound: f64) {
+    let log_scale = butteraugli_log_scale(precision);
+    let clamped = original.max(0.0);
+    let max_err = (1.0 + clamped) * (0.5 / log_scale).exp_m1() + 1e-9;
+    let abs_err = (clamped - decoded).abs();
+    assert!(
+        abs_err <= max_err,
+        "butteraugli log error {abs_err} exceeded {max_err} for original={original}, decoded={decoded}"
+    );
+    if clamped <= 1.0 {
+        assert!(
+            abs_err <= nominal_bound + 1e-9,
+            "butteraugli error {abs_err} exceeded nominal bound {nominal_bound} at x={clamped}"
+        );
+    }
 }
 
 fn simple_dataset(name: &str, metric: MetricKind, frames: usize) -> CodecDataset {
@@ -312,14 +374,14 @@ fn codec_v2_round_trips_profiles_offset_fps_and_editor_layout() {
             }
             let dec_ba = &decoded.datasets[2];
             assert_eq!(dec_ba.qnorm_exp, 5);
-            for (a, b) in three_norm.iter().zip(&dec_ba.primary) {
-                assert!((a - b).abs() <= bounds.butteraugli + 1e-9);
+            for (&a, &b) in three_norm.iter().zip(&dec_ba.primary) {
+                assert_butteraugli_log_bound(a, b, precision, bounds.butteraugli);
             }
-            for (a, b) in qnorm.iter().zip(dec_ba.qnorm.as_ref().expect("qnorm")) {
-                assert!((a - b).abs() <= bounds.butteraugli + 1e-9);
+            for (&a, &b) in qnorm.iter().zip(dec_ba.qnorm.as_ref().expect("qnorm")) {
+                assert_butteraugli_log_bound(a, b, precision, bounds.butteraugli);
             }
-            for (a, b) in inf_norm.iter().zip(dec_ba.inf_norm.as_ref().expect("inf_norm")) {
-                assert!((a - b).abs() <= bounds.butteraugli + 1e-9);
+            for (&a, &b) in inf_norm.iter().zip(dec_ba.inf_norm.as_ref().expect("inf_norm")) {
+                assert_butteraugli_log_bound(a, b, precision, bounds.butteraugli);
             }
         }
     }
@@ -470,15 +532,16 @@ fn codec_rejects_mismatched_frame_counts_on_encode_v2_and_v1() {
     assert!(encode_share(&mismatched, 0, None, None, Some(SharePrecision::High)).is_err());
 
     // Crafted v2 with mismatched frame counts (10 vs 12)
-    let mut raw_v2 = vec![2u8, 0, 2];
+    let mut raw_v2 = vec![0u8, 2];
     raw_v2.extend_from_slice(&minimal_v2_dataset_bytes(10));
     raw_v2.extend_from_slice(&minimal_v2_dataset_bytes(12));
-    assert!(decode_share(&deflate_and_b64(&raw_v2)).is_err());
+    assert!(decode_share(&encode_v2_raw_b64(&raw_v2)).is_err());
+    assert!(decode_share(&encode_v2_deflated_b64(&raw_v2)).is_err());
 
     // Crafted v1 with mismatched frame counts (10 vs 12)
     let mut raw_v1 = vec![1u8, 0, 2];
-    raw_v1.extend_from_slice(&minimal_v2_dataset_bytes(10));
-    raw_v1.extend_from_slice(&minimal_v2_dataset_bytes(12));
+    raw_v1.extend_from_slice(&minimal_v1_dataset_bytes(10));
+    raw_v1.extend_from_slice(&minimal_v1_dataset_bytes(12));
     assert!(decode_share(&deflate_and_b64(&raw_v1)).is_err());
 }
 
@@ -495,8 +558,12 @@ fn codec_rejects_dos_and_malformed_payloads() {
     );
     assert!(decode_share(&bomb_b64).is_err());
 
+    let bomb_v2_b64 = encode_v2_deflated_b64(&bomb_raw);
+    assert!(bomb_v2_b64.len() < 8192);
+    assert!(decode_share(&bomb_v2_b64).is_err());
+
     // Sample budget bomb: 2 datasets x 300,000 all-zero frames = 600,000 > 500,000
-    let mut sample_bomb = vec![2u8, 0, 2];
+    let mut sample_bomb = vec![0u8, 2];
     for _ in 0..2 {
         sample_bomb.push(1);
         sample_bomb.push(b'a');
@@ -505,28 +572,26 @@ fn codec_rejects_dos_and_malformed_payloads() {
         sample_bomb.extend_from_slice(&20u16.to_le_bytes());
         sample_bomb.push(0);
         write_varint_u32(&mut sample_bomb, 0);
-        let blocks = (300_000usize - 1).div_ceil(PFOR_BLOCK_LEN);
-        for _ in 0..blocks {
-            sample_bomb.extend_from_slice(&[0, 0]);
-        }
+        let deltas = vec![0i32; 300_000 - 1];
+        pack_rice64_deltas(&deltas, &mut sample_bomb);
     }
-    assert!(decode_share(&deflate_and_b64(&sample_bomb)).is_err());
+    assert!(decode_share(&encode_v2_deflated_b64(&sample_bomb)).is_err());
 
     // quant_scale_recip == 0
-    let mut zero_scale = vec![2u8, 0, 1, 1, b'a', 0, 0b001, 0];
+    let mut zero_scale = vec![0u8, 1, 1, b'a', 0, 0b001, 0];
     write_varint_u32(&mut zero_scale, 1);
     zero_scale.extend_from_slice(&0u16.to_le_bytes());
     zero_scale.extend_from_slice(&[0, 0]);
-    assert!(decode_share(&deflate_and_b64(&zero_scale)).is_err());
+    assert!(decode_share(&encode_v2_raw_b64(&zero_scale)).is_err());
 
     // Delta accumulator i32 overflow on decode
-    let mut overflow_raw = vec![2u8, 0, 1, 1, b'a', 0, 0b001, 0];
+    let mut overflow_raw = vec![0u8, 1, 1, b'a', 0, 0b001, 0];
     write_varint_u32(&mut overflow_raw, 2);
     overflow_raw.extend_from_slice(&20u16.to_le_bytes());
     overflow_raw.push(0);
     write_varint_u32(&mut overflow_raw, zigzag_encode(i32::MAX));
-    pack_pfor128_deltas(&[1], &mut overflow_raw);
-    assert!(decode_share(&deflate_and_b64(&overflow_raw)).is_err());
+    pack_rice64_deltas(&[1], &mut overflow_raw);
+    assert!(decode_share(&encode_v2_raw_b64(&overflow_raw)).is_err());
 
     let valid_ds = vec![simple_dataset("clip", MetricKind::Ssimu2, 8)];
 
@@ -607,45 +672,45 @@ fn codec_rejects_dos_and_malformed_payloads() {
     assert!(encode_share(&valid_ds, 0, None, Some(&bad_analytics_idx), None).is_err());
 
     // Decode validation: reserved flag bit 0x20
-    let mut reserved_flags = vec![2u8, 0x20, 1];
+    let mut reserved_flags = vec![0x20u8, 1];
     reserved_flags.extend_from_slice(&minimal_v2_dataset_bytes(1));
-    assert!(decode_share(&deflate_and_b64(&reserved_flags)).is_err());
+    assert!(decode_share(&encode_v2_raw_b64(&reserved_flags)).is_err());
 
     // Decode validation: non-canonical has_start_frame_offset=1 with offset=0
-    let mut non_canon_offset = vec![2u8, 0x08];
+    let mut non_canon_offset = vec![0x08u8];
     write_varint_u32(&mut non_canon_offset, 0);
     non_canon_offset.push(1);
     non_canon_offset.extend_from_slice(&minimal_v2_dataset_bytes(1));
-    assert!(decode_share(&deflate_and_b64(&non_canon_offset)).is_err());
+    assert!(decode_share(&encode_v2_raw_b64(&non_canon_offset)).is_err());
 
     // Decode validation: start_frame_offset > MAX_START_FRAME_OFFSET
-    let mut huge_offset = vec![2u8, 0x08];
+    let mut huge_offset = vec![0x08u8];
     write_varint_u32(&mut huge_offset, (MAX_START_FRAME_OFFSET + 1) as u32);
     huge_offset.push(1);
     huge_offset.extend_from_slice(&minimal_v2_dataset_bytes(1));
-    assert!(decode_share(&deflate_and_b64(&huge_offset)).is_err());
+    assert!(decode_share(&encode_v2_raw_b64(&huge_offset)).is_err());
 
     // Decode validation: non-canonical has_fps=1 with fps_x1000=0
-    let mut zero_fps = vec![2u8, 0x10];
+    let mut zero_fps = vec![0x10u8];
     write_varint_u32(&mut zero_fps, 0);
     zero_fps.push(1);
     zero_fps.extend_from_slice(&minimal_v2_dataset_bytes(1));
-    assert!(decode_share(&deflate_and_b64(&zero_fps)).is_err());
+    assert!(decode_share(&encode_v2_raw_b64(&zero_fps)).is_err());
 
     // Decode validation: fps_x1000 > 1_000_000
-    let mut huge_fps = vec![2u8, 0x10];
+    let mut huge_fps = vec![0x10u8];
     write_varint_u32(&mut huge_fps, 1_000_001);
     huge_fps.push(1);
     huge_fps.extend_from_slice(&minimal_v2_dataset_bytes(1));
-    assert!(decode_share(&deflate_and_b64(&huge_fps)).is_err());
+    assert!(decode_share(&encode_v2_raw_b64(&huge_fps)).is_err());
 
     // Decode validation: invalid layout payloads
     let ds1 = minimal_v2_dataset_bytes(1);
     let make_v2_with_layout = |layout_bytes: &[u8]| {
-        let mut raw = vec![2u8, 0x01, 1];
+        let mut raw = vec![0x01u8, 1];
         raw.extend_from_slice(&ds1);
         raw.extend_from_slice(layout_bytes);
-        deflate_and_b64(&raw)
+        encode_v2_raw_b64(&raw)
     };
 
     // orientation = 2 (invalid)
@@ -711,8 +776,8 @@ fn codec_rejects_dos_and_malformed_payloads() {
 fn codec_decodes_legacy_v1_payloads_backwards_compatibly() {
     // Hand-constructed v1 payload with 2 datasets and 1 layout tab containing 2 tiles
     let mut raw_v1 = vec![1u8, 0b0000_0001, 2];
-    raw_v1.extend_from_slice(&minimal_v2_dataset_bytes(4));
-    raw_v1.extend_from_slice(&minimal_v2_dataset_bytes(4));
+    raw_v1.extend_from_slice(&minimal_v1_dataset_bytes(4));
+    raw_v1.extend_from_slice(&minimal_v1_dataset_bytes(4));
     // Layout: 1 tab titled "Main", 2 tiles: [0, 1] and [1]
     raw_v1.push(1);
     raw_v1.push(4);
@@ -750,7 +815,7 @@ fn codec_decodes_legacy_v1_payloads_backwards_compatibly() {
 
     // Hand-constructed v1 payload with a layout tab that has 0 tiles -> layout: None
     let mut raw_v1_empty = vec![1u8, 0b0000_0001, 1];
-    raw_v1_empty.extend_from_slice(&minimal_v2_dataset_bytes(2));
+    raw_v1_empty.extend_from_slice(&minimal_v1_dataset_bytes(2));
     raw_v1_empty.push(1);
     raw_v1_empty.push(5);
     raw_v1_empty.extend_from_slice(b"Empty");
@@ -791,5 +856,333 @@ fn codec_auto_downgrades_precision_to_fit_under_4096() {
         assert_eq!(decoded.precision, auto.precision);
     } else {
         assert!(auto.fragment_bytes < MAX_SHARE_FRAGMENT_BYTES || !auto.allowed);
+    }
+}
+
+#[test]
+fn rice64_round_trip_edge_cases_and_trailing_bytes() {
+    let cases: Vec<Vec<i32>> = vec![
+        vec![],
+        vec![0],
+        vec![0; RICE_BLOCK_LEN],
+        vec![0; RICE_BLOCK_LEN * 2 + 17],
+        {
+            let mut values = vec![0; RICE_BLOCK_LEN];
+            values[31] = 50_000;
+            values
+        },
+        (0..RICE_BLOCK_LEN)
+            .map(|idx| if idx % 2 == 0 { 0 } else { -1 })
+            .collect(),
+        vec![1_000_000_000, -1_000_000_000, 500_000_000, -500_000_000],
+        vec![i32::MIN, i32::MAX, 0, -1, 1],
+        (0..65).map(|idx| (idx % 7) - 3).collect(),
+        (0..193)
+            .map(|idx| if idx == 120 { 4096 } else { (idx % 11) - 5 })
+            .collect(),
+    ];
+
+    for residuals in cases {
+        let mut packed = Vec::new();
+        pack_rice64_deltas(&residuals, &mut packed);
+
+        let expected_end = packed.len();
+        packed.extend_from_slice(&[0xAB, 0xCD]);
+
+        let mut cursor = 0;
+        let decoded = unpack_rice64_deltas(&packed, &mut cursor, residuals.len()).expect("rice unpack");
+        assert_eq!(decoded, residuals);
+        assert_eq!(cursor, expected_end);
+    }
+
+    // Two all-zero 64-element blocks fit in a single byte (4 + 4 bits = 1 byte)
+    let mut zero_packed = Vec::new();
+    pack_rice64_deltas(&vec![0i32; RICE_BLOCK_LEN * 2], &mut zero_packed);
+    assert_eq!(zero_packed, vec![0xFF]);
+}
+
+#[test]
+fn rice64_rejects_adversarial_bitstreams() {
+    let bad_streams: Vec<(&str, Vec<u8>, usize)> = vec![
+        ("empty stream for non-zero count", vec![], 1),
+        ("truncated k=0 unary code", vec![0xF0], 1),
+        (
+            "unary code exceeding 31 ones",
+            vec![0xF0, 0xFF, 0xFF, 0xFF, 0xFF],
+            1,
+        ),
+        (
+            "truncated 32-bit escape payload",
+            vec![0xF0, 0xFF, 0xFF, 0xFF, 0x07, 0x12],
+            1,
+        ),
+        ("truncated remainder bits for k=14", vec![0x0E, 0x00], 1),
+        ("non-zero padding bits after k=15", vec![0x1F], 4),
+    ];
+
+    for (label, bytes, count) in bad_streams {
+        let mut cursor = 0;
+        let res = unpack_rice64_deltas(&bytes, &mut cursor, count);
+        assert!(res.is_err(), "expected Rice decode error for {label}");
+    }
+
+    // Log-domain dequantization overflow (q = 1_000_000_000 at scale=200 -> exp_m1 = inf)
+    let mut log_overflow = vec![0u8, 1, 1, b'b', 2, 0b010, 0];
+    write_varint_u32(&mut log_overflow, 1);
+    log_overflow.extend_from_slice(&200u16.to_le_bytes());
+    log_overflow.push(0);
+    write_varint_u32(&mut log_overflow, zigzag_encode(1_000_000_000));
+    assert!(decode_share(&encode_v2_raw_b64(&log_overflow)).is_err());
+}
+
+#[test]
+fn predict_avg12_handles_extremes_without_overflow() {
+    assert_eq!(predict_avg12(10, 20), 15);
+    assert_eq!(predict_avg12(10, 11), 10);
+    assert_eq!(predict_avg12(-10, -11), -11);
+    assert_eq!(predict_avg12(i32::MAX, i32::MAX), i32::MAX);
+    assert_eq!(predict_avg12(i32::MIN, i32::MIN), i32::MIN);
+    assert_eq!(predict_avg12(i32::MAX, i32::MIN), -1);
+}
+
+#[test]
+fn butteraugli_cross_column_nan_fallback_and_log_bounds() {
+    let three_norm = vec![
+        f64::NAN,
+        0.82,
+        f64::NAN,
+        f64::NAN,
+        1.15,
+        0.95,
+        2.40,
+        f64::NAN,
+        0.60,
+        -0.05,
+    ];
+    let qnorm = vec![0.55, 0.61, 0.72, f64::NAN, 0.92, f64::NAN, 1.85, 0.48, 0.44, 0.10];
+    let inf_norm = vec![
+        2.10,
+        f64::NAN,
+        19.85,
+        4.50,
+        3.20,
+        2.80,
+        15.00,
+        f64::NAN,
+        1.40,
+        0.00,
+    ];
+
+    let ds = vec![CodecDataset {
+        name: String::from("ba_nans"),
+        metric: MetricKind::Butteraugli,
+        qnorm_exp: 5,
+        primary: three_norm.clone(),
+        qnorm: Some(qnorm.clone()),
+        inf_norm: Some(inf_norm.clone()),
+    }];
+
+    for precision in [
+        SharePrecision::High,
+        SharePrecision::Balanced,
+        SharePrecision::Compact,
+    ] {
+        let encoded = encode_share(&ds, 0, None, None, Some(precision)).expect("encode ba nans");
+        assert!(encoded.allowed);
+        let decoded = decode_share(encoded.encoded.as_deref().expect("token")).expect("decode ba nans");
+        let dec = &decoded.datasets[0];
+        let dec_qnorm = dec.qnorm.as_ref().expect("decoded qnorm");
+        let dec_inf = dec.inf_norm.as_ref().expect("decoded inf_norm");
+
+        for idx in 0..three_norm.len() {
+            if three_norm[idx].is_nan() {
+                assert!(dec.primary[idx].is_nan());
+            } else {
+                assert_butteraugli_log_bound(
+                    three_norm[idx],
+                    dec.primary[idx],
+                    precision,
+                    encoded.max_error_by_metric.butteraugli,
+                );
+            }
+
+            if qnorm[idx].is_nan() {
+                assert!(dec_qnorm[idx].is_nan());
+            } else {
+                assert_butteraugli_log_bound(
+                    qnorm[idx],
+                    dec_qnorm[idx],
+                    precision,
+                    encoded.max_error_by_metric.butteraugli,
+                );
+            }
+
+            if inf_norm[idx].is_nan() {
+                assert!(dec_inf[idx].is_nan());
+            } else {
+                assert_butteraugli_log_bound(
+                    inf_norm[idx],
+                    dec_inf[idx],
+                    precision,
+                    encoded.max_error_by_metric.butteraugli,
+                );
+            }
+        }
+    }
+
+    // All-NaN 3-norm with finite qnorm falls back cleanly to d1(q_qnorm)
+    let all_nan_primary = vec![CodecDataset {
+        name: String::from("ba_all_nan_primary"),
+        metric: MetricKind::Butteraugli,
+        qnorm_exp: 5,
+        primary: vec![f64::NAN; 16],
+        qnorm: Some((0..16).map(|idx| 0.3 + idx as f64 * 0.04).collect()),
+        inf_norm: None,
+    }];
+    let encoded = encode_share(&all_nan_primary, 0, None, None, Some(SharePrecision::High)).expect("encode");
+    let decoded = decode_share(encoded.encoded.as_deref().expect("token")).expect("decode");
+    assert!(decoded.datasets[0].primary.iter().all(|v| v.is_nan()));
+    let dec_qnorm = decoded.datasets[0].qnorm.as_ref().expect("qnorm");
+    for (idx, &val) in dec_qnorm.iter().enumerate() {
+        assert_butteraugli_log_bound(
+            0.3 + idx as f64 * 0.04,
+            val,
+            SharePrecision::High,
+            encoded.max_error_by_metric.butteraugli,
+        );
+    }
+}
+
+#[test]
+fn v2_deflated_flag_selects_smaller_framing() {
+    // Sparse CVVDP (mostly constant) should benefit from DEFLATE (wire[0] == 0x07)
+    let sparse_cvvdp = vec![CodecDataset {
+        name: String::from("clip_cvvdp_sparse"),
+        metric: MetricKind::Cvvdp,
+        qnorm_exp: 0,
+        primary: (0..4000).map(|idx| 9.95 - (idx / 500) as f64 * 0.002).collect(),
+        qnorm: None,
+        inf_norm: None,
+    }];
+    let sparse_res = encode_share(&sparse_cvvdp, 0, None, None, Some(SharePrecision::High)).expect("sparse");
+    let sparse_token = sparse_res.encoded.as_deref().expect("sparse token");
+    let sparse_wire = URL_SAFE_NO_PAD.decode(sparse_token).expect("b64");
+    assert_eq!(
+        sparse_wire[0], 0x07,
+        "expected sparse CVVDP to use deflated framing"
+    );
+    let sparse_dec = decode_share(sparse_token).expect("decode sparse");
+    assert_eq!(sparse_dec.datasets[0].frame_count, 4000);
+
+    // Dense Rice SSIMU2 should skip DEFLATE overhead (wire[0] == 0x06)
+    let mut rng = 0x55AA_1234_9876_FEDC_u64;
+    let mut next_jitter = || {
+        rng = rng.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+        let centered = ((rng >> 48) as i32 % 41) - 20;
+        f64::from(centered) * 0.05
+    };
+    let dense_ssimu2 = vec![CodecDataset {
+        name: String::from("s"),
+        metric: MetricKind::Ssimu2,
+        qnorm_exp: 0,
+        primary: (0..1200)
+            .map(|idx| {
+                let b_osc = if idx % 2 == 0 { 0.35 } else { -0.35 };
+                85.0 + b_osc + next_jitter()
+            })
+            .collect(),
+        qnorm: None,
+        inf_norm: None,
+    }];
+    let dense_res = encode_share(&dense_ssimu2, 0, None, None, Some(SharePrecision::High)).expect("dense");
+    let dense_token = dense_res.encoded.as_deref().expect("dense token");
+    let dense_wire = URL_SAFE_NO_PAD.decode(dense_token).expect("b64");
+    assert_eq!(dense_wire[0], 0x06, "expected dense Rice SSIMU2 to skip DEFLATE");
+    let dense_dec = decode_share(dense_token).expect("decode dense");
+    assert_eq!(dense_dec.datasets[0].frame_count, 1200);
+}
+
+#[test]
+fn v2_compression_fits_5000f_ssimu2_compact_and_2000f_butteraugli_balanced() {
+    // 5,000f oscillatory SSIMU2 (B-frame oscillation + smooth scene drift + noise)
+    let mut rng = 0x9E37_79B9_7F4A_7C15_u64;
+    let mut next_unit = || {
+        rng = rng.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+        let bits = (rng >> 33) as f64 / f64::from(u32::MAX >> 1);
+        bits * 2.0 - 1.0
+    };
+
+    let ssimu2_5k: Vec<f64> = (0..5_000)
+        .map(|idx| {
+            let drift = 85.0 + (idx as f64 * 0.008).sin() * 4.0;
+            let b_frame = if idx % 2 == 0 { 0.45 } else { -0.45 };
+            let noise = next_unit() * 0.35;
+            drift + b_frame + noise
+        })
+        .collect();
+    let ssimu2_ds = vec![CodecDataset {
+        name: String::from("ssimu2_5k"),
+        metric: MetricKind::Ssimu2,
+        qnorm_exp: 0,
+        primary: ssimu2_5k.clone(),
+        qnorm: None,
+        inf_norm: None,
+    }];
+
+    let ssimu2_res =
+        encode_share(&ssimu2_ds, 0, None, None, Some(SharePrecision::Compact)).expect("encode 5k ssimu2");
+    assert!(
+        ssimu2_res.allowed && ssimu2_res.fragment_bytes < MAX_SHARE_FRAGMENT_BYTES,
+        "expected 5,000f SSIMU2 Compact < 4096 B, got {} B",
+        ssimu2_res.fragment_bytes
+    );
+    let ssimu2_dec = decode_share(ssimu2_res.encoded.as_deref().expect("token")).expect("decode 5k");
+    for (&orig, &dec) in ssimu2_5k.iter().zip(&ssimu2_dec.datasets[0].primary) {
+        assert!((orig - dec).abs() <= ssimu2_res.max_error_by_metric.ssimu2 + 1e-9);
+    }
+
+    // 2,000f correlated 3-column Butteraugli
+    let mut three_norm = Vec::with_capacity(2_000);
+    let mut qnorm = Vec::with_capacity(2_000);
+    let mut inf_norm = Vec::with_capacity(2_000);
+    for idx in 0..2_000 {
+        let base = 0.85 + (idx as f64 * 0.015).sin() * 0.35 + next_unit() * 0.015;
+        let b_osc = if idx % 2 == 0 { 0.02 } else { -0.02 };
+        let t = (base + b_osc).max(0.01);
+        let q = (t * 0.82 + next_unit() * 0.004).max(0.01);
+        let inf_osc = if idx % 2 == 0 { 0.18 } else { -0.18 };
+        let inf = (2.8 + (idx as f64 * 0.015).cos() * 1.1 + inf_osc + next_unit() * 0.08).max(0.02);
+        three_norm.push(t);
+        qnorm.push(q);
+        inf_norm.push(inf);
+    }
+
+    let ba_ds = vec![CodecDataset {
+        name: String::from("butter_2k"),
+        metric: MetricKind::Butteraugli,
+        qnorm_exp: 5,
+        primary: three_norm.clone(),
+        qnorm: Some(qnorm.clone()),
+        inf_norm: Some(inf_norm.clone()),
+    }];
+
+    for precision in [SharePrecision::Balanced, SharePrecision::Compact] {
+        let ba_res = encode_share(&ba_ds, 0, None, None, Some(precision)).expect("encode 2k butter");
+        assert!(
+            ba_res.allowed && ba_res.fragment_bytes < MAX_SHARE_FRAGMENT_BYTES,
+            "expected 2,000f 3-col Butteraugli {precision:?} < 4096 B, got {} B",
+            ba_res.fragment_bytes
+        );
+        let ba_dec = decode_share(ba_res.encoded.as_deref().expect("token")).expect("decode 2k butter");
+        let dec = &ba_dec.datasets[0];
+        for (&orig, &val) in three_norm.iter().zip(&dec.primary) {
+            assert_butteraugli_log_bound(orig, val, precision, ba_res.max_error_by_metric.butteraugli);
+        }
+        for (&orig, &val) in qnorm.iter().zip(dec.qnorm.as_ref().expect("qnorm")) {
+            assert_butteraugli_log_bound(orig, val, precision, ba_res.max_error_by_metric.butteraugli);
+        }
+        for (&orig, &val) in inf_norm.iter().zip(dec.inf_norm.as_ref().expect("inf_norm")) {
+            assert_butteraugli_log_bound(orig, val, precision, ba_res.max_error_by_metric.butteraugli);
+        }
     }
 }
