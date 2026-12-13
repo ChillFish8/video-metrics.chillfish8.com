@@ -7,6 +7,7 @@ import {
   deleteSavedSession,
   estimateSnapshotBytes,
   formatSessionBytes,
+  formatSmartTimestamp,
   getStoragePersistenceStatus,
   isSessionsStorageAvailable,
   listSavedSessions,
@@ -285,12 +286,16 @@ describe('sessionsDb', () => {
     );
 
     expect(saved.name).toBe('Encode Comparison');
+    expect(saved.createdAt).toBe(1_700_000_000_000);
+    expect(saved.lastUsedAt).toBe(1_700_000_000_000);
     expect(saved.datasetCount).toBe(2);
     expect(saved.frameCount).toBe(4);
     expect(saved.approxBytes).toBe(estimateSnapshotBytes(snapshot));
 
-    const loaded = await loadSavedSession(saved.id, adapter);
+    const loaded = await loadSavedSession(saved.id, adapter, 1_700_000_005_000);
     expect(loaded).not.toBeNull();
+    expect(loaded?.createdAt).toBe(1_700_000_000_000);
+    expect(loaded?.lastUsedAt).toBe(1_700_000_005_000);
     expect(loaded?.snapshot.startFrameOffset).toBe(120);
     expect(loaded?.snapshot.windowStart).toBe(1);
     expect(loaded?.snapshot.windowEnd).toBe(3);
@@ -330,15 +335,70 @@ describe('sessionsDb', () => {
       adapter,
     );
     expect(overwritten.id).toBe(first.id);
+    expect(overwritten.createdAt).toBe(1_000);
+    expect(overwritten.lastUsedAt).toBe(3_000);
+    expect(overwritten.savedAt).toBe(3_000);
 
     const afterOverwrite = await listSavedSessions(adapter);
     expect(afterOverwrite.map((item) => item.id)).toEqual([first.id, second.id]);
     expect(afterOverwrite[0].name).toBe('Older run (updated)');
+    expect(afterOverwrite[0].createdAt).toBe(1_000);
+    expect(afterOverwrite[0].lastUsedAt).toBe(3_000);
+
+    // Loading the second session updates its lastUsedAt and moves it to the top of the list.
+    const loadedSecond = await loadSavedSession(second.id, adapter, 5_000);
+    expect(loadedSecond?.createdAt).toBe(2_000);
+    expect(loadedSecond?.lastUsedAt).toBe(5_000);
+    expect(loadedSecond?.savedAt).toBe(2_000);
+
+    const afterLoad = await listSavedSessions(adapter);
+    expect(afterLoad.map((item) => item.id)).toEqual([second.id, first.id]);
+    expect(afterLoad[0].lastUsedAt).toBe(5_000);
+    expect(afterLoad[0].createdAt).toBe(2_000);
 
     await deleteSavedSession(second.id, adapter);
     const afterDelete = await listSavedSessions(adapter);
     expect(afterDelete.map((item) => item.id)).toEqual([first.id]);
     expect(await loadSavedSession(second.id, adapter)).toBeNull();
+  });
+
+  it('falls back to savedAt for legacy IndexedDB records missing createdAt and lastUsedAt', async () => {
+    const idbFactory = createMockIdbFactory();
+    const adapter = createIndexedDbSessionsAdapter(idbFactory);
+    const snapshot = makeRichSnapshot();
+
+    const meta = await saveWorkspaceSession({ name: 'Legacy Session', snapshot, now: 10_000 }, adapter);
+
+    // Simulate a pre-existing legacy metadata row without createdAt / lastUsedAt.
+    const dbReq = idbFactory.open('video-metrics-sessions', 1);
+    await new Promise<void>((resolve) => {
+      dbReq.onsuccess = () => {
+        const db = dbReq.result;
+        const tx = db.transaction('sessions_meta', 'readwrite');
+        tx.objectStore('sessions_meta').put({
+          id: meta.id,
+          name: meta.name,
+          savedAt: 10_000,
+          datasetCount: meta.datasetCount,
+          frameCount: meta.frameCount,
+          approxBytes: meta.approxBytes,
+        });
+        tx.oncomplete = () => resolve();
+      };
+    });
+
+    const listed = await listSavedSessions(adapter);
+    expect(listed).toHaveLength(1);
+    expect(listed[0].createdAt).toBe(10_000);
+    expect(listed[0].lastUsedAt).toBe(10_000);
+
+    const loaded = await loadSavedSession(meta.id, adapter, 25_000);
+    expect(loaded?.createdAt).toBe(10_000);
+    expect(loaded?.lastUsedAt).toBe(25_000);
+
+    const afterLoad = await listSavedSessions(adapter);
+    expect(afterLoad[0].createdAt).toBe(10_000);
+    expect(afterLoad[0].lastUsedAt).toBe(25_000);
   });
 
   it('round-trips through IndexedDB adapter using a mock IDBFactory', async () => {
@@ -391,6 +451,67 @@ describe('sessionsDb', () => {
     expect(formatSessionBytes(512)).toBe('512 B');
     expect(formatSessionBytes(2048)).toBe('2.0 KB');
     expect(formatSessionBytes(1_572_864)).toBe('1.50 MB');
+  });
+
+  it('formats smart timestamps across all age buckets with full tooltip strings', () => {
+    const now = new Date(2026, 11, 13, 21, 46, 0).getTime();
+
+    const invalid = formatSmartTimestamp(Number.NaN, now);
+    expect(invalid).toEqual({ label: '', full: '' });
+
+    const secondsAgo = formatSmartTimestamp(now - 30_000, now);
+    expect(secondsAgo.label).toBe('just now');
+    expect(secondsAgo.full.length).toBeGreaterThan(0);
+
+    const minutesAgo = formatSmartTimestamp(now - 12 * 60_000, now);
+    expect(minutesAgo.label).toBe('12 min ago');
+    expect(minutesAgo.full.length).toBeGreaterThan(0);
+
+    const oneHourAgo = formatSmartTimestamp(now - 60 * 60_000, now);
+    expect(oneHourAgo.label).toBe('1 hr ago');
+
+    const fiveHoursAgo = formatSmartTimestamp(now - 5 * 3_600_000, now);
+    expect(fiveHoursAgo.label).toBe('5 hrs ago');
+
+    const threeDaysAgoTs = now - 3 * 86_400_000;
+    const threeDaysAgo = formatSmartTimestamp(threeDaysAgoTs, now);
+    const threeDaysExpected = new Date(threeDaysAgoTs).toLocaleString(undefined, {
+      weekday: 'short',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+    expect(threeDaysAgo.label).toBe(threeDaysExpected);
+
+    const fifteenDaysAgoTs = now - 15 * 86_400_000;
+    const fifteenDaysAgo = formatSmartTimestamp(fifteenDaysAgoTs, now);
+    const fifteenDaysExpected = new Date(fifteenDaysAgoTs).toLocaleString(undefined, {
+      month: 'short',
+      day: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+    expect(fifteenDaysAgo.label).toBe(fifteenDaysExpected);
+
+    const sameYearOldTs = new Date(2026, 2, 10, 14, 30, 0).getTime();
+    const sameYearOld = formatSmartTimestamp(sameYearOldTs, now);
+    const sameYearExpected = new Date(sameYearOldTs).toLocaleDateString(undefined, {
+      month: 'short',
+      day: 'numeric',
+    });
+    expect(sameYearOld.label).toBe(sameYearExpected);
+    expect(sameYearOld.label).not.toContain('2026');
+    expect(sameYearOld.full).toContain('2026');
+
+    const prevYearOldTs = new Date(2025, 11, 13, 9, 15, 0).getTime();
+    const prevYearOld = formatSmartTimestamp(prevYearOldTs, now);
+    const prevYearExpected = new Date(prevYearOldTs).toLocaleDateString(undefined, {
+      year: 'numeric',
+      month: 'short',
+      day: 'numeric',
+    });
+    expect(prevYearOld.label).toBe(prevYearExpected);
+    expect(prevYearOld.label).toContain('2025');
+    expect(prevYearOld.full).toContain('2025');
   });
 
   it('requests persistent storage once per page load when saving sessions', async () => {

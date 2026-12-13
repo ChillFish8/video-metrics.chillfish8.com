@@ -1,11 +1,12 @@
 <script lang="ts">
   import { Bookmark, FolderOpen, Trash2, X } from '@lucide/svelte';
 
-  import { formatSessionBytes, formatSessionTimestamp, type SavedSessionMetadata } from '../storage/sessionsDb';
+  import { formatSmartTimestamp, type SavedSessionMetadata } from '../storage/sessionsDb';
   import Badge from '../ui/Badge.svelte';
   import Banner from '../ui/Banner.svelte';
   import Button from '../ui/Button.svelte';
   import IconButton from '../ui/IconButton.svelte';
+  import Tooltip from '../ui/Tooltip.svelte';
   import DropZone from './DropZone.svelte';
   import UsageExamples from './UsageExamples.svelte';
 
@@ -75,17 +76,22 @@
 
       <div class="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
         {#each savedSessions as session (session.id)}
+          {@const created = formatSmartTimestamp(session.createdAt ?? session.savedAt)}
+          {@const lastUsed = formatSmartTimestamp(session.lastUsedAt ?? session.savedAt)}
           <div
             data-landing-session-item={session.id}
             class="flex items-center justify-between gap-3 rounded-md border border-rule bg-raised px-3 py-2.5"
           >
             <div class="min-w-0 flex-1">
               <div class="truncate text-xs font-medium text-fg" title={session.name}>{session.name}</div>
-              <div class="mt-0.5 truncate font-data text-[10px] text-hint">
-                {session.datasetCount}
-                {session.datasetCount === 1 ? 'dataset' : 'datasets'} · {session.frameCount}f · {formatSessionBytes(
-                  session.approxBytes,
-                )} · {formatSessionTimestamp(session.savedAt)}
+              <div class="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 font-data text-[10px] text-hint">
+                <Tooltip text={`Created ${created.full}`} side="top">
+                  <span data-session-created={session.id} title={created.full}>Created {created.label}</span>
+                </Tooltip>
+                <span aria-hidden="true">·</span>
+                <Tooltip text={`Last used ${lastUsed.full}`} side="top">
+                  <span data-session-last-used={session.id} title={lastUsed.full}>Last used {lastUsed.label}</span>
+                </Tooltip>
               </div>
             </div>
 

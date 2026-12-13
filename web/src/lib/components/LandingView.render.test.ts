@@ -3,6 +3,7 @@ import { createRawSnippet, flushSync, mount, tick, unmount, type Component } fro
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { generateSampleDatasets } from '../sampleData';
+import { formatSmartTimestamp } from '../storage/sessionsDb';
 import HeaderBar from './HeaderBar.svelte';
 import LandingView from './LandingView.svelte';
 import { FFVSHIP_EXAMPLES } from './UsageExamples.svelte';
@@ -175,9 +176,15 @@ describe('LandingView', () => {
     expect(onDismissError).toHaveBeenCalledTimes(1);
   });
 
-  it('hides saved sessions section when empty and renders resume/delete controls when sessions exist', () => {
+  it('hides saved sessions section when empty and renders clean created/last-used timestamps with controls', () => {
     const emptyContainer = render(LandingView, { onFiles: vi.fn(), savedSessions: [] });
     expect(emptyContainer.querySelector('[data-saved-sessions]')).toBeNull();
+
+    const now = Date.now();
+    const createdAtOne = now - 3 * 3_600_000;
+    const lastUsedAtOne = now - 5 * 60_000;
+    const createdAtTwo = now - 45 * 86_400_000;
+    const lastUsedAtTwo = now - 20_000;
 
     const onLoadSession = vi.fn();
     const onDeleteSession = vi.fn();
@@ -185,7 +192,9 @@ describe('LandingView', () => {
       {
         id: 'sess-1',
         name: 'AV1 CRF 28 Sweep',
-        savedAt: 1_700_000_000_000,
+        savedAt: createdAtOne,
+        createdAt: createdAtOne,
+        lastUsedAt: lastUsedAtOne,
         datasetCount: 2,
         frameCount: 480,
         approxBytes: 12_288,
@@ -193,7 +202,9 @@ describe('LandingView', () => {
       {
         id: 'sess-2',
         name: 'Single Clip Check',
-        savedAt: 1_700_000_100_000,
+        savedAt: createdAtTwo,
+        createdAt: createdAtTwo,
+        lastUsedAt: lastUsedAtTwo,
         datasetCount: 1,
         frameCount: 240,
         approxBytes: 2_048,
@@ -212,10 +223,27 @@ describe('LandingView', () => {
     const normalizedText = section?.textContent?.replace(/\s+/g, ' ').trim();
     expect(normalizedText).toContain('Saved Sessions');
     expect(normalizedText).toContain('AV1 CRF 28 Sweep');
-    expect(normalizedText).toContain('2 datasets');
-    expect(normalizedText).toContain('480f');
-    expect(normalizedText).toContain('12.0 KB');
-    expect(normalizedText).toContain('1 dataset');
+    expect(normalizedText).toContain('Single Clip Check');
+
+    // Old metadata clutter must not appear on the landing page.
+    expect(normalizedText).not.toContain('2 datasets');
+    expect(normalizedText).not.toContain('480f');
+    expect(normalizedText).not.toContain('12.0 KB');
+    expect(normalizedText).not.toContain('1 dataset');
+
+    const createdElOne = section?.querySelector('[data-session-created="sess-1"]');
+    const lastUsedElOne = section?.querySelector('[data-session-last-used="sess-1"]');
+    expect(createdElOne?.textContent?.trim()).toBe(`Created ${formatSmartTimestamp(createdAtOne, now).label}`);
+    expect(createdElOne?.getAttribute('title')).toBe(formatSmartTimestamp(createdAtOne, now).full);
+    expect(lastUsedElOne?.textContent?.trim()).toBe(`Last used ${formatSmartTimestamp(lastUsedAtOne, now).label}`);
+    expect(lastUsedElOne?.getAttribute('title')).toBe(formatSmartTimestamp(lastUsedAtOne, now).full);
+
+    const createdElTwo = section?.querySelector('[data-session-created="sess-2"]');
+    const lastUsedElTwo = section?.querySelector('[data-session-last-used="sess-2"]');
+    expect(createdElTwo?.textContent?.trim()).toBe(`Created ${formatSmartTimestamp(createdAtTwo, now).label}`);
+    expect(createdElTwo?.getAttribute('title')).toBe(formatSmartTimestamp(createdAtTwo, now).full);
+    expect(lastUsedElTwo?.textContent?.trim()).toBe('Last used just now');
+    expect(lastUsedElTwo?.getAttribute('title')).toBe(formatSmartTimestamp(lastUsedAtTwo, now).full);
 
     const resumeButton = section?.querySelector('[data-resume-session="sess-1"]') as HTMLButtonElement | null;
     expect(resumeButton).not.toBeNull();

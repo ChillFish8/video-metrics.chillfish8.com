@@ -45,6 +45,8 @@ export interface SavedSessionMetadata {
   id: string;
   name: string;
   savedAt: number;
+  createdAt: number;
+  lastUsedAt: number;
   datasetCount: number;
   frameCount: number;
   approxBytes: number;
@@ -312,6 +314,83 @@ export function formatSessionBytes(bytes: number): string {
   return `${megabytes.toFixed(2)} MB`;
 }
 
+export interface SmartTimestamp {
+  label: string;
+  full: string;
+}
+
+const MS_PER_MINUTE = 60_000;
+const MS_PER_HOUR = 3_600_000;
+const MS_PER_DAY = 86_400_000;
+
+export function formatSmartTimestamp(timestampMs: number, nowMs: number = Date.now()): SmartTimestamp {
+  const date = new Date(timestampMs);
+  if (!Number.isFinite(timestampMs) || Number.isNaN(date.getTime())) {
+    return { label: '', full: '' };
+  }
+
+  const full = date.toLocaleString(undefined, {
+    year: 'numeric',
+    month: 'short',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+  });
+
+  const resolvedNow = Number.isFinite(nowMs) ? nowMs : Date.now();
+  const diffMs = resolvedNow - timestampMs;
+
+  if (diffMs > -MS_PER_MINUTE && diffMs < MS_PER_MINUTE) {
+    return { label: 'just now', full };
+  }
+
+  if (diffMs >= MS_PER_MINUTE && diffMs < MS_PER_HOUR) {
+    const minutes = Math.floor(diffMs / MS_PER_MINUTE);
+    return { label: `${minutes} min ago`, full };
+  }
+
+  if (diffMs >= MS_PER_HOUR && diffMs < MS_PER_DAY) {
+    const hours = Math.floor(diffMs / MS_PER_HOUR);
+    const label = hours === 1 ? '1 hr ago' : `${hours} hrs ago`;
+    return { label, full };
+  }
+
+  if (diffMs >= MS_PER_DAY && diffMs < 7 * MS_PER_DAY) {
+    const label = date.toLocaleString(undefined, {
+      weekday: 'short',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+    return { label, full };
+  }
+
+  if (diffMs >= 7 * MS_PER_DAY && diffMs < 30 * MS_PER_DAY) {
+    const label = date.toLocaleString(undefined, {
+      month: 'short',
+      day: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+    return { label, full };
+  }
+
+  const nowDate = new Date(resolvedNow);
+  const sameYear = date.getFullYear() === nowDate.getFullYear();
+  const label = sameYear
+    ? date.toLocaleDateString(undefined, {
+        month: 'short',
+        day: 'numeric',
+      })
+    : date.toLocaleDateString(undefined, {
+        year: 'numeric',
+        month: 'short',
+        day: 'numeric',
+      });
+
+  return { label, full };
+}
+
 export function formatSessionTimestamp(timestampMs: number): string {
   const date = new Date(timestampMs);
   if (Number.isNaN(date.getTime())) {
@@ -326,6 +405,29 @@ export function formatSessionTimestamp(timestampMs: number): string {
   });
 }
 
+type StoredSessionMetadata = Omit<SavedSessionMetadata, 'createdAt' | 'lastUsedAt'> & {
+  createdAt?: number;
+  lastUsedAt?: number;
+};
+
+function normalizeSessionMetadata(meta: StoredSessionMetadata): SavedSessionMetadata {
+  const fallback = meta.savedAt;
+  const createdAt = typeof meta.createdAt === 'number' && Number.isFinite(meta.createdAt) ? meta.createdAt : fallback;
+  const lastUsedAt =
+    typeof meta.lastUsedAt === 'number' && Number.isFinite(meta.lastUsedAt) ? meta.lastUsedAt : fallback;
+
+  return {
+    id: meta.id,
+    name: meta.name,
+    savedAt: meta.savedAt,
+    createdAt,
+    lastUsedAt,
+    datasetCount: meta.datasetCount,
+    frameCount: meta.frameCount,
+    approxBytes: meta.approxBytes,
+  };
+}
+
 function generateSessionId(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
     return crypto.randomUUID();
@@ -336,7 +438,13 @@ function generateSessionId(): string {
 }
 
 function sortMetadataNewestFirst(items: SavedSessionMetadata[]): SavedSessionMetadata[] {
-  return items.slice().sort((left, right) => right.savedAt - left.savedAt);
+  return items.slice().sort((left, right) => {
+    if (right.lastUsedAt !== left.lastUsedAt) {
+      return right.lastUsedAt - left.lastUsedAt;
+    }
+
+    return right.savedAt - left.savedAt;
+  });
 }
 
 function resolveDefaultIdbFactory(): IDBFactory | null {
@@ -443,8 +551,9 @@ export function createIndexedDbSessionsAdapter(idbFactory?: IDBFactory | null): 
         database = await openSessionsDatabase(factory);
         const transaction = database.transaction(SESSIONS_META_STORE, 'readonly');
         const store = transaction.objectStore(SESSIONS_META_STORE);
-        const rows = await runRequest<SavedSessionMetadata[]>(store.getAll());
-        return sortMetadataNewestFirst(rows);
+        const rows = await runRequest<StoredSessionMetadata[]>(store.getAll());
+        const normalized = rows.map((row) => normalizeSessionMetadata(row));
+        return sortMetadataNewestFirst(normalized);
       } catch {
         return [];
       } finally {
@@ -465,7 +574,7 @@ export function createIndexedDbSessionsAdapter(idbFactory?: IDBFactory | null): 
         const metaStore = transaction.objectStore(SESSIONS_META_STORE);
         const dataStore = transaction.objectStore(SESSIONS_DATA_STORE);
         const [meta, data] = await Promise.all([
-          runRequest<SavedSessionMetadata | undefined>(metaStore.get(id)),
+          runRequest<StoredSessionMetadata | undefined>(metaStore.get(id)),
           runRequest<StoredSnapshotEntry | undefined>(dataStore.get(id)),
         ]);
 
@@ -473,8 +582,9 @@ export function createIndexedDbSessionsAdapter(idbFactory?: IDBFactory | null): 
           return null;
         }
 
+        const normalizedMeta = normalizeSessionMetadata(meta);
         return {
-          ...meta,
+          ...normalizedMeta,
           snapshot: normalizeRestoredSnapshot(data.snapshot),
         };
       } catch {
@@ -491,14 +601,7 @@ export function createIndexedDbSessionsAdapter(idbFactory?: IDBFactory | null): 
       }
 
       const cleanSnapshot = cloneSessionSnapshot(record.snapshot);
-      const metadata: SavedSessionMetadata = {
-        id: record.id,
-        name: record.name,
-        savedAt: record.savedAt,
-        datasetCount: record.datasetCount,
-        frameCount: record.frameCount,
-        approxBytes: record.approxBytes,
-      };
+      const metadata = normalizeSessionMetadata(record);
 
       const database = await openSessionsDatabase(factory);
       try {
@@ -549,14 +652,7 @@ export function createMemorySessionsAdapter(): SessionsStorageAdapter {
     async listSessions(): Promise<SavedSessionMetadata[]> {
       const items: SavedSessionMetadata[] = [];
       for (const record of records.values()) {
-        items.push({
-          id: record.id,
-          name: record.name,
-          savedAt: record.savedAt,
-          datasetCount: record.datasetCount,
-          frameCount: record.frameCount,
-          approxBytes: record.approxBytes,
-        });
+        items.push(normalizeSessionMetadata(record));
       }
 
       return sortMetadataNewestFirst(items);
@@ -568,37 +664,22 @@ export function createMemorySessionsAdapter(): SessionsStorageAdapter {
         return null;
       }
 
+      const normalizedMeta = normalizeSessionMetadata(stored);
       return {
-        id: stored.id,
-        name: stored.name,
-        savedAt: stored.savedAt,
-        datasetCount: stored.datasetCount,
-        frameCount: stored.frameCount,
-        approxBytes: stored.approxBytes,
+        ...normalizedMeta,
         snapshot: cloneSessionSnapshot(stored.snapshot),
       };
     },
 
     async putSession(record: SavedSessionRecord): Promise<SavedSessionMetadata> {
+      const normalizedMeta = normalizeSessionMetadata(record);
       const cloned: SavedSessionRecord = {
-        id: record.id,
-        name: record.name,
-        savedAt: record.savedAt,
-        datasetCount: record.datasetCount,
-        frameCount: record.frameCount,
-        approxBytes: record.approxBytes,
+        ...normalizedMeta,
         snapshot: cloneSessionSnapshot(record.snapshot),
       };
       records.set(record.id, cloned);
 
-      return {
-        id: cloned.id,
-        name: cloned.name,
-        savedAt: cloned.savedAt,
-        datasetCount: cloned.datasetCount,
-        frameCount: cloned.frameCount,
-        approxBytes: cloned.approxBytes,
-      };
+      return { ...normalizedMeta };
     },
 
     async deleteSession(id: string): Promise<void> {
@@ -685,11 +766,22 @@ export async function saveWorkspaceSession(
   const cleanSnapshot = cloneSessionSnapshot(input.snapshot);
   const frameCount = cleanSnapshot.datasets[0]?.frameCount ?? 0;
   const approxBytes = estimateSnapshotBytes(cleanSnapshot);
+  const now = input.now ?? Date.now();
+
+  let createdAt = now;
+  if (input.overwriteId !== undefined) {
+    const existing = await adapter.getSession(input.overwriteId);
+    if (existing !== null) {
+      createdAt = existing.createdAt;
+    }
+  }
 
   const record: SavedSessionRecord = {
     id: input.overwriteId ?? generateSessionId(),
     name: resolvedName,
-    savedAt: input.now ?? Date.now(),
+    savedAt: now,
+    createdAt,
+    lastUsedAt: now,
     datasetCount: cleanSnapshot.datasets.length,
     frameCount,
     approxBytes,
@@ -704,8 +796,25 @@ export async function saveWorkspaceSession(
 export async function loadSavedSession(
   id: string,
   adapter: SessionsStorageAdapter = defaultAdapter,
+  now: number = Date.now(),
 ): Promise<SavedSessionRecord | null> {
-  return adapter.getSession(id);
+  const record = await adapter.getSession(id);
+  if (record === null) {
+    return null;
+  }
+
+  const updatedRecord: SavedSessionRecord = {
+    ...record,
+    lastUsedAt: now,
+  };
+
+  try {
+    await adapter.putSession(updatedRecord);
+  } catch {
+    // Loading should succeed even if persisting the updated lastUsedAt timestamp fails.
+  }
+
+  return updatedRecord;
 }
 
 export async function deleteSavedSession(id: string, adapter: SessionsStorageAdapter = defaultAdapter): Promise<void> {
