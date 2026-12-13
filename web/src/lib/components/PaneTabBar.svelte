@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { ArrowRightLeft, BarChart3, Check, Columns2, Copy, LineChart, Pencil, Plus, Rows2, X } from '@lucide/svelte';
+  import { BarChart3, Check, Columns2, Copy, LineChart, Pencil, Plus, Rows2, X } from '@lucide/svelte';
 
   import { clickOutside } from '../clickOutside';
   import { EDITOR_TAB_DRAG_MIME, tabDrag } from '../tabDrag.svelte';
@@ -19,7 +19,7 @@
     tabs: EditorTab[];
     activeTabId: string | null;
     datasets: WorkspaceDataset[];
-    otherPanes: { id: string; label: string }[];
+    otherPanes?: { id: string; label: string }[];
     canSplit: boolean;
     onSelectTab: (tabId: string) => void;
     onOpenGraphTab: (datasetId: string) => void;
@@ -28,7 +28,7 @@
     onDuplicateTab: (tabId: string) => void;
     onCloseTab: (tabId: string) => void;
     onReorderTabs: (fromIndex: number, toIndex: number) => void;
-    onMoveTabToPane: (tabId: string, toPaneId: string) => void;
+    onMoveTabToPane?: (tabId: string, toPaneId: string) => void;
     onReceiveExternalTab: (fromPaneId: string, tabId: string, targetIndex?: number) => void;
     onSplitPane: (orientation: PaneOrientation) => void;
     onClosePane: () => void;
@@ -41,7 +41,6 @@
     tabs,
     activeTabId,
     datasets,
-    otherPanes,
     canSplit,
     onSelectTab,
     onOpenGraphTab,
@@ -50,7 +49,6 @@
     onDuplicateTab,
     onCloseTab,
     onReorderTabs,
-    onMoveTabToPane,
     onReceiveExternalTab,
     onSplitPane,
     onClosePane,
@@ -59,7 +57,6 @@
   let editingTabId = $state<string | null>(null);
   let draftTitle = $state('');
   let addMenuOpen = $state(false);
-  let moveMenuOpen = $state(false);
   let draggedIndex = $state<number | null>(null);
   let dropTarget = $state<{ index: number; edge: 'before' | 'after' } | null>(null);
   let barDropActive = $state(false);
@@ -306,15 +303,6 @@
     onOpenAnalyticsTab(datasetId);
     addMenuOpen = false;
   }
-
-  function handleMoveActiveTab(targetPaneId: string): void {
-    if (activeTabId === null) {
-      return;
-    }
-
-    onMoveTabToPane(activeTabId, targetPaneId);
-    moveMenuOpen = false;
-  }
 </script>
 
 <div
@@ -346,7 +334,7 @@
         ondragover={(event) => handleTabDragOver(event, index)}
         ondrop={(event) => handleTabDrop(event, index)}
         ondragend={handleDragEnd}
-        class="group relative flex items-center gap-1 rounded-md border px-2 py-1 text-xs transition-colors {isActive
+        class="group relative flex max-w-72 items-center gap-1 rounded-md border px-2 py-1 text-xs transition-colors {isActive
           ? 'border-rule-strong bg-raised text-fg'
           : 'border-transparent bg-panel/60 text-muted hover:border-rule hover:text-fg'}"
       >
@@ -379,14 +367,14 @@
             onclick={() => onSelectTab(tab.id)}
             ondblclick={() => startRename(tab)}
             onkeydown={(event) => handleTabKeydown(event, index)}
-            class="flex items-center gap-1.5 px-0.5 py-0.5 font-medium focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+            class="flex min-w-0 items-center gap-1.5 px-0.5 py-0.5 font-medium focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
           >
             {#if tab.kind === 'graph'}
               <LineChart size={12} class="shrink-0 text-muted" aria-hidden="true" data-tab-icon="graph" />
             {:else}
               <BarChart3 size={12} class="shrink-0 text-muted" aria-hidden="true" data-tab-icon="analytics" />
             {/if}
-            <span class="max-w-36 truncate">{tab.title}</span>
+            <span class="max-w-56 truncate">{tab.title}</span>
           </button>
 
           <div class="flex items-center">
@@ -502,44 +490,6 @@
   </div>
 
   <div class="flex shrink-0 items-center gap-0.5">
-    {#if otherPanes.length > 0 && activeTabId !== null}
-      <div class="relative" use:clickOutside={{ enabled: moveMenuOpen, onClose: () => (moveMenuOpen = false) }}>
-        <button
-          type="button"
-          data-move-tab-trigger
-          aria-label="Move active tab to another pane"
-          aria-expanded={moveMenuOpen}
-          title="Move tab to another pane"
-          onclick={() => (moveMenuOpen = !moveMenuOpen)}
-          class="inline-flex h-7 items-center gap-1 rounded-md border px-2 text-xs transition-colors {moveMenuOpen
-            ? 'border-rule-strong bg-raised text-fg'
-            : 'border-transparent text-muted hover:bg-white/[0.06] hover:text-fg'}"
-        >
-          <ArrowRightLeft size={12} aria-hidden="true" />
-          <span class="hidden md:inline">Move</span>
-        </button>
-
-        {#if moveMenuOpen}
-          <div
-            data-move-tab-popover
-            class="absolute top-full right-0 z-30 mt-1.5 w-44 rounded-lg border border-rule-strong bg-raised p-1.5 text-xs shadow-xl"
-          >
-            <div class="px-2 py-1 text-[11px] font-medium text-muted">Move tab to</div>
-            {#each otherPanes as targetPane (targetPane.id)}
-              <button
-                type="button"
-                data-move-tab-target={targetPane.id}
-                onclick={() => handleMoveActiveTab(targetPane.id)}
-                class="flex w-full items-center justify-between rounded px-2 py-1.5 text-left text-fg transition-colors hover:bg-white/[0.06]"
-              >
-                <span>{targetPane.label}</span>
-              </button>
-            {/each}
-          </div>
-        {/if}
-      </div>
-    {/if}
-
     <IconButton
       label="Split pane side-by-side"
       icon={Columns2}

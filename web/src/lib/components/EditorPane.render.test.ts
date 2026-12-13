@@ -206,12 +206,11 @@ describe('PaneTabBar', () => {
     const onOpenGraphTab = vi.fn();
     const onOpenAnalyticsTab = vi.fn();
     const onReorderTabs = vi.fn();
-    const onMoveTabToPane = vi.fn();
     const onSplitPane = vi.fn();
 
     const tabs: EditorTab[] = [
       makeGraphTab(['ds-a'], { id: 't1', title: 'Clip A' }),
-      { id: 't2', kind: 'analytics', title: 'Clip A Analytics', datasetId: 'ds-a' },
+      { id: 't2', kind: 'analytics', title: 'Butteraugli Analytics', datasetId: 'ds-a' },
     ];
 
     const container = render(PaneTabBar, {
@@ -230,7 +229,7 @@ describe('PaneTabBar', () => {
       onDuplicateTab: vi.fn(),
       onCloseTab: vi.fn(),
       onReorderTabs,
-      onMoveTabToPane,
+      onMoveTabToPane: vi.fn(),
       onReceiveExternalTab: vi.fn(),
       onSplitPane,
       onClosePane: vi.fn(),
@@ -273,14 +272,16 @@ describe('PaneTabBar', () => {
     expect(onSplitPane).toHaveBeenNthCalledWith(1, 'horizontal');
     expect(onSplitPane).toHaveBeenNthCalledWith(2, 'vertical');
 
-    // Move tab dropdown.
-    container.querySelector<HTMLButtonElement>('[data-move-tab-trigger]')?.click();
-    flushSync();
-    expect(container.querySelector('[data-move-tab-popover]')).not.toBeNull();
-    container.querySelector<HTMLButtonElement>('[data-move-tab-target="pane-2"]')?.click();
-    flushSync();
-    expect(onMoveTabToPane).toHaveBeenCalledWith('t1', 'pane-2');
+    // Move dropdown is removed in favor of dragging tabs directly.
+    expect(container.querySelector('[data-move-tab-trigger]')).toBeNull();
     expect(container.querySelector('[data-move-tab-popover]')).toBeNull();
+
+    // Widened tab handles fit longer titles like "Butteraugli Analytics".
+    const analyticsTab = container.querySelector<HTMLDivElement>('[data-editor-tab="t2"]');
+    expect(analyticsTab?.className).toContain('max-w-72');
+    const analyticsTitle = analyticsTab?.querySelector<HTMLSpanElement>('[role="tab"] span');
+    expect(analyticsTitle?.className).toContain('max-w-56');
+    expect(analyticsTitle?.textContent).toBe('Butteraugli Analytics');
 
     // Alt+ArrowRight reorders first tab right.
     const firstTabButton = container.querySelector<HTMLButtonElement>('[data-editor-tab="t1"] [role="tab"]');
