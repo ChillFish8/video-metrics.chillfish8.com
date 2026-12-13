@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { Highlighter, MousePointer2, Trash2, ZoomIn } from '@lucide/svelte';
+  import { GripHorizontal, Highlighter, MousePointer2, Trash2, ZoomIn } from '@lucide/svelte';
 
   import {
     buildTimelineOption,
@@ -11,7 +11,7 @@
   } from '../chartOption';
   import { echarts, GLOBAL_CHART_SYNC_GROUP, readChartTokens, registerChartTheme, type EChartsType } from '../echarts';
   import { graphInteraction, type GraphDragMode } from '../graphInteraction.svelte';
-  import { formatTimecode } from '../metricScale';
+  import { defaultHighlightColor, formatTimecode } from '../metricScale';
   import type { ChartSeriesInput, MetricKind, OutlierDisplayMode, OutlierPoint, SceneShift } from '../types';
 
   interface Props {
@@ -63,12 +63,37 @@
     curEnd: number;
   }
 
+  interface MoveDragSession {
+    pointerId: number;
+    highlightId: string;
+    startOffsetX: number;
+    initialStart: number;
+    initialEnd: number;
+    span: number;
+    plotLeft: number;
+    plotRight: number;
+    curStart: number;
+    curEnd: number;
+  }
+
   interface VisibleHighlightEntry {
     id: string;
     start: number;
     end: number;
     startPx: number;
     endPx: number;
+    color: string;
+  }
+
+  interface SelectedHighlightOverlay {
+    id: string;
+    start: number;
+    end: number;
+    leftPx: number;
+    rightPx: number;
+    widthPx: number;
+    centerPx: number;
+    color: string;
   }
 
   interface BrushOverlayState {
@@ -114,9 +139,12 @@
   let brushOverlay = $state<BrushOverlayState | null>(null);
   let hoveringResizeEdge = $state(false);
   let activeResizeDrag = $state(false);
+  let activeMoveDrag = $state(false);
+  let layoutRevision = $state(0);
 
   let brushDrag: BrushDragSession | null = null;
   let resizeDrag: ResizeDragSession | null = null;
+  let moveDrag: MoveDragSession | null = null;
   let suppressNextClick = false;
 
   const resolvedWindowEnd = $derived(windowEnd ?? Math.max(frameCount - 1, 0));
@@ -124,6 +152,41 @@
     graphInteraction.selectedHighlightId !== null &&
       graphInteraction.findHighlightIndexById(graphInteraction.selectedHighlightId) >= 0,
   );
+  const selectedHighlightOverlay = $derived.by<SelectedHighlightOverlay | null>(() => {
+    void layoutRevision;
+    void chart;
+    if (graphInteraction.dragMode !== 'select' || graphInteraction.selectedHighlightId === null || frameCount <= 0) {
+      return null;
+    }
+
+    const rect = getPlotRect();
+    const plotLeft = TIMELINE_GRID.left;
+    const plotRight =
+      rect != null && rect.width > TIMELINE_GRID.left + TIMELINE_GRID.right
+        ? rect.width - TIMELINE_GRID.right
+        : plotLeft + 1;
+    const maxLocalFrame = Math.max(frameCount - 1, 0);
+    const curStart = Math.max(0, Math.min(maxLocalFrame, Math.floor(windowStart)));
+    const curEnd = Math.max(curStart, Math.min(maxLocalFrame, Math.ceil(resolvedWindowEnd)));
+    const visible = getVisibleHighlights(plotLeft, plotRight, curStart, curEnd);
+    const match = visible.find((entry) => entry.id === graphInteraction.selectedHighlightId);
+    if (match == null) {
+      return null;
+    }
+
+    const leftPx = Math.min(match.startPx, match.endPx);
+    const rightPx = Math.max(match.startPx, match.endPx);
+    return {
+      id: match.id,
+      start: match.start,
+      end: match.end,
+      leftPx,
+      rightPx,
+      widthPx: Math.max(rightPx - leftPx, 2),
+      centerPx: (leftPx + rightPx) / 2,
+      color: match.color,
+    };
+  });
 
   function getPlotRect(): DOMRect | null {
     const target = container ?? wrapper;
@@ -227,6 +290,7 @@
         end: clampedEnd,
         startPx,
         endPx,
+        color: range.color?.trim() || defaultHighlightColor(index),
       });
     }
 
@@ -314,14 +378,19 @@
     return framePart;
   }
 
-  function cancelBrushDrag(): void {
+  function releaseCapture(pointerId: number): void {
     if (
-      brushDrag != null &&
       wrapper != null &&
       typeof wrapper.releasePointerCapture === 'function' &&
-      wrapper.hasPointerCapture?.(brushDrag.pointerId)
+      wrapper.hasPointerCapture?.(pointerId)
     ) {
-      wrapper.releasePointerCapture(brushDrag.pointerId);
+      wrapper.releasePointerCapture(pointerId);
+    }
+  }
+
+  function cancelBrushDrag(): void {
+    if (brushDrag != null) {
+      releaseCapture(brushDrag.pointerId);
     }
 
     brushDrag = null;
@@ -335,13 +404,7 @@
     }
 
     const session = resizeDrag;
-    if (
-      wrapper != null &&
-      typeof wrapper.releasePointerCapture === 'function' &&
-      wrapper.hasPointerCapture?.(session.pointerId)
-    ) {
-      wrapper.releasePointerCapture(session.pointerId);
-    }
+    releaseCapture(session.pointerId);
 
     if (restoreInitial) {
       graphInteraction.updateHighlightRangeById(session.highlightId, {
@@ -356,9 +419,95 @@
     hoveringResizeEdge = false;
   }
 
+  function cancelMoveDrag(restoreInitial: boolean): void {
+    if (moveDrag == null) {
+      return;
+    }
+
+    const session = moveDrag;
+    releaseCapture(session.pointerId);
+
+    if (restoreInitial) {
+      graphInteraction.updateHighlightRangeById(session.highlightId, {
+        start: session.initialStart,
+        end: session.initialEnd,
+      });
+      onUpdateHighlight?.(session.highlightId, session.initialStart, session.initialEnd);
+    }
+
+    moveDrag = null;
+    activeMoveDrag = false;
+  }
+
+  function startSelectedHighlightResize(event: PointerEvent, edge: 'start' | 'end'): void {
+    if (event.button !== 0 || selectedHighlightOverlay === null || frameCount <= 1) {
+      return;
+    }
+
+    event.stopPropagation();
+    const rect = getPlotRect();
+    if (rect == null) return;
+
+    const { plotLeft, plotRight } = getPlotBounds(rect);
+    const maxLocalFrame = Math.max(frameCount - 1, 0);
+    const curStart = Math.max(0, Math.min(maxLocalFrame, Math.floor(windowStart)));
+    const curEnd = Math.max(curStart, Math.min(maxLocalFrame, Math.ceil(resolvedWindowEnd)));
+    const pointerId = event.pointerId ?? 0;
+
+    resizeDrag = {
+      pointerId,
+      highlightId: selectedHighlightOverlay.id,
+      anchorFrame: edge === 'start' ? selectedHighlightOverlay.end : selectedHighlightOverlay.start,
+      initialStart: selectedHighlightOverlay.start,
+      initialEnd: selectedHighlightOverlay.end,
+      plotLeft,
+      plotRight,
+      curStart,
+      curEnd,
+    };
+    activeResizeDrag = true;
+    hoveringResizeEdge = true;
+    suppressNextClick = true;
+    wrapper?.setPointerCapture?.(pointerId);
+  }
+
+  function startSelectedHighlightMove(event: PointerEvent): void {
+    if (event.button !== 0 || selectedHighlightOverlay === null || frameCount <= 1) {
+      return;
+    }
+
+    event.stopPropagation();
+    const rect = getPlotRect();
+    if (rect == null) return;
+
+    const { plotLeft, plotRight } = getPlotBounds(rect);
+    const maxLocalFrame = Math.max(frameCount - 1, 0);
+    const curStart = Math.max(0, Math.min(maxLocalFrame, Math.floor(windowStart)));
+    const curEnd = Math.max(curStart, Math.min(maxLocalFrame, Math.ceil(resolvedWindowEnd)));
+    const pointerId = event.pointerId ?? 0;
+    const offsetX = Math.max(plotLeft, Math.min(plotRight, event.clientX - rect.left));
+
+    moveDrag = {
+      pointerId,
+      highlightId: selectedHighlightOverlay.id,
+      startOffsetX: offsetX,
+      initialStart: selectedHighlightOverlay.start,
+      initialEnd: selectedHighlightOverlay.end,
+      span: Math.max(0, selectedHighlightOverlay.end - selectedHighlightOverlay.start),
+      plotLeft,
+      plotRight,
+      curStart,
+      curEnd,
+    };
+    activeMoveDrag = true;
+    suppressNextClick = true;
+    wrapper?.setPointerCapture?.(pointerId);
+  }
+
   function handlePointerCancel(): void {
     cancelBrushDrag();
     cancelResizeDrag(false);
+    cancelMoveDrag(false);
   }
 
   function handlePointerLeave(): void {
@@ -432,8 +581,23 @@
 
       const bodyHit = findHighlightBodyHit(offsetX, visibleHighlights);
       if (bodyHit !== null) {
+        const pointerId = event.pointerId ?? 0;
         graphInteraction.selectHighlight(bodyHit.id);
+        moveDrag = {
+          pointerId,
+          highlightId: bodyHit.id,
+          startOffsetX: offsetX,
+          initialStart: bodyHit.start,
+          initialEnd: bodyHit.end,
+          span: Math.max(0, bodyHit.end - bodyHit.start),
+          plotLeft,
+          plotRight,
+          curStart,
+          curEnd,
+        };
+        activeMoveDrag = true;
         suppressNextClick = true;
+        wrapper?.setPointerCapture?.(pointerId);
       } else {
         graphInteraction.clearSelectedHighlight();
       }
@@ -486,6 +650,43 @@
         end: nextEnd,
       });
       onUpdateHighlight?.(resizeDrag.highlightId, nextStart, nextEnd);
+      return;
+    }
+
+    if (moveDrag != null) {
+      if ((event.pointerId ?? 0) !== moveDrag.pointerId) return;
+
+      const rect = getPlotRect();
+      if (rect == null) return;
+
+      const rawOffsetX = event.clientX - rect.left;
+      const offsetX = Math.max(moveDrag.plotLeft, Math.min(moveDrag.plotRight, rawOffsetX));
+      const startFrame = pixelToDisplayFrame(
+        moveDrag.startOffsetX,
+        moveDrag.plotLeft,
+        moveDrag.plotRight,
+        moveDrag.curStart,
+        moveDrag.curEnd,
+      );
+      const currentFrame = pixelToDisplayFrame(
+        offsetX,
+        moveDrag.plotLeft,
+        moveDrag.plotRight,
+        moveDrag.curStart,
+        moveDrag.curEnd,
+      );
+      const deltaFrames = currentFrame - startFrame;
+      const domainMin = frameOffset;
+      const domainMax = frameOffset + Math.max(frameCount - 1, 0);
+      const maxStart = Math.max(domainMin, domainMax - moveDrag.span);
+      const nextStart = Math.max(domainMin, Math.min(maxStart, moveDrag.initialStart + deltaFrames));
+      const nextEnd = nextStart + moveDrag.span;
+
+      graphInteraction.updateHighlightRangeById(moveDrag.highlightId, {
+        start: nextStart,
+        end: nextEnd,
+      });
+      onUpdateHighlight?.(moveDrag.highlightId, nextStart, nextEnd);
       return;
     }
 
@@ -572,16 +773,16 @@
 
   function handlePointerUp(event: PointerEvent): void {
     if (resizeDrag != null && (event.pointerId ?? 0) === resizeDrag.pointerId) {
-      if (
-        wrapper != null &&
-        typeof wrapper.releasePointerCapture === 'function' &&
-        wrapper.hasPointerCapture?.(resizeDrag.pointerId)
-      ) {
-        wrapper.releasePointerCapture(resizeDrag.pointerId);
-      }
-
+      releaseCapture(resizeDrag.pointerId);
       resizeDrag = null;
       activeResizeDrag = false;
+      return;
+    }
+
+    if (moveDrag != null && (event.pointerId ?? 0) === moveDrag.pointerId) {
+      releaseCapture(moveDrag.pointerId);
+      moveDrag = null;
+      activeMoveDrag = false;
       return;
     }
 
@@ -589,14 +790,7 @@
 
     const session = brushDrag;
     const overlay = brushOverlay;
-
-    if (
-      wrapper != null &&
-      typeof wrapper.releasePointerCapture === 'function' &&
-      wrapper.hasPointerCapture?.(session.pointerId)
-    ) {
-      wrapper.releasePointerCapture(session.pointerId);
-    }
+    releaseCapture(session.pointerId);
 
     if (session.active && overlay != null) {
       if (session.mode === 'highlight') {
@@ -635,6 +829,10 @@
       if (resizeDrag !== null) {
         event.preventDefault();
         cancelResizeDrag(true);
+      }
+      if (moveDrag !== null) {
+        event.preventDefault();
+        cancelMoveDrag(true);
       }
       return;
     }
@@ -761,12 +959,14 @@
 
     const observer = new ResizeObserver(() => {
       instance.resize();
+      layoutRevision += 1;
     });
     observer.observe(el);
 
     return () => {
       cancelBrushDrag();
       cancelResizeDrag(false);
+      cancelMoveDrag(false);
       el.removeEventListener('wheel', handleWheel);
       observer.disconnect();
       instance.off('click', handleClick as (params: unknown) => void);
@@ -785,6 +985,9 @@
 
   $effect(() => {
     if (chart == null) return;
+
+    const focusedEntry = graphInteraction.focusedFrame;
+    void focusedEntry?.token;
 
     const tokens = readChartTokens();
     const option = buildTimelineOption({
@@ -806,6 +1009,7 @@
       showReferenceBands,
       highlightRanges: graphInteraction.highlightRanges,
       selectedHighlightId: graphInteraction.selectedHighlightId,
+      focusedFrame: focusedEntry?.frame ?? null,
     });
 
     chart.setOption(option, { replaceMerge: ['series'] });
@@ -828,7 +1032,7 @@
         ? 'cursor-crosshair'
         : ''}"
   style:height={heightPx !== undefined ? `${heightPx}px` : undefined}
-  style:cursor={activeResizeDrag || hoveringResizeEdge ? 'ew-resize' : undefined}
+  style:cursor={activeResizeDrag || hoveringResizeEdge ? 'ew-resize' : activeMoveDrag ? 'grabbing' : undefined}
   onpointerdown={handlePointerDown}
   onpointermove={handlePointerMove}
   onpointerup={handlePointerUp}
@@ -902,6 +1106,58 @@
       </button>
     {/if}
   </div>
+
+  {#if selectedHighlightOverlay !== null}
+    <div
+      data-selected-highlight-handles={selectedHighlightOverlay.id}
+      class="pointer-events-none absolute z-15"
+      style:top="{TIMELINE_GRID.top}px"
+      style:bottom="{TIMELINE_GRID.bottom}px"
+      style:left="{selectedHighlightOverlay.leftPx}px"
+      style:width="{selectedHighlightOverlay.widthPx}px"
+    >
+      <button
+        type="button"
+        data-highlight-resize-handle="start"
+        aria-label="Resize highlight start edge"
+        title="Drag to resize start frame"
+        onpointerdown={(event) => startSelectedHighlightResize(event, 'start')}
+        ondblclick={(event) => event.stopPropagation()}
+        class="pointer-events-auto absolute top-1/2 -left-1.5 flex h-9 w-3 -translate-y-1/2 cursor-ew-resize items-center justify-center rounded-full border border-well/80 shadow-md transition-transform hover:scale-110"
+        style:background-color={selectedHighlightOverlay.color}
+      >
+        <span class="h-4 w-0.5 rounded-full bg-well/80"></span>
+      </button>
+
+      <button
+        type="button"
+        data-highlight-resize-handle="end"
+        aria-label="Resize highlight end edge"
+        title="Drag to resize end frame"
+        onpointerdown={(event) => startSelectedHighlightResize(event, 'end')}
+        ondblclick={(event) => event.stopPropagation()}
+        class="pointer-events-auto absolute top-1/2 -right-1.5 flex h-9 w-3 -translate-y-1/2 cursor-ew-resize items-center justify-center rounded-full border border-well/80 shadow-md transition-transform hover:scale-110"
+        style:background-color={selectedHighlightOverlay.color}
+      >
+        <span class="h-4 w-0.5 rounded-full bg-well/80"></span>
+      </button>
+
+      <button
+        type="button"
+        data-highlight-move-handle
+        aria-label="Move selected highlight"
+        title="Drag to move highlight region"
+        onpointerdown={startSelectedHighlightMove}
+        ondblclick={(event) => event.stopPropagation()}
+        class="pointer-events-auto absolute -top-2 left-1/2 inline-flex h-4 -translate-x-1/2 items-center justify-center rounded-full border border-well/80 px-1.5 text-well shadow-md transition-transform hover:scale-105 {activeMoveDrag
+          ? 'cursor-grabbing'
+          : 'cursor-grab'}"
+        style:background-color={selectedHighlightOverlay.color}
+      >
+        <GripHorizontal size={11} aria-hidden="true" />
+      </button>
+    </div>
+  {/if}
 
   {#if brushOverlay !== null}
     <div

@@ -1,6 +1,6 @@
 import { removeLeafFromTree } from './layoutTree';
 import { cloneLayoutTree, clonePanes } from './storage/sessionsDb';
-import { buildShareEncodeRequest, normalizeHighlightRanges } from './store/workspaceShare';
+import { buildShareEncodeRequest } from './store/workspaceShare';
 import type {
   EditorPaneState,
   EditorTab,
@@ -309,7 +309,7 @@ export function buildShareBundle(input: BuildShareBundleInput): ShareBundleBuild
   const nextWindowEnd = windowOnly ? Math.max(exportedFrames - 1, 0) : input.windowEnd;
   const clipStart = windowOnly ? nextStartFrameOffset : undefined;
   const clipEnd = windowOnly ? input.startFrameOffset + input.windowEnd : undefined;
-  const resolvedHighlights = normalizeHighlightRanges(input.highlightRanges, clipStart, clipEnd);
+  const resolvedHighlights = normalizeBundleHighlights(input.highlightRanges, clipStart, clipEnd);
 
   const includeLayout = options.includeLayout !== false;
   const includedIds = new Set(selectedDatasets.map((dataset) => dataset.id));
@@ -448,6 +448,59 @@ function parseNonNegativeInt(value: unknown, fallback: number): number {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? Math.trunc(value) : fallback;
 }
 
+const MAX_BUNDLE_HIGHLIGHTS = 32;
+
+function normalizeBundleHighlights(
+  ranges: readonly HighlightRange[] | undefined,
+  clipGlobalStart?: number,
+  clipGlobalEnd?: number,
+): HighlightRange[] {
+  if (!ranges || ranges.length === 0) {
+    return [];
+  }
+
+  const normalized: HighlightRange[] = [];
+  for (const range of ranges) {
+    if (!Number.isFinite(range.start) || !Number.isFinite(range.end)) {
+      continue;
+    }
+
+    let start = Math.max(0, Math.trunc(Math.min(range.start, range.end)));
+    let end = Math.max(start, Math.trunc(Math.max(range.start, range.end)));
+
+    if (clipGlobalStart !== undefined && clipGlobalEnd !== undefined) {
+      if (end < clipGlobalStart || start > clipGlobalEnd) {
+        continue;
+      }
+      start = Math.max(start, clipGlobalStart);
+      end = Math.min(end, clipGlobalEnd);
+    }
+
+    const entry: HighlightRange = { start, end };
+    if (typeof range.id === 'string' && range.id.trim().length > 0) {
+      entry.id = range.id.trim();
+    }
+    if (typeof range.label === 'string' && range.label.trim().length > 0) {
+      entry.label = range.label.trim();
+    }
+    if (typeof range.color === 'string' && range.color.trim().length > 0) {
+      entry.color = range.color.trim();
+    }
+    if (Array.isArray(range.datasetIds)) {
+      entry.datasetIds = range.datasetIds.filter((id): id is string => typeof id === 'string' && id.length > 0);
+    } else if (range.datasetIds === null) {
+      entry.datasetIds = null;
+    }
+
+    normalized.push(entry);
+    if (normalized.length >= MAX_BUNDLE_HIGHLIGHTS) {
+      break;
+    }
+  }
+
+  return normalized;
+}
+
 function parseOptionalHighlights(value: unknown): HighlightRange[] {
   if (!Array.isArray(value)) {
     return [];
@@ -456,14 +509,36 @@ function parseOptionalHighlights(value: unknown): HighlightRange[] {
   const rawRanges: HighlightRange[] = [];
   for (const item of value) {
     if (item !== null && typeof item === 'object') {
-      const candidate = item as { start?: unknown; end?: unknown };
+      const candidate = item as {
+        id?: unknown;
+        start?: unknown;
+        end?: unknown;
+        label?: unknown;
+        color?: unknown;
+        datasetIds?: unknown;
+      };
       if (typeof candidate.start === 'number' && typeof candidate.end === 'number') {
-        rawRanges.push({ start: candidate.start, end: candidate.end });
+        const range: HighlightRange = { start: candidate.start, end: candidate.end };
+        if (typeof candidate.id === 'string') {
+          range.id = candidate.id;
+        }
+        if (typeof candidate.label === 'string') {
+          range.label = candidate.label;
+        }
+        if (typeof candidate.color === 'string') {
+          range.color = candidate.color;
+        }
+        if (Array.isArray(candidate.datasetIds)) {
+          range.datasetIds = candidate.datasetIds.filter((id): id is string => typeof id === 'string');
+        } else if (candidate.datasetIds === null) {
+          range.datasetIds = null;
+        }
+        rawRanges.push(range);
       }
     }
   }
 
-  return normalizeHighlightRanges(rawRanges);
+  return normalizeBundleHighlights(rawRanges);
 }
 
 function parseOptionalPanes(value: unknown): EditorPaneState[] {

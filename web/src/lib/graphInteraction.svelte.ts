@@ -6,12 +6,22 @@ import type { HighlightRange } from './types';
 export type GraphDragMode = 'zoom' | 'highlight' | 'select';
 export type { HighlightRange } from './types';
 
+export interface FocusedFrameState {
+  frame: number;
+  token: number;
+}
+
+const DEFAULT_FOCUS_PULSE_MS = 3000;
+
 class GraphInteractionState {
   dragMode: GraphDragMode = $state('zoom');
   anchorFrame: number | null = $state(null);
   selectedHighlightId: string | null = $state(null);
+  focusedFrame: FocusedFrameState | null = $state(null);
   private boundStore: WorkspaceStore = $state(workspace);
   private nextHighlightId = 1;
+  private nextFocusToken = 1;
+  private focusTimer: ReturnType<typeof setTimeout> | null = null;
 
   private createHighlightId(): string {
     const id = `hl-local-${this.nextHighlightId}`;
@@ -192,6 +202,38 @@ class GraphInteractionState {
   clearHighlightRanges(): void {
     this.clearHighlightRange();
   }
+
+  pulseFrame(frame: number, durationMs: number = DEFAULT_FOCUS_PULSE_MS): void {
+    if (!Number.isFinite(frame)) {
+      return;
+    }
+
+    if (this.focusTimer !== null) {
+      clearTimeout(this.focusTimer);
+      this.focusTimer = null;
+    }
+
+    const safeFrame = Math.max(0, Math.round(frame));
+    const token = this.nextFocusToken;
+    this.nextFocusToken += 1;
+    this.focusedFrame = { frame: safeFrame, token };
+
+    const safeDuration = Number.isFinite(durationMs) && durationMs > 0 ? durationMs : DEFAULT_FOCUS_PULSE_MS;
+    this.focusTimer = setTimeout(() => {
+      if (this.focusedFrame?.token === token) {
+        this.focusedFrame = null;
+      }
+      this.focusTimer = null;
+    }, safeDuration);
+  }
+
+  clearFocusedFrame(): void {
+    if (this.focusTimer !== null) {
+      clearTimeout(this.focusTimer);
+      this.focusTimer = null;
+    }
+    this.focusedFrame = null;
+  }
 }
 
 export const graphInteraction = new GraphInteractionState();
@@ -214,4 +256,12 @@ export function setHighlightRange(range: HighlightRange | null): void {
 
 export function clearHighlightRange(): void {
   graphInteraction.clearHighlightRange();
+}
+
+export function pulseFrame(frame: number, durationMs?: number): void {
+  graphInteraction.pulseFrame(frame, durationMs);
+}
+
+export function clearFocusedFrame(): void {
+  graphInteraction.clearFocusedFrame();
 }

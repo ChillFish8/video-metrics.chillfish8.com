@@ -2,8 +2,10 @@
 import { flushSync, mount, unmount, type Component } from 'svelte';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { formatTimecode } from '../metricScale';
+import { formatFrameLabel, formatTimecode } from '../metricScale';
+import { highlightColorFromHue } from '../oklchColor';
 import GlobalTimelineBar from './GlobalTimelineBar.svelte';
+import HighlightsPopover from './HighlightsPopover.svelte';
 
 const mounted: Array<Record<string, unknown>> = [];
 
@@ -28,76 +30,32 @@ afterEach(() => {
 });
 
 describe('GlobalTimelineBar', () => {
-  it('displays true original frame numbers and timecodes with non-zero frameOffset', () => {
-    const onWindowChange = vi.fn();
-    const onResetWindow = vi.fn();
-
+  it('omits the legacy window inputs, readout, and reset button so the track spans cleanly full-width', () => {
     const container = render(GlobalTimelineBar, {
       frameCount: 200,
       frameOffset: 500,
       windowStart: 10,
       windowEnd: 59,
       fps: 24,
-      onWindowChange,
-      onResetWindow,
+      onWindowChange: vi.fn(),
     });
 
-    const startInput = container.querySelector('[data-window-start-input]') as HTMLInputElement;
-    const endInput = container.querySelector('[data-window-end-input]') as HTMLInputElement;
-    const readout = container.querySelector('[data-window-readout]') as HTMLElement;
+    expect(container.querySelector('[data-window-start-input]')).toBeNull();
+    expect(container.querySelector('[data-window-end-input]')).toBeNull();
+    expect(container.querySelector('[data-window-reset]')).toBeNull();
+    expect(container.querySelector('[data-window-readout]')).toBeNull();
+    expect(container.querySelector('[data-timeline-input-mode]')).toBeNull();
 
-    expect(startInput.value).toBe('510');
-    expect(endInput.value).toBe('559');
-    expect(startInput.min).toBe('500');
-    expect(startInput.max).toBe('699');
-
-    expect(readout.textContent).toContain('50 / 200f');
-    expect(readout.textContent).toContain(formatTimecode(510 / 24));
-    expect(readout.textContent).toContain(formatTimecode(559 / 24));
-    expect(readout.textContent).not.toContain(formatTimecode(10 / 24));
+    const startSlider = container.querySelector('[data-window-start-slider]') as HTMLInputElement;
+    const endSlider = container.querySelector('[data-window-end-slider]') as HTMLInputElement;
+    expect(startSlider).not.toBeNull();
+    expect(endSlider).not.toBeNull();
+    expect(startSlider.getAttribute('aria-valuetext')).toBe(formatFrameLabel(510, 24));
+    expect(endSlider.getAttribute('aria-valuetext')).toBe(formatFrameLabel(559, 24));
   });
 
-  it('commits clamped local indices from start/end number inputs and enforces start <= end', () => {
+  it('emits clamped local indices when start/end range sliders move', () => {
     const onWindowChange = vi.fn();
-    const onResetWindow = vi.fn();
-
-    const container = render(GlobalTimelineBar, {
-      frameCount: 200,
-      frameOffset: 500,
-      windowStart: 10,
-      windowEnd: 59,
-      fps: null,
-      onWindowChange,
-      onResetWindow,
-    });
-
-    const startInput = container.querySelector('[data-window-start-input]') as HTMLInputElement;
-    const endInput = container.querySelector('[data-window-end-input]') as HTMLInputElement;
-
-    startInput.value = '525';
-    startInput.dispatchEvent(new Event('input', { bubbles: true }));
-    startInput.dispatchEvent(new Event('change', { bubbles: true }));
-    expect(onWindowChange).toHaveBeenLastCalledWith(25, 59);
-
-    startInput.value = '580';
-    startInput.dispatchEvent(new Event('input', { bubbles: true }));
-    startInput.dispatchEvent(new Event('change', { bubbles: true }));
-    expect(onWindowChange).toHaveBeenLastCalledWith(80, 80);
-
-    endInput.value = '505';
-    endInput.dispatchEvent(new Event('input', { bubbles: true }));
-    endInput.dispatchEvent(new Event('change', { bubbles: true }));
-    expect(onWindowChange).toHaveBeenLastCalledWith(5, 5);
-
-    endInput.value = '9999';
-    endInput.dispatchEvent(new Event('input', { bubbles: true }));
-    endInput.dispatchEvent(new Event('change', { bubbles: true }));
-    expect(onWindowChange).toHaveBeenLastCalledWith(10, 199);
-  });
-
-  it('emits onWindowChange when range sliders move', () => {
-    const onWindowChange = vi.fn();
-    const onResetWindow = vi.fn();
 
     const container = render(GlobalTimelineBar, {
       frameCount: 200,
@@ -106,11 +64,10 @@ describe('GlobalTimelineBar', () => {
       windowEnd: 150,
       fps: null,
       onWindowChange,
-      onResetWindow,
     });
 
-    const startSlider = container.querySelector('input[aria-label="Start frame slider"]') as HTMLInputElement;
-    const endSlider = container.querySelector('input[aria-label="End frame slider"]') as HTMLInputElement;
+    const startSlider = container.querySelector('[data-window-start-slider]') as HTMLInputElement;
+    const endSlider = container.querySelector('[data-window-end-slider]') as HTMLInputElement;
 
     startSlider.value = '40';
     startSlider.dispatchEvent(new Event('input', { bubbles: true }));
@@ -121,37 +78,6 @@ describe('GlobalTimelineBar', () => {
     expect(onWindowChange).toHaveBeenLastCalledWith(10, 120);
   });
 
-  it('disables Reset at full range and invokes onResetWindow when zoomed', () => {
-    const onWindowChange = vi.fn();
-    const onResetWindow = vi.fn();
-
-    const fullContainer = render(GlobalTimelineBar, {
-      frameCount: 200,
-      frameOffset: 500,
-      windowStart: 0,
-      windowEnd: 199,
-      fps: null,
-      onWindowChange,
-      onResetWindow,
-    });
-    const fullReset = fullContainer.querySelector('[data-window-reset]') as HTMLButtonElement;
-    expect(fullReset.disabled).toBe(true);
-
-    const zoomedContainer = render(GlobalTimelineBar, {
-      frameCount: 200,
-      frameOffset: 500,
-      windowStart: 20,
-      windowEnd: 120,
-      fps: null,
-      onWindowChange,
-      onResetWindow,
-    });
-    const zoomedReset = zoomedContainer.querySelector('[data-window-reset]') as HTMLButtonElement;
-    expect(zoomedReset.disabled).toBe(false);
-    zoomedReset.click();
-    expect(onResetWindow).toHaveBeenCalledTimes(1);
-  });
-
   it('renders the recessed well and violet selection styling', () => {
     const container = render(GlobalTimelineBar, {
       frameCount: 200,
@@ -160,12 +86,10 @@ describe('GlobalTimelineBar', () => {
       windowEnd: 120,
       fps: 24,
       onWindowChange: vi.fn(),
-      onResetWindow: vi.fn(),
     });
 
     const well = container.querySelector('[data-timeline-well]') as HTMLElement;
     const activeBar = container.querySelector('[data-timeline-active-bar]') as HTMLElement;
-    const readout = container.querySelector('[data-window-readout]') as HTMLElement;
 
     expect(well).not.toBeNull();
     expect(well.className).toContain('bg-well');
@@ -173,129 +97,9 @@ describe('GlobalTimelineBar', () => {
     expect(activeBar).not.toBeNull();
     expect(activeBar.className).toContain('bg-accent/[0.14]');
     expect(activeBar.className).toContain('border-x-accent/70');
-    expect(readout.textContent).toContain('(4.21s)');
   });
 
-  it('accepts timestamp strings directly in default frame mode when fps is set', () => {
-    const onWindowChange = vi.fn();
-
-    const container = render(GlobalTimelineBar, {
-      frameCount: 200,
-      frameOffset: 500,
-      windowStart: 10,
-      windowEnd: 150,
-      fps: 24,
-      onWindowChange,
-      onResetWindow: vi.fn(),
-    });
-
-    const startInput = container.querySelector('[data-window-start-input]') as HTMLInputElement;
-    const endInput = container.querySelector('[data-window-end-input]') as HTMLInputElement;
-
-    startInput.value = '00:25.000';
-    startInput.dispatchEvent(new Event('input', { bubbles: true }));
-    startInput.dispatchEvent(new Event('change', { bubbles: true }));
-    expect(onWindowChange).toHaveBeenLastCalledWith(100, 150);
-
-    startInput.value = '25s';
-    startInput.dispatchEvent(new Event('input', { bubbles: true }));
-    startInput.dispatchEvent(new Event('change', { bubbles: true }));
-    expect(onWindowChange).toHaveBeenLastCalledWith(100, 150);
-
-    endInput.value = '00:00:25.500';
-    endInput.dispatchEvent(new Event('input', { bubbles: true }));
-    endInput.dispatchEvent(new Event('change', { bubbles: true }));
-    expect(onWindowChange).toHaveBeenLastCalledWith(10, 112);
-  });
-
-  it('switches to time input mode, parses timestamps and frames, clamps, and handles Escape cleanly', () => {
-    const onWindowChange = vi.fn();
-
-    const container = render(GlobalTimelineBar, {
-      frameCount: 200,
-      frameOffset: 500,
-      windowStart: 10,
-      windowEnd: 59,
-      fps: 24,
-      onWindowChange,
-      onResetWindow: vi.fn(),
-    });
-
-    const timeModeBtn = container.querySelector('[data-input-mode="time"]') as HTMLButtonElement;
-    const startInput = container.querySelector('[data-window-start-input]') as HTMLInputElement;
-    const endInput = container.querySelector('[data-window-end-input]') as HTMLInputElement;
-
-    timeModeBtn.click();
-    flushSync();
-
-    expect(timeModeBtn.getAttribute('aria-pressed')).toBe('true');
-    expect(startInput.value).toBe('00:21.250');
-    expect(endInput.value).toBe('00:23.292');
-
-    // Plain seconds in time mode: 24.5s * 24 = 588 -> local 88
-    endInput.value = '24.5';
-    endInput.dispatchEvent(new Event('input', { bubbles: true }));
-    endInput.dispatchEvent(new Event('change', { bubbles: true }));
-    expect(onWindowChange).toHaveBeenLastCalledWith(10, 88);
-
-    // Explicit frame syntax in time mode: f540 -> local 40
-    startInput.value = 'f540';
-    startInput.dispatchEvent(new Event('input', { bubbles: true }));
-    startInput.dispatchEvent(new Event('change', { bubbles: true }));
-    expect(onWindowChange).toHaveBeenLastCalledWith(40, 59);
-
-    // Out-of-range timestamp clamps to displayMax (699 -> local 199)
-    endInput.value = '83.5s';
-    endInput.dispatchEvent(new Event('input', { bubbles: true }));
-    endInput.dispatchEvent(new Event('change', { bubbles: true }));
-    expect(onWindowChange).toHaveBeenLastCalledWith(10, 199);
-
-    // Invalid input reverts without calling onWindowChange
-    const callsBeforeInvalid = onWindowChange.mock.calls.length;
-    startInput.value = '00:75.000';
-    startInput.dispatchEvent(new Event('input', { bubbles: true }));
-    startInput.dispatchEvent(new Event('change', { bubbles: true }));
-    flushSync();
-    expect(onWindowChange).toHaveBeenCalledTimes(callsBeforeInvalid);
-    expect(startInput.value).toBe('00:21.250');
-
-    // Escape reverts draft and suppresses subsequent blur commit
-    startInput.focus();
-    startInput.value = '00:25.000';
-    startInput.dispatchEvent(new Event('input', { bubbles: true }));
-    startInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-    startInput.dispatchEvent(new Event('blur', { bubbles: true }));
-    flushSync();
-    expect(onWindowChange).toHaveBeenCalledTimes(callsBeforeInvalid);
-    expect(startInput.value).toBe('00:21.250');
-  });
-
-  it('hides input mode toggle and reverts timestamps safely when fps is null', () => {
-    const onWindowChange = vi.fn();
-
-    const container = render(GlobalTimelineBar, {
-      frameCount: 200,
-      frameOffset: 500,
-      windowStart: 10,
-      windowEnd: 59,
-      fps: null,
-      onWindowChange,
-      onResetWindow: vi.fn(),
-    });
-
-    expect(container.querySelector('[data-timeline-input-mode]')).toBeNull();
-
-    const startInput = container.querySelector('[data-window-start-input]') as HTMLInputElement;
-    startInput.value = '00:25.000';
-    startInput.dispatchEvent(new Event('input', { bubbles: true }));
-    startInput.dispatchEvent(new Event('change', { bubbles: true }));
-    flushSync();
-
-    expect(onWindowChange).not.toHaveBeenCalled();
-    expect(startInput.value).toBe('510');
-  });
-
-  it('renders highlight bands on the track and places ticks outside the bar (bottom frames without FPS, top frames + bottom timestamps with FPS)', () => {
+  it('renders highlight bands with labels on the track and places ticks outside the bar', () => {
     const noFpsContainer = render(GlobalTimelineBar, {
       frameCount: 200,
       frameOffset: 500,
@@ -303,20 +107,21 @@ describe('GlobalTimelineBar', () => {
       windowEnd: 199,
       fps: null,
       highlightRanges: [
-        { id: 'hl-1', start: 520, end: 560, color: '#fbbf24' },
+        { id: 'hl-1', start: 520, end: 560, label: 'Intro', color: '#fbbf24' },
         { id: 'hl-2', start: 600, end: 640, color: '#60a5fa' },
       ],
       onWindowChange: vi.fn(),
-      onResetWindow: vi.fn(),
     });
 
     const bands = noFpsContainer.querySelectorAll('[data-timeline-highlight-band]');
     expect(bands).toHaveLength(2);
+    expect(bands[0]?.getAttribute('title')).toBe('Intro (F520–F560)');
+    expect(bands[1]?.getAttribute('title')).toBe('Highlight F600–F640');
     expect(noFpsContainer.querySelector('[data-timeline-ticks-top]')).toBeNull();
+
     const bottomTicksNoFps = noFpsContainer.querySelector('[data-timeline-ticks-bottom]');
     expect(bottomTicksNoFps?.textContent).toContain('500');
     expect(bottomTicksNoFps?.textContent).toContain('699');
-    // Track well itself has no tick text inside
     const wellNoFps = noFpsContainer.querySelector('[data-timeline-well]');
     expect(wellNoFps?.textContent?.trim()).toBe('');
 
@@ -328,7 +133,6 @@ describe('GlobalTimelineBar', () => {
       fps: 24,
       highlightRanges: [{ id: 'hl-1', start: 520, end: 560, color: '#34d399' }],
       onWindowChange: vi.fn(),
-      onResetWindow: vi.fn(),
     });
 
     const topTicks = fpsContainer.querySelector('[data-timeline-ticks-top]');
@@ -338,5 +142,48 @@ describe('GlobalTimelineBar', () => {
     expect(bottomTicks?.textContent).toContain(formatTimecode(500 / 24));
     expect(bottomTicks?.textContent).toContain(formatTimecode(699 / 24));
     expect(fpsContainer.querySelector('[data-timeline-well]')?.textContent?.trim()).toBe('');
+  });
+});
+
+describe('HighlightsPopover', () => {
+  it('renders wider 32rem popover with inline label input, visible frame range badge, and OKLCH hue slider', () => {
+    const onUpdateRange = vi.fn();
+    const onZoomToRange = vi.fn();
+
+    const container = render(HighlightsPopover, {
+      highlightRanges: [{ id: 'hl-1', start: 120, end: 240, label: 'Opening', color: '#fbbf24', datasetIds: null }],
+      datasets: [],
+      fps: 24,
+      onZoomToRange,
+      onUpdateRange,
+      onRemoveRange: vi.fn(),
+      onClearAll: vi.fn(),
+    });
+
+    container.querySelector<HTMLButtonElement>('[data-highlights-trigger]')?.click();
+    flushSync();
+
+    const popover = container.querySelector<HTMLElement>('[data-highlights-popover]');
+    expect(popover).not.toBeNull();
+    expect(popover?.className).toContain('w-[32rem]');
+
+    const labelInput = container.querySelector<HTMLInputElement>('[data-highlight-label-input="0"]');
+    expect(labelInput).not.toBeNull();
+    expect(labelInput?.value).toBe('Opening');
+
+    const zoomBadge = container.querySelector<HTMLButtonElement>('[data-highlight-zoom="0"]');
+    expect(zoomBadge?.textContent).toContain('F120–F240');
+    expect(zoomBadge?.textContent).toContain('(121f)');
+    expect(zoomBadge?.textContent).toContain(formatTimecode(120 / 24));
+
+    labelInput!.value = 'Dark scene';
+    labelInput!.dispatchEvent(new Event('input', { bubbles: true }));
+    expect(onUpdateRange).toHaveBeenLastCalledWith(0, { label: 'Dark scene' });
+
+    const hueSlider = container.querySelector<HTMLInputElement>('[data-highlight-hue-slider="0"]');
+    expect(hueSlider).not.toBeNull();
+    hueSlider!.value = '210';
+    hueSlider!.dispatchEvent(new Event('input', { bubbles: true }));
+    expect(onUpdateRange).toHaveBeenLastCalledWith(0, { color: highlightColorFromHue(210) });
   });
 });

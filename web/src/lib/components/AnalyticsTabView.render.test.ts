@@ -31,6 +31,7 @@ vi.mock('../echarts', async (importOriginal) => {
   };
 });
 
+import { graphInteraction } from '../graphInteraction.svelte';
 import type { AnalyticsReport, GraphTab, WorkspaceDataset } from '../types';
 import { analyzeSeries, initWasmFromBytes } from '../wasm/client';
 import AnalyticsTabView from './AnalyticsTabView.svelte';
@@ -122,6 +123,7 @@ afterEach(() => {
       unmount(instance);
     }
   }
+  graphInteraction.clearFocusedFrame();
   document.body.innerHTML = '';
 });
 
@@ -287,6 +289,68 @@ describe('AnalyticsTabView', () => {
     expect(severityHelp?.getAttribute('title')).toContain('Robust z-score');
     expect(container.textContent).toContain('Δ Local');
     expect(container.textContent).toContain('Severity');
+  });
+
+  it('right-aligns numeric headers and cells in Worst Frames and pulses focusedFrame on row and scene shift click', () => {
+    const dataset = makeDataset({
+      worstSpans: [
+        {
+          startFrame: 73,
+          endFrame: 73,
+          peakFrame: 73,
+          peakValue: 52.0,
+          localDelta: -31.5,
+          robustZ: 9.2,
+        },
+      ],
+      sceneShifts: [
+        {
+          frame: 140,
+          beforeMedian: 84.0,
+          afterMedian: 76.0,
+          delta: -8.0,
+          strength: 6.4,
+          unit: 'score',
+        },
+      ],
+    });
+
+    const onZoomToFrame = vi.fn();
+    const container = render(AnalyticsTabView, {
+      dataset,
+      fps: 24,
+      onSetMetric: vi.fn(),
+      onSetQnormExp: vi.fn(),
+      onSetOutlierSigma: vi.fn(),
+      onZoomToFrame,
+      onOpenGraph: vi.fn(),
+    });
+
+    const headers = Array.from(container.querySelectorAll('table thead th'));
+    expect(headers).toHaveLength(4);
+    expect(headers[1]?.className).toContain('text-right');
+    expect(headers[2]?.className).toContain('text-right');
+    expect(headers[3]?.className).toContain('text-right');
+    expect(container.querySelector('[data-col-help="peak"]')?.className).toContain('justify-end');
+    expect(container.querySelector('[data-col-help="local-delta"]')?.className).toContain('justify-end');
+    expect(container.querySelector('[data-col-help="severity"]')?.className).toContain('justify-end');
+
+    const worstRow = container.querySelector<HTMLButtonElement>('[data-worst-span-row="73"]');
+    expect(worstRow).not.toBeNull();
+    const rowCells = Array.from(worstRow?.children ?? []);
+    expect(rowCells[1]?.className).toContain('text-right');
+    expect(rowCells[2]?.className).toContain('text-right');
+    expect(rowCells[3]?.className).toContain('text-right');
+
+    worstRow?.click();
+    expect(onZoomToFrame).toHaveBeenCalledWith(73, 24);
+    expect(graphInteraction.focusedFrame?.frame).toBe(73);
+
+    const shiftChip = container.querySelector<HTMLButtonElement>('[data-scene-shift-chip="140"]');
+    expect(shiftChip).not.toBeNull();
+    shiftChip?.click();
+    expect(onZoomToFrame).toHaveBeenCalledWith(140, 48);
+    expect(graphInteraction.focusedFrame?.frame).toBe(140);
   });
 });
 

@@ -786,4 +786,96 @@ describe('MetricChart highlight mode and floating tool pill', () => {
 
     expect(graphInteraction.highlightRanges[0]).toMatchObject({ start: 650, end: 670 });
   });
+
+  it('renders resize and move grab handles for a selected highlight in Select mode and translates [start, end] preserving span', () => {
+    const { wrapper } = renderChart({
+      metric: 'ssimu2',
+      series: makeSeries(200),
+      frameCount: 200,
+      frameOffset: 500,
+      windowStart: 0,
+      windowEnd: 199,
+      invertY: false,
+      fps: null,
+      heightPx: CHART_HEIGHT,
+    });
+
+    graphInteraction.addHighlightRange({ id: 'hl-move', start: 540, end: 580 });
+    graphInteraction.setDragMode('select');
+    graphInteraction.selectHighlight('hl-move');
+    flushSync();
+
+    const handles = wrapper.querySelector('[data-selected-highlight-handles="hl-move"]');
+    const startHandle = wrapper.querySelector('[data-highlight-resize-handle="start"]') as HTMLButtonElement;
+    const endHandle = wrapper.querySelector('[data-highlight-resize-handle="end"]') as HTMLButtonElement;
+    const moveHandle = wrapper.querySelector('[data-highlight-move-handle]') as HTMLButtonElement;
+
+    expect(handles).not.toBeNull();
+    expect(startHandle).not.toBeNull();
+    expect(endHandle).not.toBeNull();
+    expect(moveHandle).not.toBeNull();
+
+    const plotLeft = TIMELINE_GRID.left;
+    const plotWidth = CHART_WIDTH - TIMELINE_GRID.left - TIMELINE_GRID.right;
+    const frameToX = (frame: number) => plotLeft + ((frame - 500) / 199) * plotWidth;
+
+    // Drag move handle +30 frames from center (560 -> 590) -> [570..610], preserving span = 40
+    moveHandle.dispatchEvent(createPointerEvent('pointerdown', { clientX: frameToX(560), clientY: 20 }));
+    wrapper.dispatchEvent(createPointerEvent('pointermove', { clientX: frameToX(590), clientY: 20 }));
+    wrapper.dispatchEvent(createPointerEvent('pointerup', { clientX: frameToX(590), clientY: 20 }));
+    flushSync();
+
+    const moved = graphInteraction.highlightRanges[0];
+    expect(moved.end - moved.start).toBe(40);
+    expect(moved.start).toBe(570);
+    expect(moved.end).toBe(610);
+
+    // Drag move handle far past the right bound -> clamps to [659..699] preserving span = 40
+    moveHandle.dispatchEvent(createPointerEvent('pointerdown', { clientX: frameToX(590), clientY: 20 }));
+    wrapper.dispatchEvent(createPointerEvent('pointermove', { clientX: frameToX(699) + 100, clientY: 20 }));
+    wrapper.dispatchEvent(createPointerEvent('pointerup', { clientX: frameToX(699) + 100, clientY: 20 }));
+    flushSync();
+
+    expect(graphInteraction.highlightRanges[0]).toMatchObject({ start: 659, end: 699 });
+  });
+
+  it('renders focused-frame attention marker when pulseFrame is triggered and clears after timeout', () => {
+    vi.useFakeTimers();
+    try {
+      renderChart({
+        metric: 'ssimu2',
+        series: makeSeries(200),
+        frameCount: 200,
+        frameOffset: 500,
+        windowStart: 0,
+        windowEnd: 199,
+        invertY: false,
+        fps: null,
+        heightPx: CHART_HEIGHT,
+      });
+
+      graphInteraction.pulseFrame(540, 3000);
+      flushSync();
+
+      const pulsedOption = mockState.lastOptions[0] as {
+        series?: Array<{ id?: string; markLine?: { data?: Array<{ xAxis?: number; name?: string }> } }>;
+      };
+      expect(pulsedOption.series?.some((entry) => entry.id === '__focused_frame')).toBe(true);
+      expect(pulsedOption.series?.[0]?.markLine?.data).toContainEqual(
+        expect.objectContaining({ xAxis: 540, name: 'focus 540' }),
+      );
+
+      vi.advanceTimersByTime(3000);
+      flushSync();
+
+      const clearedOption = mockState.lastOptions[0] as {
+        series?: Array<{ id?: string }>;
+      };
+      expect(graphInteraction.focusedFrame).toBeNull();
+      expect(clearedOption.series?.some((entry) => entry.id === '__focused_frame')).toBe(false);
+    } finally {
+      graphInteraction.clearFocusedFrame();
+      vi.useRealTimers();
+    }
+  });
 });

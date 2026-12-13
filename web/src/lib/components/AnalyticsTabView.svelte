@@ -1,6 +1,7 @@
 <script lang="ts">
   import { Activity, Crosshair, Info, LineChart, TriangleAlert } from '@lucide/svelte';
 
+  import { graphInteraction } from '../graphInteraction.svelte';
   import { formatDelta, formatFrameLabel, formatScore, formatTimecode, metricMeta } from '../metricScale';
   import type { MetricKind, WorkspaceDataset } from '../types';
   import Badge from '../ui/Badge.svelte';
@@ -98,6 +99,11 @@
     if (Number.isFinite(parsed) && parsed > 0) {
       onSetQnormExp(dataset.id, parsed);
     }
+  }
+
+  function handleFocusFrame(displayFrame: number, radius: number): void {
+    graphInteraction.pulseFrame(displayFrame);
+    onZoomToFrame(displayFrame, radius);
   }
 </script>
 
@@ -340,10 +346,10 @@
         </p>
       {:else}
         <div class="overflow-x-auto rounded-md border border-rule bg-well">
-          <table class="w-full border-collapse text-left font-data text-xs">
+          <table class="w-full table-fixed border-collapse text-left font-data text-xs">
             <thead>
               <tr class="border-b border-rule text-[11px] text-hint">
-                <th class="px-2.5 py-1.5 font-medium">
+                <th class="px-2.5 py-1.5 text-left font-medium">
                   <Tooltip text={COL_FRAME_TOOLTIP} side="top">
                     <span
                       data-col-help="frame"
@@ -355,36 +361,36 @@
                     </span>
                   </Tooltip>
                 </th>
-                <th class="px-2.5 py-1.5 font-medium">
+                <th class="px-2.5 py-1.5 text-right font-medium">
                   <Tooltip text={COL_PEAK_TOOLTIP} side="top">
                     <span
                       data-col-help="peak"
                       title={COL_PEAK_TOOLTIP}
-                      class="inline-flex cursor-help items-center gap-1"
+                      class="inline-flex cursor-help items-center justify-end gap-1"
                     >
                       <span>Peak</span>
                       <Info size={11} aria-hidden="true" />
                     </span>
                   </Tooltip>
                 </th>
-                <th class="px-2.5 py-1.5 font-medium">
+                <th class="px-2.5 py-1.5 text-right font-medium">
                   <Tooltip text={COL_LOCAL_DELTA_TOOLTIP} side="top">
                     <span
                       data-col-help="local-delta"
                       title={COL_LOCAL_DELTA_TOOLTIP}
-                      class="inline-flex cursor-help items-center gap-1"
+                      class="inline-flex cursor-help items-center justify-end gap-1"
                     >
                       <span>Δ Local</span>
                       <Info size={11} aria-hidden="true" />
                     </span>
                   </Tooltip>
                 </th>
-                <th class="px-2.5 py-1.5 font-medium">
+                <th class="px-2.5 py-1.5 text-right font-medium">
                   <Tooltip text={COL_SEVERITY_TOOLTIP} side="top">
                     <span
                       data-col-help="severity"
                       title={COL_SEVERITY_TOOLTIP}
-                      class="inline-flex cursor-help items-center gap-1"
+                      class="inline-flex cursor-help items-center justify-end gap-1"
                     >
                       <span>Severity</span>
                       <Info size={11} aria-hidden="true" />
@@ -401,16 +407,18 @@
                     <button
                       type="button"
                       data-worst-span-row={span.peakFrame}
-                      onclick={() => onZoomToFrame(span.peakFrame, spanRadius)}
+                      onclick={() => handleFocusFrame(span.peakFrame, spanRadius)}
                       class="grid w-full grid-cols-4 items-center px-2.5 py-1.5 text-left transition-colors hover:bg-white/[0.06] focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-accent"
                     >
                       <span class="flex items-center gap-1 text-fg">
                         <Crosshair size={11} class="shrink-0 text-muted" aria-hidden="true" />
                         {formatSpanLabel(span.startFrame, span.endFrame, span.peakFrame)}
                       </span>
-                      <span class="text-fg">{formatScore(span.peakValue, dataset.metric)}</span>
-                      <span class="text-danger">{formatDelta(span.localDelta, dataset.metric)}</span>
-                      <span class="text-muted">{span.robustZ.toFixed(1)}σ</span>
+                      <span class="text-right tabular-nums text-fg">{formatScore(span.peakValue, dataset.metric)}</span>
+                      <span class="text-right tabular-nums text-danger">
+                        {formatDelta(span.localDelta, dataset.metric)}
+                      </span>
+                      <span class="text-right tabular-nums text-muted">{span.robustZ.toFixed(1)}σ</span>
                     </button>
                   </td>
                 </tr>
@@ -429,7 +437,7 @@
             <button
               type="button"
               data-scene-shift-chip={shift.frame}
-              onclick={() => onZoomToFrame(shift.frame, 48)}
+              onclick={() => handleFocusFrame(shift.frame, 48)}
               class="inline-flex items-center gap-1.5 rounded-md border border-rule-strong bg-panel px-2 py-1 font-data text-xs text-fg transition-colors hover:bg-raised"
             >
               <span class="text-fg">{formatShiftFrameLabel(shift.frame)}</span>

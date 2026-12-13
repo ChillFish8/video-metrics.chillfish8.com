@@ -7,6 +7,7 @@ export interface HighlightRange {
   id?: string;
   start: number;
   end: number;
+  label?: string;
   color?: string;
   datasetIds?: string[] | null;
 }

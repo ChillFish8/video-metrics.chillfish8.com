@@ -3,6 +3,7 @@
 
   import { clickOutside } from '../clickOutside';
   import { getDatasetColorFamily } from '../echarts';
+  import { graphInteraction } from '../graphInteraction.svelte';
   import { resolveDropZone } from '../layoutTree';
   import { EDITOR_TAB_DRAG_MIME, tabDrag } from '../tabDrag.svelte';
   import type {
@@ -324,6 +325,10 @@
     }
 
     dropZone = null;
+  }
+  function handleGraphZoomToFrame(displayFrame: number, radius?: number): void {
+    graphInteraction.pulseFrame(displayFrame);
+    onZoomToFrame(displayFrame, radius);
   }
 </script>
 
@@ -724,7 +729,7 @@
           {onSetQnormExp}
           onToggleOverlay={(datasetId) => onToggleOverlay(activeTab.id, datasetId)}
           {onWindowChange}
-          {onZoomToFrame}
+          onZoomToFrame={handleGraphZoomToFrame}
         />
       {:else if activeTab?.kind === 'analytics' && analyticsDataset !== null}
         <AnalyticsTabView

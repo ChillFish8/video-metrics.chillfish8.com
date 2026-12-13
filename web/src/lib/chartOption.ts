@@ -59,6 +59,7 @@ export interface TimelineOptionInput {
   highlightRanges?: readonly HighlightRange[];
   selectedHighlightId?: string | null;
   activeDatasetIds?: readonly string[];
+  focusedFrame?: number | null;
 }
 
 export interface PhaseOptionInput {
@@ -511,8 +512,10 @@ function buildHighlightMarkAreaPair(
 
   const visibleHighlightStart = Math.max(axisMin, clampedDomainStart);
   const visibleHighlightEnd = Math.min(axisMax, clampedDomainEnd);
-  const labelText =
+  const rangeText =
     clampedDomainStart === clampedDomainEnd ? `F${clampedDomainStart}` : `F${clampedDomainStart}–F${clampedDomainEnd}`;
+  const customLabel = highlightRange.label?.trim();
+  const labelText = customLabel && customLabel.length > 0 ? `${customLabel} · ${rangeText}` : rangeText;
   const strokeColor = highlightRange.color?.trim() || defaultHighlightColor(colorIndex);
   const fillColor = hexToRgba(strokeColor, isSelected ? 0.26 : 0.14);
 
@@ -600,7 +603,45 @@ function buildTimelineMarkArea(
   };
 }
 
-function buildSceneShiftMarkLine(shifts: SceneShift[], tokens: ChartTokens): Record<string, unknown> {
+function buildTimelineMarkLine(
+  shifts: SceneShift[],
+  focusedFrame: number | null,
+  tokens: ChartTokens,
+): Record<string, unknown> | undefined {
+  const data: Record<string, unknown>[] = shifts.map((shift) => ({
+    xAxis: shift.frame,
+    name: `shift ${shift.frame}`,
+  }));
+
+  if (focusedFrame !== null) {
+    data.push({
+      xAxis: focusedFrame,
+      name: `focus ${focusedFrame}`,
+      lineStyle: {
+        color: '#ffffff',
+        type: 'dashed',
+        width: 1.5,
+        opacity: 0.9,
+      },
+      label: {
+        show: true,
+        position: 'insideStartTop',
+        color: '#ffffff',
+        backgroundColor: hexToRgba(tokens.accent, 0.9),
+        borderRadius: 3,
+        padding: [2, 5],
+        fontFamily: DATA_FONT,
+        fontSize: 10,
+        fontWeight: 'bold',
+        formatter: () => `F${focusedFrame}`,
+      },
+    });
+  }
+
+  if (data.length === 0) {
+    return undefined;
+  }
+
   return {
     silent: true,
     symbol: ['none', 'none'],
@@ -618,11 +659,29 @@ function buildSceneShiftMarkLine(shifts: SceneShift[], tokens: ChartTokens): Rec
       fontSize: 9,
       formatter: (item: { value?: number }) => (item.value != null ? `f${item.value}` : ''),
     },
-    data: shifts.map((shift) => ({
-      xAxis: shift.frame,
-      name: `shift ${shift.frame}`,
-    })),
+    data,
   };
+}
+
+function resolveFocusedFrameValues(visibleSeries: readonly ChartSeriesInput[], localFrame: number): number[] {
+  if (localFrame < 0) {
+    return [];
+  }
+
+  const primarySeries = visibleSeries.filter((entry) => !entry.dashed);
+  const candidates = primarySeries.length > 0 ? primarySeries : visibleSeries;
+  const values: number[] = [];
+
+  for (const entry of candidates) {
+    if (localFrame < entry.values.length) {
+      const sample = entry.values[localFrame];
+      if (Number.isFinite(sample)) {
+        values.push(sample);
+      }
+    }
+  }
+
+  return values;
 }
 
 export function buildTimelineOption(input: TimelineOptionInput): EChartsCoreOption {
@@ -648,6 +707,7 @@ export function buildTimelineOption(input: TimelineOptionInput): EChartsCoreOpti
     highlightRanges,
     selectedHighlightId = null,
     activeDatasetIds,
+    focusedFrame = null,
   } = input;
 
   const decimals = metricDecimals(metric);
@@ -666,8 +726,13 @@ export function buildTimelineOption(input: TimelineOptionInput): EChartsCoreOpti
         : [];
   const chartDatasetIds = activeDatasetIds != null ? new Set(activeDatasetIds) : extractDatasetIdsFromSeries(series);
 
-  const visibleShifts = sceneShifts.filter((shift) => shift.frame >= axisMin && shift.frame <= axisMax);
-  const markLine = showShifts && visibleShifts.length > 0 ? buildSceneShiftMarkLine(visibleShifts, tokens) : undefined;
+  const visibleShifts = showShifts
+    ? sceneShifts.filter((shift) => shift.frame >= axisMin && shift.frame <= axisMax)
+    : [];
+  const roundedFocus = focusedFrame != null && Number.isFinite(focusedFrame) ? Math.round(focusedFrame) : null;
+  const visibleFocusedFrame =
+    roundedFocus !== null && roundedFocus >= axisMin && roundedFocus <= axisMax ? roundedFocus : null;
+  const markLine = buildTimelineMarkLine(visibleShifts, visibleFocusedFrame, tokens);
   const markArea = buildTimelineMarkArea(
     metric,
     showReferenceBands,
@@ -767,6 +832,29 @@ export function buildTimelineOption(input: TimelineOptionInput): EChartsCoreOpti
           value: [point.frame, point.value],
           outlier: point,
         })),
+      });
+    }
+  }
+
+  if (visibleFocusedFrame !== null) {
+    const focusValues = resolveFocusedFrameValues(visibleSeries, visibleFocusedFrame - frameOffset);
+    if (focusValues.length > 0) {
+      builtSeries.push({
+        type: 'scatter',
+        id: '__focused_frame',
+        name: 'Focused frame',
+        z: 10,
+        silent: true,
+        symbol: 'circle',
+        symbolSize: 14,
+        itemStyle: {
+          color: hexToRgba(tokens.accent, 0.35),
+          borderColor: '#ffffff',
+          borderWidth: 2.5,
+          shadowBlur: 14,
+          shadowColor: tokens.accent,
+        },
+        data: focusValues.map((value) => [visibleFocusedFrame, value]),
       });
     }
   }

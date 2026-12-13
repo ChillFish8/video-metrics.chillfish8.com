@@ -709,6 +709,74 @@ describe('buildTimelineOption', () => {
     expect(pairs[1][0].itemStyle?.color).toContain('0.26');
     expect(pairs[1][0].label?.fontWeight).toBe('bold');
   });
+
+  it('displays custom highlight labels alongside the frame range on markArea', () => {
+    const option = buildTimelineOption({
+      metric: 'ssimu2',
+      series: [makeSeries('ds-1', 'Encode A', CHART_TOKEN_FALLBACKS.accent, new Array(300).fill(82))],
+      frameCount: 300,
+      frameOffset: 100,
+      invertY: false,
+      fps: null,
+      tokens: CHART_TOKEN_FALLBACKS,
+      highlightRanges: [
+        { id: 'hl-named', start: 120, end: 240, label: 'Dark scene', color: '#fbbf24' },
+        { id: 'hl-blank', start: 260, end: 260, label: '   ', color: '#60a5fa' },
+      ],
+    });
+
+    const seriesList = option.series as {
+      markArea?: { data: [{ name?: string }, { xAxis?: number }][] };
+    }[];
+    const pairs = seriesList[0].markArea?.data ?? [];
+    expect(pairs).toHaveLength(2);
+    expect(pairs[0][0].name).toBe('Dark scene · F120–F240');
+    expect(pairs[1][0].name).toBe('F260');
+  });
+
+  it('renders focusedFrame as a vertical dashed marker line and glowing target ring scatter point', () => {
+    const values = new Array(100).fill(82);
+    values[25] = 61.5;
+
+    const option = buildTimelineOption({
+      metric: 'ssimu2',
+      series: [makeSeries('ds-1', 'Encode A', CHART_TOKEN_FALLBACKS.accent, values)],
+      frameCount: 100,
+      frameOffset: 500,
+      invertY: false,
+      fps: null,
+      tokens: CHART_TOKEN_FALLBACKS,
+      focusedFrame: 525,
+    });
+
+    const seriesList = option.series as {
+      id: string;
+      type: string;
+      data?: unknown[];
+      markLine?: { data: { xAxis: number; name?: string }[] };
+    }[];
+    expect(seriesList[0].markLine?.data).toContainEqual(expect.objectContaining({ xAxis: 525, name: 'focus 525' }));
+
+    const focusScatter = seriesList.find((entry) => entry.id === '__focused_frame');
+    expect(focusScatter?.type).toBe('scatter');
+    expect(focusScatter?.data).toEqual([[525, 61.5]]);
+
+    const outOfRange = buildTimelineOption({
+      metric: 'ssimu2',
+      series: [makeSeries('ds-1', 'Encode A', CHART_TOKEN_FALLBACKS.accent, values)],
+      frameCount: 100,
+      frameOffset: 500,
+      visibleStart: 0,
+      visibleEnd: 20,
+      invertY: false,
+      fps: null,
+      tokens: CHART_TOKEN_FALLBACKS,
+      focusedFrame: 525,
+    });
+    const outOfRangeSeries = outOfRange.series as { id: string; markLine?: unknown }[];
+    expect(outOfRangeSeries[0].markLine).toBeUndefined();
+    expect(outOfRangeSeries.find((entry) => entry.id === '__focused_frame')).toBeUndefined();
+  });
 });
 
 describe('buildPhaseOption', () => {
