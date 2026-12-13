@@ -485,6 +485,70 @@ describe('buildTimelineOption', () => {
       expect(entry.data.map(([x]) => x)).toEqual([0, 2]);
     }
   });
+
+  it('renders highlightRange as a shaded dashed markArea, clamps to domain, and ignores non-overlapping ranges', () => {
+    const option = buildTimelineOption({
+      metric: 'ssimu2',
+      series: [makeSeries('s1', 'encode', CHART_TOKEN_FALLBACKS.accent, new Array(300).fill(82))],
+      frameCount: 300,
+      frameOffset: 100,
+      invertY: false,
+      fps: null,
+      tokens: CHART_TOKEN_FALLBACKS,
+      highlightRange: { start: 120, end: 240 },
+    });
+
+    const seriesList = option.series as {
+      markArea?: {
+        data: [
+          { name?: string; xAxis?: number; yAxis?: number; itemStyle?: { borderType?: string } },
+          { xAxis?: number; yAxis?: number },
+        ][];
+      };
+    }[];
+    const markAreaData = seriesList[0].markArea?.data;
+    expect(markAreaData).toHaveLength(1);
+    expect(markAreaData?.[0]?.[0]?.xAxis).toBe(120);
+    expect(markAreaData?.[0]?.[1]?.xAxis).toBe(240);
+    expect(markAreaData?.[0]?.[0]?.name).toBe('F120–F240');
+    expect(markAreaData?.[0]?.[0]?.itemStyle?.borderType).toBe('dashed');
+
+    // Partially overlapping highlight clamps cleanly to the dataset domain [100..399]
+    const clampedOption = buildTimelineOption({
+      metric: 'ssimu2',
+      series: [makeSeries('s1', 'encode', CHART_TOKEN_FALLBACKS.accent, new Array(300).fill(82))],
+      frameCount: 300,
+      frameOffset: 100,
+      invertY: false,
+      fps: null,
+      tokens: CHART_TOKEN_FALLBACKS,
+      showReferenceBands: true,
+      highlightRange: { start: 50, end: 180 },
+    });
+    const clampedSeries = clampedOption.series as {
+      markArea?: { data: [{ xAxis?: number; yAxis?: number }, { xAxis?: number; yAxis?: number }][] };
+    }[];
+    const clampedEntries = clampedSeries[0].markArea?.data ?? [];
+    const highlightEntry = clampedEntries.find((pair) => pair[0].xAxis != null);
+    const refBandEntries = clampedEntries.filter((pair) => pair[0].yAxis != null);
+    expect(highlightEntry?.[0]?.xAxis).toBe(100);
+    expect(highlightEntry?.[1]?.xAxis).toBe(180);
+    expect(refBandEntries.length).toBeGreaterThan(0);
+
+    // Non-overlapping highlight is ignored cleanly
+    const outsideOption = buildTimelineOption({
+      metric: 'ssimu2',
+      series: [makeSeries('s1', 'encode', CHART_TOKEN_FALLBACKS.accent, new Array(100).fill(82))],
+      frameCount: 100,
+      frameOffset: 500,
+      invertY: false,
+      fps: null,
+      tokens: CHART_TOKEN_FALLBACKS,
+      highlightRange: { start: 10, end: 80 },
+    });
+    const outsideSeries = outsideOption.series as { markArea?: unknown }[];
+    expect(outsideSeries[0].markArea).toBeUndefined();
+  });
 });
 
 describe('buildPhaseOption', () => {

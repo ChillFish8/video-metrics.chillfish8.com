@@ -47,6 +47,7 @@ export interface TimelineOptionInput {
   showShifts?: boolean;
   showReferenceBands?: boolean;
   hiddenSeriesIds?: ReadonlySet<string>;
+  highlightRange?: { start: number; end: number } | null;
 }
 
 export interface PhaseOptionInput {
@@ -346,13 +347,109 @@ export function formatTimelineTooltip(
   return [header, ...lines].join('<br/>');
 }
 
-function buildReferenceBandMarkArea(metric: MetricKind, tokens: ChartTokens): Record<string, unknown> {
+function buildReferenceBandMarkAreaPairs(metric: MetricKind): Record<string, unknown>[][] {
   const bands = metricMeta(metric).referenceBands;
   const alphaByTone = {
     ok: 'rgba(74, 222, 128, 0.06)',
     warn: 'rgba(251, 191, 36, 0.05)',
     danger: 'rgba(248, 113, 113, 0.05)',
   } as const;
+
+  return bands.map((band) => [
+    {
+      name: band.label,
+      yAxis: band.from,
+      itemStyle: { color: alphaByTone[band.tone] },
+    },
+    {
+      yAxis: band.to,
+    },
+  ]);
+}
+
+function buildHighlightMarkAreaPair(
+  highlightRange: { start: number; end: number },
+  frameOffset: number,
+  frameCount: number,
+  axisMin: number,
+  axisMax: number,
+  tokens: ChartTokens,
+): Record<string, unknown>[] | null {
+  if (frameCount <= 0) return null;
+  if (!Number.isFinite(highlightRange.start) || !Number.isFinite(highlightRange.end)) return null;
+
+  const rawStart = Math.round(Math.min(highlightRange.start, highlightRange.end));
+  const rawEnd = Math.round(Math.max(highlightRange.start, highlightRange.end));
+  const domainMin = frameOffset;
+  const domainMax = frameOffset + Math.max(frameCount - 1, 0);
+
+  if (rawEnd < domainMin || rawStart > domainMax) {
+    return null;
+  }
+
+  const clampedDomainStart = Math.max(domainMin, rawStart);
+  const clampedDomainEnd = Math.min(domainMax, rawEnd);
+
+  if (clampedDomainEnd < axisMin || clampedDomainStart > axisMax) {
+    return null;
+  }
+
+  const visibleHighlightStart = Math.max(axisMin, clampedDomainStart);
+  const visibleHighlightEnd = Math.min(axisMax, clampedDomainEnd);
+  const labelText =
+    clampedDomainStart === clampedDomainEnd ? `F${clampedDomainStart}` : `F${clampedDomainStart}–F${clampedDomainEnd}`;
+
+  return [
+    {
+      name: labelText,
+      xAxis: visibleHighlightStart,
+      itemStyle: {
+        color: 'rgba(251, 191, 36, 0.14)',
+        borderColor: tokens.warn,
+        borderWidth: 1,
+        borderType: 'dashed',
+      },
+      label: {
+        show: true,
+        position: 'insideTop',
+        color: tokens.warn,
+        fontFamily: DATA_FONT,
+        fontSize: 9,
+        distance: 4,
+      },
+    },
+    {
+      xAxis: visibleHighlightEnd,
+    },
+  ];
+}
+
+function buildTimelineMarkArea(
+  metric: MetricKind,
+  showReferenceBands: boolean,
+  highlightRange: { start: number; end: number } | null | undefined,
+  frameOffset: number,
+  frameCount: number,
+  axisMin: number,
+  axisMax: number,
+  tokens: ChartTokens,
+): Record<string, unknown> | undefined {
+  const data: Record<string, unknown>[][] = [];
+
+  if (showReferenceBands) {
+    data.push(...buildReferenceBandMarkAreaPairs(metric));
+  }
+
+  if (highlightRange != null) {
+    const highlightPair = buildHighlightMarkAreaPair(highlightRange, frameOffset, frameCount, axisMin, axisMax, tokens);
+    if (highlightPair != null) {
+      data.push(highlightPair);
+    }
+  }
+
+  if (data.length === 0) {
+    return undefined;
+  }
 
   return {
     silent: true,
@@ -364,16 +461,7 @@ function buildReferenceBandMarkArea(metric: MetricKind, tokens: ChartTokens): Re
       fontFamily: DATA_FONT,
       fontSize: 9,
     },
-    data: bands.map((band) => [
-      {
-        name: band.label,
-        yAxis: band.from,
-        itemStyle: { color: alphaByTone[band.tone] },
-      },
-      {
-        yAxis: band.to,
-      },
-    ]),
+    data,
   };
 }
 
@@ -421,6 +509,7 @@ export function buildTimelineOption(input: TimelineOptionInput): EChartsCoreOpti
     showShifts = false,
     showReferenceBands = false,
     hiddenSeriesIds,
+    highlightRange,
   } = input;
 
   const decimals = metricDecimals(metric);
@@ -433,7 +522,16 @@ export function buildTimelineOption(input: TimelineOptionInput): EChartsCoreOpti
 
   const visibleShifts = sceneShifts.filter((shift) => shift.frame >= axisMin && shift.frame <= axisMax);
   const markLine = showShifts && visibleShifts.length > 0 ? buildSceneShiftMarkLine(visibleShifts, tokens) : undefined;
-  const markArea = showReferenceBands ? buildReferenceBandMarkArea(metric, tokens) : undefined;
+  const markArea = buildTimelineMarkArea(
+    metric,
+    showReferenceBands,
+    highlightRange,
+    frameOffset,
+    frameCount,
+    axisMin,
+    axisMax,
+    tokens,
+  );
 
   const builtSeries: Record<string, unknown>[] = [];
 

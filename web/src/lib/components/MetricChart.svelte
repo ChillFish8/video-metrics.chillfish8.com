@@ -1,6 +1,7 @@
 <script lang="ts">
   import { buildTimelineOption, TIMELINE_GRID, type DecimateFn, type DecimatePrunedFn } from '../chartOption';
   import { echarts, GLOBAL_CHART_SYNC_GROUP, readChartTokens, registerChartTheme, type EChartsType } from '../echarts';
+  import { graphInteraction, type GraphDragMode } from '../graphInteraction.svelte';
   import { formatTimecode } from '../metricScale';
   import type { ChartSeriesInput, MetricKind, OutlierDisplayMode, OutlierPoint, SceneShift } from '../types';
 
@@ -28,6 +29,7 @@
 
   interface BrushDragSession {
     pointerId: number;
+    mode: GraphDragMode;
     startX: number;
     currentX: number;
     plotLeft: number;
@@ -38,6 +40,7 @@
   }
 
   interface BrushOverlayState {
+    mode: GraphDragMode;
     leftPx: number;
     widthPx: number;
     startDisplayFrame: number;
@@ -116,8 +119,16 @@
     return Math.round(axisMin + ratio * (axisMax - axisMin));
   }
 
-  function buildBrushLabel(startDisplayFrame: number, endDisplayFrame: number, frameSpan: number): string {
-    const framePart = `f${startDisplayFrame} – f${endDisplayFrame} (${frameSpan}f)`;
+  function buildBrushLabel(
+    startDisplayFrame: number,
+    endDisplayFrame: number,
+    frameSpan: number,
+    mode: GraphDragMode,
+  ): string {
+    const framePart =
+      mode === 'highlight'
+        ? `Highlight F${startDisplayFrame}–F${endDisplayFrame} (${frameSpan}f)`
+        : `f${startDisplayFrame} – f${endDisplayFrame} (${frameSpan}f)`;
     if (fps != null && Number.isFinite(fps) && fps > 0) {
       const startTc = formatTimecode(startDisplayFrame / fps);
       const endTc = formatTimecode(endDisplayFrame / fps);
@@ -145,8 +156,12 @@
   function handlePointerDown(event: PointerEvent): void {
     suppressNextClick = false;
 
-    if (event.button !== 0 || event.ctrlKey || event.metaKey || event.altKey) return;
-    if (onWindowChange == null || frameCount <= 1) return;
+    if (event.button !== 0 || event.altKey) return;
+    if (frameCount <= 1) return;
+
+    const mode: GraphDragMode =
+      event.ctrlKey || event.metaKey || graphInteraction.dragMode === 'highlight' ? 'highlight' : 'zoom';
+    if (mode === 'zoom' && onWindowChange == null) return;
 
     const rect = getPlotRect();
     if (rect == null) return;
@@ -172,6 +187,7 @@
 
     brushDrag = {
       pointerId: event.pointerId ?? 0,
+      mode,
       startX: offsetX,
       currentX: offsetX,
       plotLeft,
@@ -223,12 +239,13 @@
     const alignRight = leftPx > (brushDrag.plotLeft + brushDrag.plotRight) / 2;
 
     brushOverlay = {
+      mode: brushDrag.mode,
       leftPx,
       widthPx,
       startDisplayFrame,
       endDisplayFrame,
       frameSpan,
-      labelText: buildBrushLabel(startDisplayFrame, endDisplayFrame, frameSpan),
+      labelText: buildBrushLabel(startDisplayFrame, endDisplayFrame, frameSpan, brushDrag.mode),
       alignRight,
     };
   }
@@ -247,13 +264,20 @@
       wrapper.releasePointerCapture(session.pointerId);
     }
 
-    if (session.active && overlay != null && onWindowChange != null) {
-      const maxLocal = Math.max(frameCount - 1, 0);
-      const nextStartLocal = Math.max(0, Math.min(maxLocal, overlay.startDisplayFrame - frameOffset));
-      const nextEndLocal = Math.max(nextStartLocal, Math.min(maxLocal, overlay.endDisplayFrame - frameOffset));
+    if (session.active && overlay != null) {
+      if (session.mode === 'highlight') {
+        graphInteraction.setHighlightRange({
+          start: overlay.startDisplayFrame,
+          end: overlay.endDisplayFrame,
+        });
+      } else if (onWindowChange != null) {
+        const maxLocal = Math.max(frameCount - 1, 0);
+        const nextStartLocal = Math.max(0, Math.min(maxLocal, overlay.startDisplayFrame - frameOffset));
+        const nextEndLocal = Math.max(nextStartLocal, Math.min(maxLocal, overlay.endDisplayFrame - frameOffset));
 
-      if (nextStartLocal !== session.curStart || nextEndLocal !== session.curEnd) {
-        onWindowChange(nextStartLocal, nextEndLocal);
+        if (nextStartLocal !== session.curStart || nextEndLocal !== session.curEnd) {
+          onWindowChange(nextStartLocal, nextEndLocal);
+        }
       }
     }
 
@@ -418,6 +442,7 @@
       outlierMode,
       showShifts,
       showReferenceBands,
+      highlightRange: graphInteraction.highlightRange,
     });
 
     chart.setOption(option, { replaceMerge: ['series'] });
@@ -432,7 +457,7 @@
   role="presentation"
   class="relative w-full overflow-hidden rounded-md border border-rule bg-well select-none {heightPx === undefined
     ? 'h-full min-h-[240px] flex-1'
-    : ''} {onWindowChange ? 'cursor-crosshair' : ''}"
+    : ''} {(onWindowChange || graphInteraction.dragMode === 'highlight') && frameCount > 1 ? 'cursor-crosshair' : ''}"
   style:height={heightPx !== undefined ? `${heightPx}px` : undefined}
   onpointerdown={handlePointerDown}
   onpointermove={handlePointerMove}
@@ -442,10 +467,61 @@
 >
   <div bind:this={container} class="h-full w-full"></div>
 
+  <div
+    data-chart-tool-pill
+    role="toolbar"
+    tabindex="-1"
+    aria-label="Chart interaction mode"
+    class="absolute top-2 right-2 z-20 flex items-center gap-0.5 rounded-md border border-rule-strong bg-panel/90 p-0.5 shadow-sm backdrop-blur-sm"
+    onpointerdown={(event) => event.stopPropagation()}
+    ondblclick={(event) => event.stopPropagation()}
+  >
+    <button
+      type="button"
+      data-chart-tool="zoom"
+      aria-pressed={graphInteraction.dragMode === 'zoom'}
+      title="Drag to zoom (hold Ctrl to highlight)"
+      onclick={() => graphInteraction.setDragMode('zoom')}
+      class="rounded px-1.5 py-0.5 text-[10px] font-medium transition-colors {graphInteraction.dragMode === 'zoom'
+        ? 'bg-accent-soft text-accent-strong'
+        : 'text-muted hover:bg-raised/80 hover:text-fg'}"
+    >
+      Zoom
+    </button>
+    <button
+      type="button"
+      data-chart-tool="highlight"
+      aria-pressed={graphInteraction.dragMode === 'highlight'}
+      title="Drag to highlight across all charts"
+      onclick={() => graphInteraction.setDragMode('highlight')}
+      class="rounded px-1.5 py-0.5 text-[10px] font-medium transition-colors {graphInteraction.dragMode === 'highlight'
+        ? 'bg-warn/18 text-warn'
+        : 'text-muted hover:bg-raised/80 hover:text-fg'}"
+    >
+      Highlight
+    </button>
+    {#if graphInteraction.highlightRange !== null}
+      <button
+        type="button"
+        data-chart-tool="clear-highlight"
+        aria-label="Clear highlight"
+        title="Clear highlight F{graphInteraction.highlightRange.start}–F{graphInteraction.highlightRange.end}"
+        onclick={() => graphInteraction.clearHighlightRange()}
+        class="ml-0.5 flex items-center gap-1 border-l border-rule pl-1.5 pr-1 py-0.5 font-data text-[10px] text-warn transition-colors hover:text-fg"
+      >
+        <span>F{graphInteraction.highlightRange.start}–F{graphInteraction.highlightRange.end}</span>
+        <span aria-hidden="true">×</span>
+      </button>
+    {/if}
+  </div>
+
   {#if brushOverlay !== null}
     <div
       data-chart-brush-overlay
-      class="pointer-events-none absolute z-10 border-x border-accent bg-accent/18"
+      data-brush-mode={brushOverlay.mode}
+      class="pointer-events-none absolute z-10 border-x {brushOverlay.mode === 'highlight'
+        ? 'border-dashed border-warn bg-warn/16'
+        : 'border-accent bg-accent/18'}"
       style:top="{TIMELINE_GRID.top}px"
       style:bottom="{TIMELINE_GRID.bottom}px"
       style:left="{brushOverlay.leftPx}px"
@@ -453,9 +529,10 @@
     >
       <div
         data-chart-brush-label
-        class="absolute top-1.5 rounded border border-accent/50 bg-raised/95 px-2 py-0.5 font-data text-[10px] whitespace-nowrap text-fg shadow-md {brushOverlay.alignRight
-          ? 'right-1.5'
-          : 'left-1.5'}"
+        class="absolute top-1.5 rounded border bg-raised/95 px-2 py-0.5 font-data text-[10px] whitespace-nowrap shadow-md {brushOverlay.mode ===
+        'highlight'
+          ? 'border-warn/50 text-warn'
+          : 'border-accent/50 text-fg'} {brushOverlay.alignRight ? 'right-1.5' : 'left-1.5'}"
       >
         {brushOverlay.labelText}
       </div>

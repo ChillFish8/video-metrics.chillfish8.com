@@ -3,6 +3,7 @@ import { flushSync, mount, unmount, type ComponentProps } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { TIMELINE_GRID } from '../chartOption';
+import { graphInteraction } from '../graphInteraction.svelte';
 import { formatTimecode } from '../metricScale';
 
 const CHART_WIDTH = 640;
@@ -14,40 +15,55 @@ const mockState = vi.hoisted(() => ({
   axisMin: 0,
   axisMax: 100,
   clickListener: null as ClickListener | null,
+  lastOptions: [] as Array<{
+    xAxis?: { min?: number; max?: number };
+    series?: Array<{ markArea?: { data?: Array<Array<{ xAxis?: number; name?: string }>> } }>;
+  }>,
 }));
 
 vi.mock('../echarts', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../echarts')>();
 
-  const init = vi.fn(() => ({
-    group: '',
-    setOption: vi.fn((option: { xAxis?: { min?: number; max?: number } }) => {
-      if (typeof option.xAxis?.min === 'number') {
-        mockState.axisMin = option.xAxis.min;
-      }
-      if (typeof option.xAxis?.max === 'number') {
-        mockState.axisMax = option.xAxis.max;
-      }
-    }),
-    convertFromPixel: vi.fn((_finder: unknown, pixelX: number) => {
-      const plotLeft = 56;
-      const plotRight = 640 - 16;
-      const ratio = (pixelX - plotLeft) / (plotRight - plotLeft);
-      return mockState.axisMin + ratio * (mockState.axisMax - mockState.axisMin);
-    }),
-    on: vi.fn((event: string, listener: ClickListener) => {
-      if (event === 'click') {
-        mockState.clickListener = listener;
-      }
-    }),
-    off: vi.fn((event: string, listener: ClickListener) => {
-      if (event === 'click' && mockState.clickListener === listener) {
-        mockState.clickListener = null;
-      }
-    }),
-    resize: vi.fn(),
-    dispose: vi.fn(),
-  }));
+  const init = vi.fn(() => {
+    const instanceIndex = mockState.lastOptions.length;
+    mockState.lastOptions.push({});
+
+    return {
+      group: '',
+      setOption: vi.fn(
+        (option: {
+          xAxis?: { min?: number; max?: number };
+          series?: Array<{ markArea?: { data?: Array<Array<{ xAxis?: number; name?: string }>> } }>;
+        }) => {
+          mockState.lastOptions[instanceIndex] = option;
+          if (typeof option.xAxis?.min === 'number') {
+            mockState.axisMin = option.xAxis.min;
+          }
+          if (typeof option.xAxis?.max === 'number') {
+            mockState.axisMax = option.xAxis.max;
+          }
+        },
+      ),
+      convertFromPixel: vi.fn((_finder: unknown, pixelX: number) => {
+        const plotLeft = 56;
+        const plotRight = 640 - 16;
+        const ratio = (pixelX - plotLeft) / (plotRight - plotLeft);
+        return mockState.axisMin + ratio * (mockState.axisMax - mockState.axisMin);
+      }),
+      on: vi.fn((event: string, listener: ClickListener) => {
+        if (event === 'click') {
+          mockState.clickListener = listener;
+        }
+      }),
+      off: vi.fn((event: string, listener: ClickListener) => {
+        if (event === 'click' && mockState.clickListener === listener) {
+          mockState.clickListener = null;
+        }
+      }),
+      resize: vi.fn(),
+      dispose: vi.fn(),
+    };
+  });
 
   return {
     ...actual,
@@ -79,7 +95,14 @@ const MOCK_RECT: DOMRect = {
 
 function createPointerEvent(
   type: string,
-  init: { clientX: number; clientY: number; button?: number; pointerId?: number },
+  init: {
+    clientX: number;
+    clientY: number;
+    button?: number;
+    pointerId?: number;
+    ctrlKey?: boolean;
+    metaKey?: boolean;
+  },
 ): Event {
   const event = new MouseEvent(type, {
     bubbles: true,
@@ -87,6 +110,8 @@ function createPointerEvent(
     clientX: init.clientX,
     clientY: init.clientY,
     button: init.button ?? 0,
+    ctrlKey: init.ctrlKey ?? false,
+    metaKey: init.metaKey ?? false,
   });
   Object.defineProperty(event, 'pointerId', {
     value: init.pointerId ?? 1,
@@ -126,6 +151,9 @@ beforeEach(() => {
   mockState.axisMin = 0;
   mockState.axisMax = 100;
   mockState.clickListener = null;
+  mockState.lastOptions = [];
+  graphInteraction.setDragMode('zoom');
+  graphInteraction.clearHighlightRange();
 
   if (typeof globalThis.ResizeObserver === 'undefined') {
     globalThis.ResizeObserver = class {
@@ -143,6 +171,8 @@ afterEach(() => {
       unmount(instance);
     }
   }
+  graphInteraction.setDragMode('zoom');
+  graphInteraction.clearHighlightRange();
   document.body.innerHTML = '';
   vi.restoreAllMocks();
 });
@@ -341,5 +371,174 @@ describe('MetricChart Netdata brush zoom', () => {
     expect(nextStart).toBeGreaterThanOrEqual(0);
     expect(nextEnd).toBeLessThanOrEqual(199);
     expect(nextEnd - nextStart).toBeLessThan(199);
+  });
+});
+
+describe('MetricChart highlight mode and floating tool pill', () => {
+  it('keeps highlightRange null on default zoom drag', () => {
+    const onWindowChange = vi.fn();
+    const { wrapper } = renderChart({
+      metric: 'ssimu2',
+      series: makeSeries(200),
+      frameCount: 200,
+      frameOffset: 500,
+      windowStart: 0,
+      windowEnd: 199,
+      invertY: false,
+      fps: 24,
+      heightPx: CHART_HEIGHT,
+      onWindowChange,
+    });
+
+    const plotLeft = TIMELINE_GRID.left;
+    const plotWidth = CHART_WIDTH - TIMELINE_GRID.left - TIMELINE_GRID.right;
+    const startX = plotLeft + plotWidth * 0.25;
+    const endX = plotLeft + plotWidth * 0.75;
+
+    wrapper.dispatchEvent(createPointerEvent('pointerdown', { clientX: startX, clientY: 120 }));
+    wrapper.dispatchEvent(createPointerEvent('pointermove', { clientX: endX, clientY: 120 }));
+    wrapper.dispatchEvent(createPointerEvent('pointerup', { clientX: endX, clientY: 120 }));
+    flushSync();
+
+    expect(onWindowChange).toHaveBeenCalledWith(50, 149);
+    expect(graphInteraction.highlightRange).toBeNull();
+  });
+
+  it('highlights instead of zooming on Ctrl + click-drag and formats Highlight label with timecodes', () => {
+    const onWindowChange = vi.fn();
+    const { wrapper } = renderChart({
+      metric: 'ssimu2',
+      series: makeSeries(200),
+      frameCount: 200,
+      frameOffset: 500,
+      windowStart: 0,
+      windowEnd: 199,
+      invertY: false,
+      fps: 24,
+      heightPx: CHART_HEIGHT,
+      onWindowChange,
+    });
+
+    const plotLeft = TIMELINE_GRID.left;
+    const plotWidth = CHART_WIDTH - TIMELINE_GRID.left - TIMELINE_GRID.right;
+    const startX = plotLeft + plotWidth * 0.25;
+    const endX = plotLeft + plotWidth * 0.75;
+
+    wrapper.dispatchEvent(createPointerEvent('pointerdown', { clientX: startX, clientY: 120, ctrlKey: true }));
+    wrapper.dispatchEvent(createPointerEvent('pointermove', { clientX: endX, clientY: 120, ctrlKey: true }));
+    flushSync();
+
+    const overlay = wrapper.querySelector('[data-chart-brush-overlay]') as HTMLElement;
+    const label = wrapper.querySelector('[data-chart-brush-label]') as HTMLElement;
+    expect(overlay).not.toBeNull();
+    expect(overlay.getAttribute('data-brush-mode')).toBe('highlight');
+    expect(label.textContent).toContain('Highlight F550–F649 (100f)');
+    expect(label.textContent).toContain(formatTimecode(550 / 24));
+    expect(label.textContent).toContain(formatTimecode(649 / 24));
+
+    wrapper.dispatchEvent(createPointerEvent('pointerup', { clientX: endX, clientY: 120, ctrlKey: true }));
+    flushSync();
+
+    expect(onWindowChange).not.toHaveBeenCalled();
+    expect(graphInteraction.highlightRange).toEqual({ start: 550, end: 649 });
+  });
+
+  it('switches drag mode via the floating Highlight tool button, syncs across graphs, and clears via Clear button', () => {
+    const onWindowChangeA = vi.fn();
+    const onWindowChangeB = vi.fn();
+
+    const { wrapper: wrapperA } = renderChart({
+      metric: 'ssimu2',
+      series: makeSeries(200),
+      frameCount: 200,
+      frameOffset: 500,
+      windowStart: 0,
+      windowEnd: 199,
+      invertY: false,
+      fps: null,
+      heightPx: CHART_HEIGHT,
+      onWindowChange: onWindowChangeA,
+    });
+    const { wrapper: wrapperB } = renderChart({
+      metric: 'cvvdp',
+      series: makeSeries(200),
+      frameCount: 200,
+      frameOffset: 500,
+      windowStart: 0,
+      windowEnd: 199,
+      invertY: false,
+      fps: null,
+      heightPx: CHART_HEIGHT,
+      onWindowChange: onWindowChangeB,
+    });
+
+    const highlightButton = wrapperA.querySelector('[data-chart-tool="highlight"]') as HTMLButtonElement;
+    expect(highlightButton).not.toBeNull();
+    highlightButton.click();
+    flushSync();
+
+    expect(graphInteraction.dragMode).toBe('highlight');
+
+    const plotLeft = TIMELINE_GRID.left;
+    const plotWidth = CHART_WIDTH - TIMELINE_GRID.left - TIMELINE_GRID.right;
+    const startX = plotLeft + plotWidth * 0.25;
+    const endX = plotLeft + plotWidth * 0.75;
+
+    wrapperA.dispatchEvent(createPointerEvent('pointerdown', { clientX: startX, clientY: 120 }));
+    wrapperA.dispatchEvent(createPointerEvent('pointermove', { clientX: endX, clientY: 120 }));
+    wrapperA.dispatchEvent(createPointerEvent('pointerup', { clientX: endX, clientY: 120 }));
+    flushSync();
+
+    expect(onWindowChangeA).not.toHaveBeenCalled();
+    expect(onWindowChangeB).not.toHaveBeenCalled();
+    expect(graphInteraction.highlightRange).toEqual({ start: 550, end: 649 });
+
+    // Both charts receive the synchronized markArea
+    expect(mockState.lastOptions[0]?.series?.[0]?.markArea?.data?.[0]?.[0]?.xAxis).toBe(550);
+    expect(mockState.lastOptions[0]?.series?.[0]?.markArea?.data?.[0]?.[1]?.xAxis).toBe(649);
+    expect(mockState.lastOptions[1]?.series?.[0]?.markArea?.data?.[0]?.[0]?.xAxis).toBe(550);
+    expect(mockState.lastOptions[1]?.series?.[0]?.markArea?.data?.[0]?.[1]?.xAxis).toBe(649);
+
+    // Clearing on chart B clears the global highlight on both charts
+    const clearButtonB = wrapperB.querySelector('[data-chart-tool="clear-highlight"]') as HTMLButtonElement;
+    expect(clearButtonB).not.toBeNull();
+    clearButtonB.click();
+    flushSync();
+
+    expect(graphInteraction.highlightRange).toBeNull();
+    expect(mockState.lastOptions[0]?.series?.[0]?.markArea).toBeUndefined();
+    expect(mockState.lastOptions[1]?.series?.[0]?.markArea).toBeUndefined();
+    expect(wrapperA.querySelector('[data-chart-tool="clear-highlight"]')).toBeNull();
+  });
+
+  it('does not start a brush drag when clicking inside the floating tool pill', () => {
+    const onWindowChange = vi.fn();
+    const { wrapper } = renderChart({
+      metric: 'ssimu2',
+      series: makeSeries(200),
+      frameCount: 200,
+      frameOffset: 500,
+      windowStart: 0,
+      windowEnd: 199,
+      invertY: false,
+      fps: null,
+      heightPx: CHART_HEIGHT,
+      onWindowChange,
+    });
+
+    const zoomButton = wrapper.querySelector('[data-chart-tool="zoom"]') as HTMLButtonElement;
+    expect(zoomButton).not.toBeNull();
+
+    zoomButton.dispatchEvent(createPointerEvent('pointerdown', { clientX: 520, clientY: 20 }));
+    wrapper.dispatchEvent(createPointerEvent('pointermove', { clientX: 600, clientY: 20 }));
+    flushSync();
+
+    expect(wrapper.querySelector('[data-chart-brush-overlay]')).toBeNull();
+
+    wrapper.dispatchEvent(createPointerEvent('pointerup', { clientX: 600, clientY: 20 }));
+    flushSync();
+
+    expect(onWindowChange).not.toHaveBeenCalled();
+    expect(graphInteraction.highlightRange).toBeNull();
   });
 });
