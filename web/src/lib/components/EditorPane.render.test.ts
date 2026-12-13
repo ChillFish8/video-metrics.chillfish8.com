@@ -1,0 +1,521 @@
+// @vitest-environment jsdom
+import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { flushSync, mount, unmount, type Component } from 'svelte';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+
+const chartMocks = vi.hoisted(() => {
+  const instances: Array<{
+    group: string;
+    setOption: ReturnType<typeof vi.fn>;
+    getOption: ReturnType<typeof vi.fn>;
+    dispatchAction: ReturnType<typeof vi.fn>;
+    convertFromPixel: ReturnType<typeof vi.fn>;
+    getWidth: ReturnType<typeof vi.fn>;
+    getHeight: ReturnType<typeof vi.fn>;
+    getDataURL: ReturnType<typeof vi.fn>;
+    on: ReturnType<typeof vi.fn>;
+    off: ReturnType<typeof vi.fn>;
+    resize: ReturnType<typeof vi.fn>;
+    dispose: ReturnType<typeof vi.fn>;
+  }> = [];
+
+  return { instances };
+});
+
+vi.mock('../echarts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../echarts')>();
+  return {
+    ...actual,
+    registerChartTheme: vi.fn(() => 'av1ate-dark'),
+    echarts: {
+      ...actual.echarts,
+      init: vi.fn(() => {
+        const instance = {
+          group: '',
+          setOption: vi.fn(),
+          getOption: vi.fn(() => ({})),
+          dispatchAction: vi.fn(),
+          convertFromPixel: vi.fn((_finder: unknown, px: number) => px),
+          getWidth: vi.fn(() => 640),
+          getHeight: vi.fn(() => 340),
+          getDataURL: vi.fn(() => 'data:image/png;base64,iVBORw0KGgo='),
+          on: vi.fn(),
+          off: vi.fn(),
+          resize: vi.fn(),
+          dispose: vi.fn(),
+        };
+        chartMocks.instances.push(instance);
+        return instance;
+      }),
+      connect: vi.fn(),
+    },
+  };
+});
+
+const exportMocks = vi.hoisted(() => ({
+  copyChartCardToClipboard: vi.fn().mockResolvedValue({ ok: true as const }),
+  downloadChartCardPng: vi.fn().mockResolvedValue('clip-a.png'),
+}));
+
+vi.mock('../exportChart', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../exportChart')>();
+  return {
+    ...actual,
+    copyChartCardToClipboard: exportMocks.copyChartCardToClipboard,
+    downloadChartCardPng: exportMocks.downloadChartCardPng,
+  };
+});
+
+import type { AnalyticsReport, EditorPaneState, EditorTab, GraphTab, WorkspaceDataset } from '../types';
+import { analyzeSeries, initWasmFromBytes } from '../wasm/client';
+import AnalyticsTabView from './AnalyticsTabView.svelte';
+import EditorPane from './EditorPane.svelte';
+import GraphTabView from './GraphTabView.svelte';
+import PaneTabBar from './PaneTabBar.svelte';
+
+const currentDir = dirname(fileURLToPath(import.meta.url));
+const wasmPath = resolve(currentDir, '../wasm/pkg/metrics_wasm_bg.wasm');
+
+class MockResizeObserver {
+  observe(): void {}
+  unobserve(): void {}
+  disconnect(): void {}
+}
+
+const mounted: Array<Record<string, unknown>> = [];
+
+function render<Props extends Record<string, unknown>>(ComponentType: Component<Props>, props: Props): HTMLElement {
+  const target = document.createElement('div');
+  document.body.appendChild(target);
+  const instance = mount(ComponentType, { target, props });
+  mounted.push(instance);
+  flushSync();
+  return target;
+}
+
+function makeSsimu2Dataset(id: string, name: string, color: string, frameCount = 240): WorkspaceDataset {
+  const primary = new Float64Array(frameCount);
+  for (let i = 0; i < frameCount; i += 1) {
+    primary[i] = 84 + Math.sin(i / 8) * 1.5;
+  }
+  primary[73] = 52;
+
+  const report = analyzeSeries(primary, { metric: 'ssimu2', outlierSigma: 3.5 });
+  return {
+    id,
+    name,
+    metric: 'ssimu2',
+    metricInferred: false,
+    frameCount,
+    columnCount: 1,
+    primary,
+    qnorm: null,
+    infNorm: null,
+    qnormExp: 0,
+    color,
+    report,
+    outlierSigma: 3.5,
+  };
+}
+
+function makeButteraugliDataset(id: string, name: string, color: string, frameCount = 240): WorkspaceDataset {
+  const primary = new Float64Array(frameCount);
+  const qnorm = new Float64Array(frameCount);
+  const infNorm = new Float64Array(frameCount);
+  for (let i = 0; i < frameCount; i += 1) {
+    primary[i] = 0.8 + Math.sin(i / 6) * 0.1;
+    qnorm[i] = 1.2 + Math.sin(i / 6) * 0.15;
+    infNorm[i] = 2.1 + Math.sin(i / 6) * 0.2;
+  }
+  primary[42] = 4.6;
+
+  const report = analyzeSeries(primary, {
+    metric: 'butteraugli',
+    qnorm,
+    infNorm,
+    qnormExp: 5,
+    outlierSigma: 3.5,
+  });
+  return {
+    id,
+    name,
+    metric: 'butteraugli',
+    metricInferred: true,
+    frameCount,
+    columnCount: 3,
+    primary,
+    qnorm,
+    infNorm,
+    qnormExp: 5,
+    color,
+    report,
+    outlierSigma: 3.5,
+  };
+}
+
+function makeGraphTab(datasetIds: string[], overrides: Partial<GraphTab> = {}): GraphTab {
+  return {
+    id: 'tab-graph-1',
+    kind: 'graph',
+    title: 'Clip A',
+    datasetIds,
+    invertY: false,
+    showThreeNorm: true,
+    showQnorm: true,
+    showInfNorm: true,
+    outlierMode: 'markers',
+    showShifts: true,
+    showRollingBaseline: false,
+    showReferenceBands: false,
+    outlierSigma: 3.5,
+    ...overrides,
+  };
+}
+
+beforeAll(() => {
+  if (typeof globalThis.ResizeObserver === 'undefined') {
+    globalThis.ResizeObserver = MockResizeObserver as unknown as typeof ResizeObserver;
+  }
+
+  const bytes = readFileSync(wasmPath);
+  initWasmFromBytes(bytes);
+});
+
+afterEach(() => {
+  while (mounted.length > 0) {
+    const instance = mounted.pop();
+    if (instance) {
+      unmount(instance);
+    }
+  }
+  document.body.innerHTML = '';
+  chartMocks.instances.length = 0;
+  exportMocks.copyChartCardToClipboard.mockClear();
+  exportMocks.downloadChartCardPng.mockClear();
+});
+
+describe('PaneTabBar', () => {
+  it('renders graph and analytics tabs with distinct icons, click-outside menus, splits, and keyboard reorder', () => {
+    const datasetA = makeSsimu2Dataset('ds-a', 'clip-a.json', '#a78bfa');
+    const datasetB = makeSsimu2Dataset('ds-b', 'clip-b.json', '#60a5fa');
+    const onSelectTab = vi.fn();
+    const onOpenGraphTab = vi.fn();
+    const onOpenAnalyticsTab = vi.fn();
+    const onReorderTabs = vi.fn();
+    const onMoveTabToPane = vi.fn();
+    const onSplitPane = vi.fn();
+
+    const tabs: EditorTab[] = [
+      makeGraphTab(['ds-a'], { id: 't1', title: 'Clip A' }),
+      { id: 't2', kind: 'analytics', title: 'Clip A Analytics', datasetId: 'ds-a' },
+    ];
+
+    const container = render(PaneTabBar, {
+      paneId: 'pane-1',
+      paneIndex: 0,
+      paneCount: 2,
+      tabs,
+      activeTabId: 't1',
+      datasets: [datasetA, datasetB],
+      otherPanes: [{ id: 'pane-2', label: 'Pane 2' }],
+      canSplit: true,
+      onSelectTab,
+      onOpenGraphTab,
+      onOpenAnalyticsTab,
+      onRenameTab: vi.fn(),
+      onDuplicateTab: vi.fn(),
+      onCloseTab: vi.fn(),
+      onReorderTabs,
+      onMoveTabToPane,
+      onReceiveExternalTab: vi.fn(),
+      onSplitPane,
+      onClosePane: vi.fn(),
+    });
+
+    expect(container.querySelector('[data-tab-icon="graph"]')).not.toBeNull();
+    expect(container.querySelector('[data-tab-icon="analytics"]')).not.toBeNull();
+
+    // Open + Add Tab popover and close on outside click.
+    const addTrigger = container.querySelector<HTMLButtonElement>('[data-add-tab-trigger]');
+    expect(addTrigger).not.toBeNull();
+    addTrigger?.click();
+    flushSync();
+    expect(container.querySelector('[data-add-tab-popover]')).not.toBeNull();
+
+    document.body.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+    flushSync();
+    expect(container.querySelector('[data-add-tab-popover]')).toBeNull();
+
+    // Open again and close on Escape.
+    addTrigger?.click();
+    flushSync();
+    expect(container.querySelector('[data-add-tab-popover]')).not.toBeNull();
+
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    flushSync();
+    expect(container.querySelector('[data-add-tab-popover]')).toBeNull();
+
+    // Open again and open Analytics tab for ds-b.
+    addTrigger?.click();
+    flushSync();
+    container.querySelector<HTMLButtonElement>('[data-add-analytics-for="ds-b"]')?.click();
+    flushSync();
+    expect(onOpenAnalyticsTab).toHaveBeenCalledWith('ds-b');
+    expect(container.querySelector('[data-add-tab-popover]')).toBeNull();
+
+    // Split horizontal and vertical callbacks.
+    container.querySelector<HTMLButtonElement>('[data-split-horizontal]')?.click();
+    container.querySelector<HTMLButtonElement>('[data-split-vertical]')?.click();
+    expect(onSplitPane).toHaveBeenNthCalledWith(1, 'horizontal');
+    expect(onSplitPane).toHaveBeenNthCalledWith(2, 'vertical');
+
+    // Move tab dropdown.
+    container.querySelector<HTMLButtonElement>('[data-move-tab-trigger]')?.click();
+    flushSync();
+    expect(container.querySelector('[data-move-tab-popover]')).not.toBeNull();
+    container.querySelector<HTMLButtonElement>('[data-move-tab-target="pane-2"]')?.click();
+    flushSync();
+    expect(onMoveTabToPane).toHaveBeenCalledWith('t1', 'pane-2');
+    expect(container.querySelector('[data-move-tab-popover]')).toBeNull();
+
+    // Alt+ArrowRight reorders first tab right.
+    const firstTabButton = container.querySelector<HTMLButtonElement>('[data-editor-tab="t1"] [role="tab"]');
+    firstTabButton?.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', altKey: true, bubbles: true }));
+    expect(onReorderTabs).toHaveBeenCalledWith(0, 1);
+  });
+});
+
+describe('GraphTabView', () => {
+  it('renders compact stats, neutral controls, Overlays checklist, and Chart Settings with outlier pruning', () => {
+    const butteraugli = makeButteraugliDataset('ds-b', 'butter.json', '#a78bfa');
+    const ssimu2 = makeSsimu2Dataset('ds-s', 'ssimu2.json', '#60a5fa');
+    const onUpdateTab = vi.fn();
+    const onToggleOverlay = vi.fn();
+    const onOpenAnalytics = vi.fn();
+
+    const container = render(GraphTabView, {
+      tab: makeGraphTab(['ds-b']),
+      datasets: [butteraugli, ssimu2],
+      frameCount: 240,
+      frameOffset: 0,
+      windowStart: 0,
+      windowEnd: 239,
+      fps: 24,
+      onUpdateTab,
+      onSetMetric: vi.fn(),
+      onSetQnormExp: vi.fn(),
+      onSetOutlierSigma: vi.fn(),
+      onToggleOverlay,
+      onWindowChange: vi.fn(),
+      onZoomToFrame: vi.fn(),
+      onOpenAnalytics,
+    });
+
+    // Compact inline stats strip, zero StatTile cards.
+    expect(container.querySelector('[data-compact-stats]')).not.toBeNull();
+    expect(container.querySelectorAll('[data-stat-tile]').length).toBe(0);
+
+    // Neutral metric switchers and Butteraugli norm toggles (no per-metric accent colors).
+    const activeMetricBtn = container.querySelector<HTMLButtonElement>('[data-metric-switch="butteraugli"]');
+    expect(activeMetricBtn?.className).not.toContain('text-accent');
+    const normButtons = Array.from(container.querySelectorAll<HTMLButtonElement>('[data-norm-toggle]'));
+    expect(normButtons.length).toBe(3);
+    for (const button of normButtons) {
+      expect(button.className).not.toContain('border-accent');
+      expect(button.className).not.toContain('border-info');
+      expect(button.className).not.toContain('border-warn');
+      expect(button.className).not.toContain('text-accent');
+      expect(button.className).not.toContain('text-info');
+      expect(button.className).not.toContain('text-warn');
+    }
+
+    // Overlays dropdown: toggle secondary dataset without closing, then close on Escape.
+    const overlaysTrigger = container.querySelector<HTMLButtonElement>('[data-dataset-overlays-trigger]');
+    overlaysTrigger?.click();
+    flushSync();
+    expect(container.querySelector('[data-dataset-overlays-popover]')).not.toBeNull();
+
+    const primaryCheckbox = container.querySelector<HTMLInputElement>('[data-overlay-checkbox="ds-b"]');
+    expect(primaryCheckbox?.checked).toBe(true);
+    expect(primaryCheckbox?.disabled).toBe(true);
+
+    const secondaryCheckbox = container.querySelector<HTMLInputElement>('[data-overlay-checkbox="ds-s"]');
+    expect(secondaryCheckbox?.checked).toBe(false);
+    secondaryCheckbox?.click();
+    flushSync();
+    expect(onToggleOverlay).toHaveBeenCalledWith('ds-s');
+    expect(container.querySelector('[data-dataset-overlays-popover]')).not.toBeNull();
+
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    flushSync();
+    expect(container.querySelector('[data-dataset-overlays-popover]')).toBeNull();
+
+    // Chart Settings popover (renamed from Chart Overlays), switch outlierMode to prune, close on click outside.
+    const settingsTrigger = container.querySelector<HTMLButtonElement>('[data-chart-settings-trigger]');
+    settingsTrigger?.click();
+    flushSync();
+    const settingsPopover = container.querySelector('[data-chart-settings-popover]');
+    expect(settingsPopover).not.toBeNull();
+    expect(settingsPopover?.textContent).toContain('Chart Settings');
+    expect(settingsPopover?.textContent).not.toContain('Chart Overlays');
+
+    container.querySelector<HTMLButtonElement>('[data-outlier-mode="prune"]')?.click();
+    flushSync();
+    expect(onUpdateTab).toHaveBeenCalledWith({ outlierMode: 'prune' });
+
+    document.body.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+    flushSync();
+    expect(container.querySelector('[data-chart-settings-popover]')).toBeNull();
+
+    // PNG copy & save buttons work.
+    container.querySelector<HTMLButtonElement>('button[aria-label="Copy PNG"]')?.click();
+    container.querySelector<HTMLButtonElement>('button[aria-label="Save PNG"]')?.click();
+    expect(exportMocks.copyChartCardToClipboard).toHaveBeenCalledTimes(1);
+    expect(exportMocks.downloadChartCardPng).toHaveBeenCalledTimes(1);
+  });
+
+  it('omits outlier scatter markers when outlierMode is prune', () => {
+    const ssimu2 = makeSsimu2Dataset('ds-s', 'ssimu2.json', '#a78bfa');
+
+    render(GraphTabView, {
+      tab: makeGraphTab(['ds-s'], { outlierMode: 'prune' }),
+      datasets: [ssimu2],
+      frameCount: 240,
+      frameOffset: 500,
+      windowStart: 0,
+      windowEnd: 239,
+      fps: 24,
+      onUpdateTab: vi.fn(),
+      onSetMetric: vi.fn(),
+      onSetQnormExp: vi.fn(),
+      onSetOutlierSigma: vi.fn(),
+      onToggleOverlay: vi.fn(),
+      onWindowChange: vi.fn(),
+      onZoomToFrame: vi.fn(),
+      onOpenAnalytics: vi.fn(),
+    });
+
+    expect(chartMocks.instances.length).toBeGreaterThan(0);
+    const lastCall = chartMocks.instances[0].setOption.mock.calls.at(-1);
+    const option = lastCall?.[0] as { series?: Array<{ id?: string }> } | undefined;
+    const seriesIds = (option?.series ?? []).map((entry) => entry.id);
+    expect(seriesIds).not.toContain('__outliers_bad');
+    expect(seriesIds).not.toContain('__outliers_good');
+  });
+});
+
+describe('AnalyticsTabView', () => {
+  it('displays shifted true original frame numbers and timestamps and zooms to original frame on click', () => {
+    const base = makeSsimu2Dataset('ds-offset', 'shifted.json', '#a78bfa', 300);
+    const offsetReport: AnalyticsReport = {
+      ...base.report,
+      worstSpans: [
+        {
+          startFrame: 573,
+          endFrame: 573,
+          peakFrame: 573,
+          peakValue: 52.0,
+          localDelta: -31.5,
+          robustZ: 9.2,
+        },
+      ],
+      sceneShifts: [
+        {
+          frame: 740,
+          beforeMedian: 84.0,
+          afterMedian: 78.2,
+          delta: -5.8,
+          strength: 6.4,
+          unit: 'score',
+        },
+      ],
+    };
+    const shiftedDataset: WorkspaceDataset = {
+      ...base,
+      report: offsetReport,
+    };
+
+    const onZoomToFrame = vi.fn();
+    const container = render(AnalyticsTabView, {
+      dataset: shiftedDataset,
+      fps: 24,
+      onSetMetric: vi.fn(),
+      onSetQnormExp: vi.fn(),
+      onSetOutlierSigma: vi.fn(),
+      onZoomToFrame,
+      onOpenGraph: vi.fn(),
+    });
+
+    expect(container.querySelector('[data-cadence-badge]')).not.toBeNull();
+    expect(container.querySelector('[data-analytics-summary]')).not.toBeNull();
+
+    const worstRow = container.querySelector<HTMLButtonElement>('[data-worst-span-row="573"]');
+    expect(worstRow).not.toBeNull();
+    expect(worstRow?.textContent).toContain('frame 573 · 00:23.875');
+    worstRow?.click();
+    expect(onZoomToFrame).toHaveBeenCalledWith(573, 24);
+
+    const shiftChip = container.querySelector<HTMLButtonElement>('[data-scene-shift-chip="740"]');
+    expect(shiftChip).not.toBeNull();
+    expect(shiftChip?.textContent).toContain('f740');
+    shiftChip?.click();
+    expect(onZoomToFrame).toHaveBeenCalledWith(740, 48);
+  });
+});
+
+describe('EditorPane', () => {
+  it('renders empty pane launcher when a pane has no tabs and opens graph or analytics tabs', () => {
+    const dataset = makeSsimu2Dataset('ds-a', 'clip-a.json', '#a78bfa');
+    const onOpenGraphTab = vi.fn();
+    const onOpenAnalyticsTab = vi.fn();
+
+    const emptyPane: EditorPaneState = {
+      id: 'pane-empty',
+      tabs: [],
+      activeTabId: null,
+    };
+
+    const container = render(EditorPane, {
+      pane: emptyPane,
+      paneIndex: 0,
+      paneCount: 1,
+      isActivePane: true,
+      otherPanes: [],
+      datasets: [dataset],
+      frameCount: 240,
+      frameOffset: 0,
+      windowStart: 0,
+      windowEnd: 239,
+      fps: 24,
+      canSplit: true,
+      onFocusPane: vi.fn(),
+      onSelectTab: vi.fn(),
+      onOpenGraphTab,
+      onOpenAnalyticsTab,
+      onRenameTab: vi.fn(),
+      onDuplicateTab: vi.fn(),
+      onCloseTab: vi.fn(),
+      onReorderTabs: vi.fn(),
+      onMoveTabToPane: vi.fn(),
+      onReceiveExternalTab: vi.fn(),
+      onSplitPane: vi.fn(),
+      onClosePane: vi.fn(),
+      onUpdateGraphTab: vi.fn(),
+      onSetMetric: vi.fn(),
+      onSetQnormExp: vi.fn(),
+      onSetOutlierSigma: vi.fn(),
+      onSetDatasetOutlierSigma: vi.fn(),
+      onToggleOverlay: vi.fn(),
+      onWindowChange: vi.fn(),
+      onZoomToFrame: vi.fn(),
+    });
+
+    expect(container.querySelector('[data-empty-pane-launcher]')).not.toBeNull();
+    container.querySelector<HTMLButtonElement>('[data-empty-open-graph="ds-a"]')?.click();
+    container.querySelector<HTMLButtonElement>('[data-empty-open-analytics="ds-a"]')?.click();
+    expect(onOpenGraphTab).toHaveBeenCalledWith('ds-a', false);
+    expect(onOpenAnalyticsTab).toHaveBeenCalledWith('ds-a', false);
+  });
+});
