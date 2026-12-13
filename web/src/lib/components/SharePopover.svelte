@@ -164,7 +164,7 @@
               data-share-precision={option.value}
               aria-pressed={active}
               onclick={() => (precisionChoice = option.value)}
-              class="h-7 rounded border font-medium transition-colors {active
+              class="inline-flex h-7 items-center justify-center rounded border px-2.5 text-center font-medium whitespace-nowrap transition-colors {active
                 ? 'border-accent/60 bg-accent-soft text-accent'
                 : 'border-rule bg-panel text-muted hover:text-fg'}"
             >

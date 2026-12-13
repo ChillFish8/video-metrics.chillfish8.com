@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { EditorPaneState, GraphTab, LayoutNode, WorkspaceDataset } from '../types';
 import {
@@ -7,9 +7,11 @@ import {
   deleteSavedSession,
   estimateSnapshotBytes,
   formatSessionBytes,
+  getStoragePersistenceStatus,
   isSessionsStorageAvailable,
   listSavedSessions,
   loadSavedSession,
+  resetPersistentStorageRequest,
   saveWorkspaceSession,
   serializeWorkspaceSnapshot,
   toFloat64Array,
@@ -379,10 +381,89 @@ describe('sessionsDb', () => {
     await expect(saveWorkspaceSession({ name: 'Fail', snapshot }, failingAdapter)).rejects.toThrow(/SecurityError/);
   });
 
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    resetPersistentStorageRequest();
+  });
+
   it('formats byte sizes cleanly', () => {
     expect(formatSessionBytes(0)).toBe('0 B');
     expect(formatSessionBytes(512)).toBe('512 B');
     expect(formatSessionBytes(2048)).toBe('2.0 KB');
     expect(formatSessionBytes(1_572_864)).toBe('1.50 MB');
+  });
+
+  it('requests persistent storage once per page load when saving sessions', async () => {
+    resetPersistentStorageRequest();
+    const persistMock = vi.fn().mockResolvedValue(true);
+    vi.stubGlobal('navigator', {
+      storage: {
+        persist: persistMock,
+      },
+    });
+
+    const adapter = createMemorySessionsAdapter();
+    const snapshot = makeRichSnapshot();
+
+    await saveWorkspaceSession({ name: 'First save', snapshot, now: 1_000 }, adapter);
+    await saveWorkspaceSession({ name: 'Second save', snapshot, now: 2_000 }, adapter);
+
+    expect(persistMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('ignores missing, throwing, or rejecting navigator.storage.persist calls', async () => {
+    const adapter = createMemorySessionsAdapter();
+    const snapshot = makeRichSnapshot();
+
+    resetPersistentStorageRequest();
+    vi.stubGlobal('navigator', {});
+    const savedWithoutStorage = await saveWorkspaceSession({ name: 'No storage api', snapshot, now: 1_000 }, adapter);
+    expect(savedWithoutStorage.name).toBe('No storage api');
+
+    resetPersistentStorageRequest();
+    vi.stubGlobal('navigator', {
+      storage: {
+        persist: vi.fn(() => {
+          throw new Error('SecurityError');
+        }),
+      },
+    });
+    const savedAfterThrow = await saveWorkspaceSession({ name: 'Sync throw', snapshot, now: 2_000 }, adapter);
+    expect(savedAfterThrow.name).toBe('Sync throw');
+
+    resetPersistentStorageRequest();
+    vi.stubGlobal('navigator', {
+      storage: {
+        persist: vi.fn().mockRejectedValue(new Error('Denied')),
+      },
+    });
+    const savedAfterReject = await saveWorkspaceSession({ name: 'Async reject', snapshot, now: 3_000 }, adapter);
+    expect(savedAfterReject.name).toBe('Async reject');
+  });
+
+  it('reports storage persistence status across persistent, best-effort, and unsupported environments', async () => {
+    vi.stubGlobal('navigator', {
+      storage: {
+        persisted: vi.fn().mockResolvedValue(true),
+      },
+    });
+    expect(await getStoragePersistenceStatus()).toBe('persistent');
+
+    vi.stubGlobal('navigator', {
+      storage: {
+        persisted: vi.fn().mockResolvedValue(false),
+      },
+    });
+    expect(await getStoragePersistenceStatus()).toBe('best-effort');
+
+    vi.stubGlobal('navigator', {});
+    expect(await getStoragePersistenceStatus()).toBe('unsupported');
+
+    vi.stubGlobal('navigator', {
+      storage: {
+        persisted: vi.fn().mockRejectedValue(new Error('SecurityError')),
+      },
+    });
+    expect(await getStoragePersistenceStatus()).toBe('unsupported');
   });
 });

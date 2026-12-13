@@ -2,10 +2,17 @@
   import { Bookmark, FolderOpen, RefreshCw, Save, Trash2, X } from '@lucide/svelte';
 
   import { clickOutside } from '../clickOutside';
-  import { formatSessionBytes, formatSessionTimestamp, type SavedSessionMetadata } from '../storage/sessionsDb';
+  import {
+    formatSessionBytes,
+    formatSessionTimestamp,
+    getStoragePersistenceStatus,
+    type SavedSessionMetadata,
+    type StoragePersistenceStatus,
+  } from '../storage/sessionsDb';
   import Badge from '../ui/Badge.svelte';
   import Button from '../ui/Button.svelte';
   import IconButton from '../ui/IconButton.svelte';
+  import Tooltip from '../ui/Tooltip.svelte';
 
   let {
     sessions = [],
@@ -26,14 +33,22 @@
   let open = $state(false);
   let sessionName = $state('');
   let pendingAction = $state(false);
+  let persistenceStatus = $state<StoragePersistenceStatus | null>(null);
 
   const isDisabled = $derived(busy || pendingAction);
+
+  async function refreshPersistenceStatus(): Promise<void> {
+    persistenceStatus = await getStoragePersistenceStatus();
+  }
 
   function toggleOpen(): void {
     const nextOpen = !open;
     open = nextOpen;
-    if (nextOpen && sessionName.trim().length === 0 && defaultSessionName.trim().length > 0) {
-      sessionName = defaultSessionName.trim();
+    if (nextOpen) {
+      if (sessionName.trim().length === 0 && defaultSessionName.trim().length > 0) {
+        sessionName = defaultSessionName.trim();
+      }
+      void refreshPersistenceStatus();
     }
   }
 
@@ -56,6 +71,7 @@
     await runAction(async () => {
       await onSave(candidate);
       sessionName = '';
+      void refreshPersistenceStatus();
     });
   }
 
@@ -66,6 +82,7 @@
 
     await runAction(async () => {
       await onSave(session.name, session.id);
+      void refreshPersistenceStatus();
     });
   }
 
@@ -103,12 +120,27 @@
       data-sessions-popover
       role="dialog"
       aria-label="Saved sessions"
-      class="absolute top-full right-0 z-40 mt-2 flex w-96 max-w-[calc(100vw-2rem)] flex-col gap-3.5 rounded-lg border border-rule-strong bg-raised p-4 text-xs shadow-2xl"
+      class="absolute top-full right-0 z-40 mt-2 flex w-[32rem] max-w-[calc(100vw-2rem)] flex-col gap-3 rounded-lg border border-rule-strong bg-raised p-3.5 text-xs shadow-2xl"
     >
       <div class="flex items-center justify-between gap-2">
         <div class="flex items-center gap-2">
           <h3 class="m-0 text-sm font-semibold text-fg">Saved Sessions</h3>
           <Badge tone="neutral" mono>{sessions.length}</Badge>
+          {#if persistenceStatus === 'persistent'}
+            <Tooltip
+              text="Persistent storage granted: saved sessions are protected from automatic browser eviction."
+              side="top"
+            >
+              <Badge tone="ok" data-storage-persistence="persistent">Persistent</Badge>
+            </Tooltip>
+          {:else if persistenceStatus === 'best-effort'}
+            <Tooltip
+              text="Best-effort storage: saved locally in IndexedDB, but the browser may clear it under disk pressure unless persistent storage is granted."
+              side="top"
+            >
+              <Badge tone="neutral" data-storage-persistence="best-effort">Best-effort</Badge>
+            </Tooltip>
+          {/if}
         </div>
         <IconButton label="Close sessions popover" icon={X} size="sm" onclick={() => (open = false)} />
       </div>
@@ -140,43 +172,23 @@
           No saved sessions in this browser yet.
         </p>
       {:else}
-        <div class="flex max-h-64 flex-col gap-1.5 overflow-y-auto pr-0.5">
+        <div class="flex max-h-72 flex-col gap-1.5 overflow-y-auto pr-0.5">
           {#each sessions as session (session.id)}
             <div
               data-saved-session-item={session.id}
-              class="flex flex-col gap-1.5 rounded-md border border-rule bg-panel p-2.5"
+              class="flex items-center justify-between gap-2.5 rounded-md border border-rule bg-panel px-2.5 py-2"
             >
-              <div class="flex items-start justify-between gap-2">
-                <div class="min-w-0 flex-1">
-                  <div class="truncate text-xs font-medium text-fg" title={session.name}>{session.name}</div>
-                  <div class="mt-0.5 font-data text-[10px] text-hint">
-                    {session.datasetCount}
-                    {session.datasetCount === 1 ? 'dataset' : 'datasets'} · {session.frameCount}f · {formatSessionBytes(
-                      session.approxBytes,
-                    )} · {formatSessionTimestamp(session.savedAt)}
-                  </div>
+              <div class="min-w-0 flex-1">
+                <div class="truncate text-xs leading-4 font-medium text-fg" title={session.name}>{session.name}</div>
+                <div class="mt-0.5 truncate font-data text-[10px] leading-3.5 text-hint">
+                  {session.datasetCount}
+                  {session.datasetCount === 1 ? 'clip' : 'clips'} · {session.frameCount.toLocaleString()}f · {formatSessionBytes(
+                    session.approxBytes,
+                  )} · {formatSessionTimestamp(session.savedAt)}
                 </div>
-                <IconButton
-                  label={`Delete session ${session.name}`}
-                  icon={Trash2}
-                  size="sm"
-                  data-session-delete={session.id}
-                  disabled={isDisabled || !onDelete}
-                  onclick={() => handleDelete(session.id)}
-                />
               </div>
 
-              <div class="flex items-center justify-end gap-1.5">
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  icon={RefreshCw}
-                  data-session-overwrite={session.id}
-                  disabled={isDisabled || !onSave}
-                  onclick={() => handleOverwrite(session)}
-                >
-                  Overwrite
-                </Button>
+              <div class="flex shrink-0 items-center gap-1">
                 <Button
                   variant="outline"
                   size="sm"
@@ -187,6 +199,24 @@
                 >
                   Load
                 </Button>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  icon={RefreshCw}
+                  data-session-overwrite={session.id}
+                  disabled={isDisabled || !onSave}
+                  onclick={() => handleOverwrite(session)}
+                >
+                  Overwrite
+                </Button>
+                <IconButton
+                  label={`Delete session ${session.name}`}
+                  icon={Trash2}
+                  size="sm"
+                  data-session-delete={session.id}
+                  disabled={isDisabled || !onDelete}
+                  onclick={() => handleDelete(session.id)}
+                />
               </div>
             </div>
           {/each}

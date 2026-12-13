@@ -609,6 +609,58 @@ export function createMemorySessionsAdapter(): SessionsStorageAdapter {
 
 const defaultAdapter = createIndexedDbSessionsAdapter();
 
+export type StoragePersistenceStatus = 'persistent' | 'best-effort' | 'unsupported';
+
+let persistentStorageRequested = false;
+
+export function resetPersistentStorageRequest(): void {
+  persistentStorageRequested = false;
+}
+
+export async function getStoragePersistenceStatus(): Promise<StoragePersistenceStatus> {
+  if (typeof navigator === 'undefined') {
+    return 'unsupported';
+  }
+
+  const storage = navigator.storage;
+  if (!storage || typeof storage.persisted !== 'function') {
+    return 'unsupported';
+  }
+
+  try {
+    const isPersisted = await storage.persisted();
+    return isPersisted ? 'persistent' : 'best-effort';
+  } catch {
+    return 'unsupported';
+  }
+}
+
+export function requestPersistentStorageOnce(): void {
+  if (persistentStorageRequested) {
+    return;
+  }
+
+  persistentStorageRequested = true;
+
+  if (typeof navigator === 'undefined') {
+    return;
+  }
+
+  const storage = navigator.storage;
+  if (!storage || typeof storage.persist !== 'function') {
+    return;
+  }
+
+  try {
+    const persistPromise = storage.persist();
+    if (persistPromise && typeof persistPromise.catch === 'function') {
+      void persistPromise.catch(() => undefined);
+    }
+  } catch {
+    return;
+  }
+}
+
 export function isSessionsStorageAvailable(adapter: SessionsStorageAdapter = defaultAdapter): boolean {
   return adapter.isAvailable();
 }
@@ -644,7 +696,9 @@ export async function saveWorkspaceSession(
     snapshot: cleanSnapshot,
   };
 
-  return adapter.putSession(record);
+  const saved = await adapter.putSession(record);
+  requestPersistentStorageOnce();
+  return saved;
 }
 
 export async function loadSavedSession(
