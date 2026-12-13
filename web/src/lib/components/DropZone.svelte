@@ -112,7 +112,7 @@
   data-dropzone
   data-dragging={isDragging ? 'true' : undefined}
   role="region"
-  aria-label="Drop FFVship JSON metric files"
+  aria-label="Drop FFVship JSON metric files or session backups"
   class="flex min-h-56 flex-col items-center justify-center gap-4 rounded-lg border-2 border-dashed px-6 py-10 text-center transition-colors {isDragging
     ? 'border-accent bg-accent-soft'
     : 'border-rule-strong bg-well hover:border-white/25'}"
@@ -125,9 +125,9 @@
     bind:this={fileInput}
     type="file"
     multiple
-    accept=".json,application/json"
+    accept=".json,.zip,application/json,application/zip"
     class="sr-only"
-    aria-label="Select FFVship JSON files"
+    aria-label="Select FFVship JSON or session backup ZIP files"
     onchange={handleFileChange}
   />
 
@@ -140,16 +140,17 @@
 
   <div class="flex max-w-md flex-col gap-1.5">
     <p class="m-0 text-base font-medium text-fg">
-      {isDragging ? 'Release to load FFVship JSON files' : 'Drop FFVship JSON files here'}
+      {isDragging ? 'Release to load JSON or session backup files' : 'Drop FFVship JSON or session backup files here'}
     </p>
     <p class="m-0 text-xs text-muted">
-      Supports multi-file SSIMULACRA2, CVVDP, and Butteraugli JSON outputs, or paste raw JSON with
+      Supports multi-file SSIMULACRA2, CVVDP, and Butteraugli JSON outputs, saved session .zip/.json backups, or paste
+      raw JSON with
       <kbd class="rounded border border-rule-strong bg-panel px-1.5 py-0.5 font-mono text-[11px] text-fg">Ctrl+V</kbd>.
     </p>
   </div>
 
   <div class="flex flex-wrap items-center justify-center gap-2.5 pt-1">
-    <Button variant="primary" icon={FileJson} busy={loading} onclick={handleChooseClick}>Choose JSON files</Button>
+    <Button variant="primary" icon={FileJson} busy={loading} onclick={handleChooseClick}>Choose JSON / ZIP</Button>
     <Button variant="outline" disabled={loading} onclick={handleDemoClick}>Load demo clip</Button>
   </div>
 </div>

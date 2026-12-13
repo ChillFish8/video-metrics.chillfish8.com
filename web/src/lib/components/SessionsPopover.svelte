@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { Bookmark, FolderOpen, RefreshCw, Save, Trash2, X } from '@lucide/svelte';
+  import { Bookmark, Download, FolderOpen, RefreshCw, Save, Trash2, X } from '@lucide/svelte';
 
   import { clickOutside } from '../clickOutside';
   import {
@@ -9,10 +9,13 @@
     type SavedSessionMetadata,
     type StoragePersistenceStatus,
   } from '../storage/sessionsDb';
+  import { buildSessionsBackupZip, downloadZipArchive } from '../storage/zipArchive';
+  import { toast } from '../toast.svelte';
   import Badge from '../ui/Badge.svelte';
   import Button from '../ui/Button.svelte';
   import IconButton from '../ui/IconButton.svelte';
   import Tooltip from '../ui/Tooltip.svelte';
+  import { initWasm } from '../wasm/client';
 
   let {
     sessions = [],
@@ -21,6 +24,7 @@
     onSave,
     onLoad,
     onDelete,
+    onExport,
   }: {
     sessions?: SavedSessionMetadata[];
     defaultSessionName?: string;
@@ -28,6 +32,7 @@
     onSave?: (name: string, overwriteId?: string) => void | Promise<void>;
     onLoad?: (sessionId: string) => void | Promise<void>;
     onDelete?: (sessionId: string) => void | Promise<void>;
+    onExport?: () => void | Promise<void>;
   } = $props();
 
   let open = $state(false);
@@ -106,6 +111,30 @@
       await onDelete(sessionId);
     });
   }
+
+  async function handleExport(): Promise<void> {
+    if (isDisabled || sessions.length === 0) {
+      return;
+    }
+
+    await runAction(async () => {
+      if (onExport) {
+        await onExport();
+        return;
+      }
+
+      try {
+        await initWasm();
+        const backup = await buildSessionsBackupZip();
+        downloadZipArchive(backup.zipBytes, backup.filename);
+        const label = backup.sessionCount === 1 ? '1 saved session' : `${backup.sessionCount} saved sessions`;
+        toast.ok(`Exported ${label} to ${backup.filename}.`);
+      } catch (error: unknown) {
+        const message = error instanceof Error ? error.message : String(error);
+        toast.error(`Failed to export sessions: ${message}`);
+      }
+    });
+  }
 </script>
 
 <div class="relative" use:clickOutside={{ enabled: open, onClose: () => (open = false) }}>
@@ -142,7 +171,19 @@
             </Tooltip>
           {/if}
         </div>
-        <IconButton label="Close sessions popover" icon={X} size="sm" onclick={() => (open = false)} />
+        <div class="flex items-center gap-1.5">
+          <Button
+            variant="outline"
+            size="sm"
+            icon={Download}
+            data-session-export-button
+            disabled={isDisabled || sessions.length === 0}
+            onclick={handleExport}
+          >
+            Export
+          </Button>
+          <IconButton label="Close sessions popover" icon={X} size="sm" onclick={() => (open = false)} />
+        </div>
       </div>
 
       <form onsubmit={handleSaveNew} class="flex items-center gap-2">

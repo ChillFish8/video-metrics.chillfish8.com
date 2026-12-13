@@ -86,6 +86,7 @@ describe('LandingView', () => {
     expect(fileInput).not.toBeNull();
     expect(fileInput?.multiple).toBe(true);
     expect(fileInput?.accept).toContain('.json');
+    expect(fileInput?.accept).toContain('.zip');
 
     const demoButton = Array.from(container.querySelectorAll('button')).find((button) =>
       button.textContent?.includes('Load demo clip'),

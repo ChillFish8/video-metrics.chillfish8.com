@@ -13,6 +13,7 @@
     saveWorkspaceSession,
     type SavedSessionMetadata,
   } from './lib/storage/sessionsDb';
+  import { importSessionsFromZip, type ImportedZipSession } from './lib/storage/zipArchive';
   import { workspace, type WorkspaceStore } from './lib/store/workspace.svelte';
   import { toast } from './lib/toast.svelte';
   import { initWasm } from './lib/wasm/client';
@@ -69,24 +70,91 @@
     };
   });
 
+  function isZipFile(file: File): boolean {
+    const lowerName = file.name.toLowerCase();
+    return (
+      lowerName.endsWith('.zip') || file.type === 'application/zip' || file.type === 'application/x-zip-compressed'
+    );
+  }
+
   async function handleFiles(files: FileList | File[]): Promise<void> {
     loading = true;
     try {
       await initWasm();
-      const result = await store.ingestBrowserFiles(files);
 
-      if (result.added.length > 0) {
-        const label = result.added.length === 1 ? result.added[0].name : `${result.added.length} datasets`;
-        toast.ok(`Loaded ${label}.`);
+      const allFiles = Array.from(files);
+      const zipFiles = allFiles.filter((file) => isZipFile(file));
+      const regularFiles = allFiles.filter((file) => !isZipFile(file));
+      const wasWorkspaceEmpty = !store.hasDatasets;
+
+      if (zipFiles.length > 0) {
+        const importedSessions: ImportedZipSession[] = [];
+        const zipErrors: Array<{ filename: string; message: string }> = [];
+
+        for (const zipFile of zipFiles) {
+          try {
+            const buffer = await zipFile.arrayBuffer();
+            const zipBytes = new Uint8Array(buffer);
+            const zipResult = await importSessionsFromZip(zipBytes);
+            importedSessions.push(...zipResult.importedSessions);
+
+            for (const entryError of zipResult.errors) {
+              zipErrors.push({
+                filename: `${zipFile.name}/${entryError.entryName}`,
+                message: entryError.message,
+              });
+            }
+
+            if (zipResult.importedSessions.length === 0 && zipResult.errors.length === 0) {
+              zipErrors.push({
+                filename: zipFile.name,
+                message: 'No valid saved session bundles found in archive.',
+              });
+            }
+          } catch (error: unknown) {
+            const message = error instanceof Error ? error.message : String(error);
+            zipErrors.push({ filename: zipFile.name, message });
+          }
+        }
+
+        if (importedSessions.length > 0) {
+          await refreshSavedSessions();
+          const sessionLabel =
+            importedSessions.length === 1 ? '1 saved session' : `${importedSessions.length} saved sessions`;
+          toast.ok(`Imported ${sessionLabel} from backup.`);
+
+          if (wasWorkspaceEmpty && regularFiles.length === 0 && importedSessions.length === 1) {
+            store.hydrateFromShareBundle(importedSessions[0].bundle);
+          }
+        }
+
+        if (zipErrors.length > 0) {
+          const first = zipErrors[0];
+          const extra = zipErrors.length > 1 ? ` (+${zipErrors.length - 1} more)` : '';
+          const summary = `${first.filename}: ${first.message}${extra}`;
+          toast.error(summary);
+          if (!store.hasDatasets) {
+            store.bootError = summary;
+          }
+        }
       }
 
-      if (result.errors.length > 0) {
-        const first = result.errors[0];
-        const extra = result.errors.length > 1 ? ` (+${result.errors.length - 1} more)` : '';
-        const summary = `${first.filename}: ${first.message}${extra}`;
-        toast.error(summary);
-        if (!store.hasDatasets) {
-          store.bootError = summary;
+      if (regularFiles.length > 0) {
+        const result = await store.ingestBrowserFiles(regularFiles);
+
+        if (result.added.length > 0) {
+          const label = result.added.length === 1 ? result.added[0].name : `${result.added.length} datasets`;
+          toast.ok(`Loaded ${label}.`);
+        }
+
+        if (result.errors.length > 0) {
+          const first = result.errors[0];
+          const extra = result.errors.length > 1 ? ` (+${result.errors.length - 1} more)` : '';
+          const summary = `${first.filename}: ${first.message}${extra}`;
+          toast.error(summary);
+          if (!store.hasDatasets) {
+            store.bootError = summary;
+          }
         }
       }
     } catch (error: unknown) {
@@ -234,8 +302,10 @@
       <span class="flex size-12 items-center justify-center rounded-full bg-accent-soft text-accent">
         <Upload size={22} aria-hidden="true" />
       </span>
-      <p class="m-0 text-base font-semibold text-fg">Drop FFVship JSON files</p>
-      <p class="m-0 text-xs text-muted">Files will be added as new graph tabs in the active pane.</p>
+      <p class="m-0 text-base font-semibold text-fg">Drop FFVship JSON or session backup files</p>
+      <p class="m-0 text-xs text-muted">
+        JSON metric files are added to the active pane; session .zip backups are imported into Saved Sessions.
+      </p>
     </div>
   </div>
 {/if}
