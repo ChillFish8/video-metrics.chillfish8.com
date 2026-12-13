@@ -8,6 +8,7 @@ import {
   highlightColorFromHue,
   normalizeHue,
   oklchToHex,
+  pickNonConflictingOklchColor,
 } from './oklchColor';
 
 const HEX_PATTERN = /^#[0-9a-f]{6}$/;
@@ -61,5 +62,34 @@ describe('oklchColor', () => {
     expect(gradient.startsWith('linear-gradient(to right, #')).toBe(true);
     expect(gradient).toContain('0%');
     expect(gradient).toContain('100%');
+  });
+
+  it('picks deterministic and maximally separated OKLCH hues away from existing colors', () => {
+    const seeded = pickNonConflictingOklchColor([]);
+    expect(seeded).toMatch(HEX_PATTERN);
+    expect(pickNonConflictingOklchColor([])).toBe(seeded);
+    expect(pickNonConflictingOklchColor(['#ffffff', '#000000', 'invalid'])).toBe(seeded);
+
+    // Single existing color -> opposite side of the hue wheel (~180° away)
+    const first = oklchToHex(0.75, 0.14, 30);
+    const opposite = pickNonConflictingOklchColor([first]);
+    expect(opposite).toMatch(HEX_PATTERN);
+    expect(circularHueDelta(hexToOklchHue(first), hexToOklchHue(opposite))).toBeGreaterThan(170);
+
+    // Sequential picks stay well-separated from all previously used colors
+    const used = [oklchToHex(0.75, 0.14, 0), oklchToHex(0.75, 0.14, 90), oklchToHex(0.75, 0.14, 150)];
+    const next = pickNonConflictingOklchColor(used);
+    const nextHue = hexToOklchHue(next);
+    // Largest gap is 150°..360° (210° wide), midpoint at 255°
+    expect(circularHueDelta(nextHue, 255)).toBeLessThan(4);
+    for (const existing of used) {
+      expect(circularHueDelta(nextHue, hexToOklchHue(existing))).toBeGreaterThan(95);
+    }
+
+    // Wrap-around gap works when colors cluster near the middle
+    const clustered = [oklchToHex(0.75, 0.14, 100), oklchToHex(0.75, 0.14, 200)];
+    const wrapped = pickNonConflictingOklchColor(clustered);
+    // Largest gap is 200°..460° (260° wide), midpoint at 330°
+    expect(circularHueDelta(hexToOklchHue(wrapped), 330)).toBeLessThan(4);
   });
 });

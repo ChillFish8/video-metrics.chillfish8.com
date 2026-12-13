@@ -124,6 +124,7 @@ afterEach(() => {
     }
   }
   graphInteraction.clearFocusedFrame();
+  graphInteraction.clearPhaseOverlays();
   document.body.innerHTML = '';
 });
 
@@ -374,6 +375,54 @@ describe('AnalyticsTabView', () => {
     shiftChip?.click();
     expect(onZoomToFrame).toHaveBeenCalledWith(140, 48);
     expect(graphInteraction.focusedFrame?.frame).toBe(140);
+  });
+
+  it('shows active phase overlay chips and removes them on click', () => {
+    const base = makeDataset();
+    const detected = makeDataset({
+      cadence: {
+        ...base.report.cadence,
+        detected: true,
+        period: 8,
+        phaseProfile: [-1.2, 0.2, 0.4, 0.3, 0.9, 0.2, -0.3, -0.5],
+        worstPhase: 0,
+        bestPhase: 4,
+      },
+    });
+
+    const container = render(AnalyticsTabView, {
+      dataset: detected,
+      fps: 24,
+      onSetMetric: vi.fn(),
+      onSetQnormExp: vi.fn(),
+      onSetOutlierSigma: vi.fn(),
+      onZoomToFrame: vi.fn(),
+      onOpenGraph: vi.fn(),
+    });
+
+    expect(container.querySelector('[data-active-phase-chips]')).toBeNull();
+    expect(container.querySelector('[data-phase-chart]')?.className).toContain('cursor-pointer');
+
+    graphInteraction.togglePhaseOverlay(detected.id, 8, 2, [detected.color]);
+    graphInteraction.togglePhaseOverlay(detected.id, 8, 5, [detected.color]);
+    flushSync();
+
+    const chipRow = container.querySelector('[data-active-phase-chips]');
+    expect(chipRow).not.toBeNull();
+    const chip2 = chipRow?.querySelector<HTMLButtonElement>('[data-phase-chip="2"]');
+    const chip5 = chipRow?.querySelector<HTMLButtonElement>('[data-phase-chip="5"]');
+    expect(chip2).not.toBeNull();
+    expect(chip5).not.toBeNull();
+
+    chip2?.click();
+    flushSync();
+    expect(graphInteraction.phaseOverlays).toHaveLength(1);
+    expect(container.querySelector('[data-phase-chip="2"]')).toBeNull();
+
+    chip5?.click();
+    flushSync();
+    expect(graphInteraction.phaseOverlays).toHaveLength(0);
+    expect(container.querySelector('[data-active-phase-chips]')).toBeNull();
   });
 });
 

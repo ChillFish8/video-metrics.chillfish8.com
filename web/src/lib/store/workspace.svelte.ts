@@ -526,7 +526,8 @@ export class WorkspaceStore {
   }
 
   addHighlightRange(range: HighlightRange): HighlightRange | null {
-    const result = appendHighlightRange(this.highlightRanges, range, () => this.createId('hl'));
+    const datasetColors = this.datasets.map((dataset) => dataset.color);
+    const result = appendHighlightRange(this.highlightRanges, range, () => this.createId('hl'), datasetColors);
     if (result.added !== null) {
       this.recordUndoCheckpoint();
       this.highlightRanges = result.ranges;

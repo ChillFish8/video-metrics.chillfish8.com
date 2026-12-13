@@ -1,7 +1,9 @@
 <script lang="ts">
-  import { CircleHelp, X } from '@lucide/svelte';
+  import { CircleHelp, Highlighter, LayoutPanelTop, Share2, X, ZoomIn } from '@lucide/svelte';
 
   import { clickOutside } from '../clickOutside';
+
+  const KBD_CLASS = 'rounded border border-rule-strong bg-well px-1.5 py-0.5 font-mono text-[11px] text-fg';
 
   let open = $state(false);
 </script>
@@ -43,28 +45,43 @@
 
       <div class="flex flex-col gap-2.5 text-[11px] leading-relaxed text-muted">
         <section class="rounded border border-rule bg-page/70 p-2">
-          <h3 class="m-0 mb-1 text-[11px] font-semibold text-fg">Zoom & Hover</h3>
-          <ul class="m-0 flex list-none flex-col gap-0.5 p-0">
+          <h3 class="m-0 mb-1 flex items-center gap-1.5 text-[11px] font-semibold text-fg">
+            <ZoomIn size={12} aria-hidden="true" class="text-accent" />
+            <span>Zoom &amp; Hover</span>
+          </h3>
+          <ul class="m-0 flex list-none flex-col gap-1 p-0">
             <li><strong class="text-fg">Drag</strong> on any chart to zoom the global window.</li>
             <li>
-              <strong class="text-fg">Scroll wheel</strong> zooms around the cursor;
-              <strong class="text-fg">double-click</strong> resets zoom.
+              <strong class="text-fg">Scroll wheel</strong> on a chart or the top timeline zooms around the cursor.
+              <strong class="text-fg">Double-click</strong> resets zoom.
             </li>
             <li>Hovering syncs dashed crosshairs across all open graphs.</li>
           </ul>
         </section>
 
         <section class="rounded border border-rule bg-page/70 p-2">
-          <h3 class="m-0 mb-1 text-[11px] font-semibold text-fg">Multi-Section Highlights</h3>
-          <ul class="m-0 flex list-none flex-col gap-0.5 p-0">
+          <h3 class="m-0 mb-1 flex items-center gap-1.5 text-[11px] font-semibold text-fg">
+            <Highlighter size={12} aria-hidden="true" class="text-warn" />
+            <span>Multi-Section Highlights</span>
+          </h3>
+          <ul class="m-0 flex list-none flex-col gap-1 p-0">
             <li>
-              <strong class="text-fg">Highlight mode</strong> drag sets a highlight;
-              <strong class="text-fg">Ctrl/Cmd + Drag</strong> adds a new section.
+              <strong class="text-fg">Highlight mode</strong> drag sets a highlight.
+              <kbd class={KBD_CLASS}>Ctrl</kbd>/<kbd class={KBD_CLASS}>Cmd</kbd> +
+              <strong class="text-fg">Drag</strong> adds a new section.
             </li>
             <li>
-              <strong class="text-fg">Shift + Click</strong> selects from the last anchor (<strong class="text-fg">
-                Ctrl/Cmd + Shift + Click
-              </strong> adds).
+              <kbd class={KBD_CLASS}>Shift</kbd> + <strong class="text-fg">Click</strong> selects from the last anchor (<kbd
+                class={KBD_CLASS}
+              >
+                Ctrl
+              </kbd>/<kbd class={KBD_CLASS}>Cmd</kbd> +
+              <kbd class={KBD_CLASS}>Shift</kbd> + <strong class="text-fg">Click</strong> adds).
+            </li>
+            <li>
+              In <strong class="text-fg">Select</strong> mode, press <kbd class={KBD_CLASS}>Delete</kbd> or
+              <kbd class={KBD_CLASS}>Backspace</kbd> to remove a selected highlight, or <kbd class={KBD_CLASS}>Esc</kbd>
+              to cancel a drag.
             </li>
             <li>
               Use <strong class="text-fg">Highlights</strong> in the top bar to pick colors, toggle Global/Local scope, or
@@ -74,8 +91,11 @@
         </section>
 
         <section class="rounded border border-rule bg-page/70 p-2">
-          <h3 class="m-0 mb-1 text-[11px] font-semibold text-fg">Tab Docking &amp; Bottom Stack</h3>
-          <ul class="m-0 flex list-none flex-col gap-0.5 p-0">
+          <h3 class="m-0 mb-1 flex items-center gap-1.5 text-[11px] font-semibold text-fg">
+            <LayoutPanelTop size={12} aria-hidden="true" class="text-accent" />
+            <span>Tab Docking &amp; Bottom Stack</span>
+          </h3>
+          <ul class="m-0 flex list-none flex-col gap-1 p-0">
             <li>
               Drag any tab onto a pane's <strong class="text-fg">left / right / top / bottom</strong> edge to split.
             </li>
@@ -83,18 +103,23 @@
               Drop a tab onto the <strong class="text-fg">bottom</strong> or
               <strong class="text-fg">left / right</strong> outer edges to stack a new row or column.
             </li>
-            <li>Drag row dividers to resize rows independently; double-click to reset.</li>
+            <li>Drag row dividers to resize rows independently. Double-click to reset.</li>
             <li>
-              <strong class="text-fg">Ctrl/Cmd + Z</strong> undoes and
-              <strong class="text-fg">Ctrl/Cmd + Shift + Z</strong>
-              (or <strong class="text-fg">Ctrl + Y</strong>) redoes layout, zoom, and highlight edits.
+              <kbd class={KBD_CLASS}>Ctrl</kbd>/<kbd class={KBD_CLASS}>Cmd</kbd> + <kbd class={KBD_CLASS}>Z</kbd>
+              undoes and <kbd class={KBD_CLASS}>Ctrl</kbd>/<kbd class={KBD_CLASS}>Cmd</kbd> +
+              <kbd class={KBD_CLASS}>Shift</kbd> + <kbd class={KBD_CLASS}>Z</kbd> (or
+              <kbd class={KBD_CLASS}>Ctrl</kbd> + <kbd class={KBD_CLASS}>Y</kbd>) redoes layout, zoom, and highlight
+              edits.
             </li>
           </ul>
         </section>
 
         <section class="rounded border border-rule bg-page/70 p-2">
-          <h3 class="m-0 mb-1 text-[11px] font-semibold text-fg">Share & Saved Sessions</h3>
-          <ul class="m-0 flex list-none flex-col gap-0.5 p-0">
+          <h3 class="m-0 mb-1 flex items-center gap-1.5 text-[11px] font-semibold text-fg">
+            <Share2 size={12} aria-hidden="true" class="text-accent" />
+            <span>Share &amp; Saved Sessions</span>
+          </h3>
+          <ul class="m-0 flex list-none flex-col gap-1 p-0">
             <li><strong class="text-fg">Sessions</strong> saves full workspaces locally in your browser.</li>
             <li>
               <strong class="text-fg">Share</strong> copies a compact <code class="font-mono text-fg">#d=</code> link or downloads

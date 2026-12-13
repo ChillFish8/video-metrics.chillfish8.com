@@ -113,8 +113,9 @@ export function highlightColorFromHue(hueDegrees: number): string {
   return oklchToHex(DEFAULT_HIGHLIGHT_OKLCH_L, DEFAULT_HIGHLIGHT_OKLCH_C, hueDegrees);
 }
 
-/** Extracts the approximate OKLCH hue angle (0..360) from a `#rrggbb` or `#rgb` hex color. */
-export function hexToOklchHue(hex: string): number {
+const DEFAULT_SEED_HUE = 85;
+
+function parseChromaticOklchHue(hex: string): number | null {
   const cleaned = hex.trim().replace(/^#/, '');
   let expanded = cleaned;
   if (/^[0-9a-fA-F]{3}$/.test(cleaned)) {
@@ -122,7 +123,7 @@ export function hexToOklchHue(hex: string): number {
   }
 
   if (!/^[0-9a-fA-F]{6}$/.test(expanded)) {
-    return 0;
+    return null;
   }
 
   const r = srgbByteToLinear(Number.parseInt(expanded.slice(0, 2), 16));
@@ -141,11 +142,53 @@ export function hexToOklchHue(hex: string): number {
   const labB = 0.0259040371 * lPrime + 0.7827717662 * mPrime - 0.808675766 * sPrime;
 
   if (labA * labA + labB * labB < 1e-10) {
-    return 0;
+    return null;
   }
 
   const degrees = (Math.atan2(labB, labA) * 180) / Math.PI;
   return normalizeHue(degrees);
+}
+
+/** Extracts the approximate OKLCH hue angle (0..360) from a `#rrggbb` or `#rgb` hex color. */
+export function hexToOklchHue(hex: string): number {
+  return parseChromaticOklchHue(hex) ?? 0;
+}
+
+/** Picks an OKLCH `#rrggbb` color whose hue maximizes minimum circular distance from `usedColors`. */
+export function pickNonConflictingOklchColor(
+  usedColors: readonly string[],
+  lightness: number = DEFAULT_HIGHLIGHT_OKLCH_L,
+  chroma: number = DEFAULT_HIGHLIGHT_OKLCH_C,
+): string {
+  const usedHues: number[] = [];
+  for (const color of usedColors) {
+    const hue = parseChromaticOklchHue(color);
+    if (hue !== null) {
+      usedHues.push(hue);
+    }
+  }
+
+  if (usedHues.length === 0) {
+    return oklchToHex(lightness, chroma, DEFAULT_SEED_HUE);
+  }
+
+  usedHues.sort((left, right) => left - right);
+
+  let bestGap = -1;
+  let bestHue = DEFAULT_SEED_HUE;
+
+  for (let index = 0; index < usedHues.length; index += 1) {
+    const current = usedHues[index];
+    const next = index + 1 < usedHues.length ? usedHues[index + 1] : usedHues[0] + 360;
+    const gap = next - current;
+
+    if (gap > bestGap) {
+      bestGap = gap;
+      bestHue = normalizeHue(current + gap / 2);
+    }
+  }
+
+  return oklchToHex(lightness, chroma, bestHue);
 }
 
 /** Builds a CSS `linear-gradient` across 0..360° using gamut-mapped OKLCH hex stops. */

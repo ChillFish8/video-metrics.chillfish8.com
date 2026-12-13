@@ -277,3 +277,10 @@ export interface ChartSeriesInput {
   /** Local 0-based frame indices to omit when outlier pruning is enabled. */
   prunedLocalFrames?: ReadonlySet<number>;
 }
+
+export interface PhaseOverlay {
+  datasetId: string;
+  period: number;
+  phase: number;
+  color: string;
+}

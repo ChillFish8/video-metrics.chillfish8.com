@@ -5,7 +5,6 @@
   import { clickOutside } from '../clickOutside';
   import { formatFpsLabel, parseFpsInput } from '../metricScale';
   import type { PaneOrientation } from '../types';
-  import Badge from '../ui/Badge.svelte';
   import Button from '../ui/Button.svelte';
 
   const FPS_PRESETS: readonly { label: string; value: number | null; detail?: string }[] = [
@@ -22,7 +21,7 @@
 
   let {
     mode,
-    datasetCount = 0,
+    datasetCount: _datasetCount = 0,
     fps = null,
     paneCount = 1,
     paneOrientation = 'horizontal',
@@ -69,7 +68,6 @@
 
   const fpsTriggerLabel = $derived(formatFpsLabel(fps));
   const selectedFpsSelectValue = $derived(fps === null ? '' : String(fps));
-  const datasetLabel = $derived(datasetCount === 1 ? '1 dataset' : `${datasetCount} datasets`);
   const singlePressed = $derived(paneCount === 1);
   const horizontalPressed = $derived(paneCount > 1 && isUniformHorizontal);
   const verticalPressed = $derived(paneCount > 1 && isUniformVertical);
@@ -148,21 +146,17 @@
       <span class="text-sm font-semibold tracking-tight text-fg">Video Metrics</span>
     {/if}
 
-    {#if mode === 'dashboard'}
-      <Badge tone="neutral" mono data-dataset-count>{datasetLabel}</Badge>
-
-      {#if onReset}
-        <Button
-          variant="ghost"
-          size="sm"
-          icon={RotateCcw}
-          data-header-reset
-          title="Clear all files and return home"
-          onclick={onReset}
-        >
-          Reset
-        </Button>
-      {/if}
+    {#if mode === 'dashboard' && onReset}
+      <Button
+        variant="ghost"
+        size="sm"
+        icon={RotateCcw}
+        data-header-reset
+        title="Clear all files and return home"
+        onclick={onReset}
+      >
+        Reset
+      </Button>
     {/if}
   </div>
 

@@ -704,7 +704,11 @@ describe('DashboardView integration', () => {
     expect(highlightsPopover).not.toBeNull();
     expect(highlightsPopover.querySelectorAll('[data-highlight-item]')).toHaveLength(2);
 
-    // Pick Cyan color on highlight 0 -> stays open
+    // Open swatch color picker and pick Cyan on highlight 0 -> stays open
+    const swatchBtn = highlightsPopover.querySelector<HTMLButtonElement>('[data-highlight-color-swatch="0"]')!;
+    swatchBtn.click();
+    flushSync();
+
     const cyanBtn = highlightsPopover.querySelector<HTMLButtonElement>(
       '[data-highlight-colors="0"] [data-highlight-color="cyan"]',
     )!;
@@ -728,14 +732,22 @@ describe('DashboardView integration', () => {
     expect(store.windowStart).toBe(120);
     expect(store.windowEnd).toBe(200);
 
-    // Delete highlight 0 -> count drops to 1
-    highlightsPopover.querySelector<HTMLButtonElement>('[data-highlight-delete="0"]')!.click();
+    // Two-click delete on highlight 0 -> first click arms confirmation, second click deletes
+    const deleteBtn = highlightsPopover.querySelector<HTMLButtonElement>('[data-highlight-delete="0"]')!;
+    deleteBtn.click();
+    flushSync();
+    expect(store.highlightRanges).toHaveLength(2);
+    deleteBtn.click();
     flushSync();
     expect(store.highlightRanges).toHaveLength(1);
     expect(highlightsTrigger.querySelector('[data-highlights-count]')?.textContent).toBe('(1)');
 
-    // Clear all -> count drops to 0
-    highlightsPopover.querySelector<HTMLButtonElement>('[data-highlights-clear-all]')!.click();
+    // Two-click Clear all -> first click arms confirmation, second click clears
+    const clearAllBtn = highlightsPopover.querySelector<HTMLButtonElement>('[data-highlights-clear-all]')!;
+    clearAllBtn.click();
+    flushSync();
+    expect(store.highlightRanges).toHaveLength(1);
+    clearAllBtn.click();
     flushSync();
     expect(store.highlightRanges).toHaveLength(0);
 
@@ -756,6 +768,9 @@ describe('DashboardView integration', () => {
     expect(helpPopover.textContent).toContain('Ctrl/Cmd + Z');
     expect(helpPopover.textContent).toContain('Ctrl/Cmd + Shift + Z');
     expect(helpPopover.textContent).toContain('Share & Saved Sessions');
+    expect(helpPopover.textContent).not.toContain(';');
+    expect(helpPopover.querySelectorAll('kbd').length).toBeGreaterThanOrEqual(8);
+    expect(helpPopover.querySelectorAll('section h3 svg').length).toBe(4);
 
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
     flushSync();

@@ -1,10 +1,10 @@
 import { resolveHighlightId } from './chartOption';
-import { defaultHighlightColor } from './metricScale';
+import { pickNonConflictingOklchColor } from './oklchColor';
 import { workspace, type WorkspaceStore } from './store/workspace.svelte';
-import type { HighlightRange } from './types';
+import type { HighlightRange, PhaseOverlay } from './types';
 
 export type GraphDragMode = 'zoom' | 'highlight' | 'select';
-export type { HighlightRange } from './types';
+export type { HighlightRange, PhaseOverlay } from './types';
 
 export interface FocusedFrameState {
   frame: number;
@@ -18,6 +18,7 @@ class GraphInteractionState {
   anchorFrame: number | null = $state(null);
   selectedHighlightId: string | null = $state(null);
   focusedFrame: FocusedFrameState | null = $state(null);
+  phaseOverlays: PhaseOverlay[] = $state([]);
   private boundStore: WorkspaceStore = $state(workspace);
   private nextHighlightId = 1;
   private nextFocusToken = 1;
@@ -27,6 +28,38 @@ class GraphInteractionState {
     const id = `hl-local-${this.nextHighlightId}`;
     this.nextHighlightId += 1;
     return id;
+  }
+
+  private collectUsedColors(includeHighlights: boolean, extraColors: readonly string[] = []): string[] {
+    const colors: string[] = [];
+
+    for (const dataset of this.boundStore.datasets) {
+      if (dataset.color.trim().length > 0) {
+        colors.push(dataset.color);
+      }
+    }
+
+    if (includeHighlights) {
+      for (const range of this.boundStore.highlightRanges) {
+        if (typeof range.color === 'string' && range.color.trim().length > 0) {
+          colors.push(range.color);
+        }
+      }
+    }
+
+    for (const overlay of this.phaseOverlays) {
+      if (overlay.color.trim().length > 0) {
+        colors.push(overlay.color);
+      }
+    }
+
+    for (const color of extraColors) {
+      if (color.trim().length > 0) {
+        colors.push(color);
+      }
+    }
+
+    return colors;
   }
 
   get store(): WorkspaceStore {
@@ -130,7 +163,7 @@ class GraphInteractionState {
 
     const start = Math.max(0, Math.round(Math.min(range.start, range.end)));
     const end = Math.max(start, Math.round(Math.max(range.start, range.end)));
-    const color = range.color ?? defaultHighlightColor(0);
+    const color = range.color?.trim() || pickNonConflictingOklchColor(this.collectUsedColors(false));
     const id = range.id?.trim() || this.createHighlightId();
 
     this.boundStore.setHighlightRanges([
@@ -155,10 +188,12 @@ class GraphInteractionState {
 
     const start = Math.max(0, Math.round(Math.min(range.start, range.end)));
     const end = Math.max(start, Math.round(Math.max(range.start, range.end)));
+    const color = range.color?.trim() || pickNonConflictingOklchColor(this.collectUsedColors(true));
     const added = this.boundStore.addHighlightRange({
       ...range,
       start,
       end,
+      color,
     });
 
     if (added !== null) {
@@ -181,16 +216,57 @@ class GraphInteractionState {
     const end = Math.max(anchor, safeClicked);
 
     if (additive) {
-      this.boundStore.addHighlightRange({ start, end });
+      const color = pickNonConflictingOklchColor(this.collectUsedColors(true));
+      this.boundStore.addHighlightRange({ start, end, color });
     } else {
       const existing = this.boundStore.highlightRanges[0];
-      const existingColor = existing?.color ?? defaultHighlightColor(0);
+      const existingColor = existing?.color?.trim() || pickNonConflictingOklchColor(this.collectUsedColors(false));
       const id = existing?.id?.trim() || this.createHighlightId();
       this.boundStore.setHighlightRanges([{ id, start, end, color: existingColor }]);
       if (this.selectedHighlightId !== null && this.selectedHighlightId !== id) {
         this.selectedHighlightId = null;
       }
     }
+  }
+
+  togglePhaseOverlay(datasetId: string, period: number, phase: number, usedColors: readonly string[] = []): boolean {
+    const safePeriod = Math.trunc(period);
+    const safePhase = Math.trunc(phase);
+    if (!Number.isFinite(safePeriod) || safePeriod <= 0 || !Number.isFinite(safePhase)) {
+      return false;
+    }
+    if (safePhase < 0 || safePhase >= safePeriod) {
+      return false;
+    }
+
+    const existingIndex = this.phaseOverlays.findIndex(
+      (entry) => entry.datasetId === datasetId && entry.period === safePeriod && entry.phase === safePhase,
+    );
+    if (existingIndex >= 0) {
+      this.phaseOverlays = this.phaseOverlays.filter((_, index) => index !== existingIndex);
+      return false;
+    }
+
+    const color = pickNonConflictingOklchColor(this.collectUsedColors(true, usedColors));
+    this.phaseOverlays = [
+      ...this.phaseOverlays,
+      {
+        datasetId,
+        period: safePeriod,
+        phase: safePhase,
+        color,
+      },
+    ];
+    return true;
+  }
+
+  clearPhaseOverlays(datasetId?: string): void {
+    if (datasetId === undefined) {
+      this.phaseOverlays = [];
+      return;
+    }
+
+    this.phaseOverlays = this.phaseOverlays.filter((entry) => entry.datasetId !== datasetId);
   }
 
   clearHighlightRange(): void {

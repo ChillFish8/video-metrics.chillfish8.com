@@ -143,6 +143,78 @@ describe('GlobalTimelineBar', () => {
     expect(bottomTicks?.textContent).toContain(formatTimecode(699 / 24));
     expect(fpsContainer.querySelector('[data-timeline-well]')?.textContent?.trim()).toBe('');
   });
+
+  it('zooms the window around the cursor X position on scroll wheel', () => {
+    const onWindowChange = vi.fn();
+    const container = render(GlobalTimelineBar, {
+      frameCount: 1001,
+      frameOffset: 0,
+      windowStart: 0,
+      windowEnd: 1000,
+      fps: 24,
+      onWindowChange,
+    });
+
+    const well = container.querySelector('[data-timeline-well]') as HTMLElement;
+    vi.spyOn(well, 'getBoundingClientRect').mockReturnValue({
+      left: 100,
+      right: 500,
+      top: 0,
+      bottom: 24,
+      width: 400,
+      height: 24,
+      x: 100,
+      y: 0,
+      toJSON: () => ({}),
+    });
+
+    // Cursor at 25% across the track (frame 250), scroll up to zoom in (span 1000 -> 800)
+    const wheelIn = new WheelEvent('wheel', { deltaY: -100, clientX: 200, bubbles: true, cancelable: true });
+    well.dispatchEvent(wheelIn);
+    expect(wheelIn.defaultPrevented).toBe(true);
+    expect(onWindowChange).toHaveBeenLastCalledWith(50, 850);
+  });
+
+  it('renders a downsampled SVG sparkline behind the timeline selection when previewValues are provided', () => {
+    const values = new Float64Array(600);
+    for (let i = 0; i < values.length; i += 1) {
+      values[i] = 75 + Math.sin(i / 20) * 10;
+    }
+
+    const container = render(GlobalTimelineBar, {
+      frameCount: 600,
+      frameOffset: 0,
+      windowStart: 0,
+      windowEnd: 599,
+      fps: null,
+      previewValues: values,
+      previewInvertY: false,
+      onWindowChange: vi.fn(),
+    });
+
+    const svg = container.querySelector('[data-timeline-sparkline]');
+    expect(svg).not.toBeNull();
+    const polyline = svg?.querySelector('polyline');
+    const polygon = svg?.querySelector('polygon');
+    expect(polyline?.getAttribute('points')?.split(' ').length).toBe(240);
+    expect(polygon?.getAttribute('points')).toBeTruthy();
+
+    const invertedContainer = render(GlobalTimelineBar, {
+      frameCount: 600,
+      frameOffset: 0,
+      windowStart: 0,
+      windowEnd: 599,
+      fps: null,
+      previewValues: values,
+      previewInvertY: true,
+      onWindowChange: vi.fn(),
+    });
+
+    const invertedPoints = invertedContainer
+      .querySelector('[data-timeline-sparkline] polyline')
+      ?.getAttribute('points');
+    expect(invertedPoints).not.toBe(polyline?.getAttribute('points'));
+  });
 });
 
 describe('HighlightsPopover', () => {

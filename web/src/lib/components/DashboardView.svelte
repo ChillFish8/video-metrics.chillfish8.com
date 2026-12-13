@@ -92,6 +92,31 @@
 
   const panesById = $derived(new Map(store.panes.map((pane, paneIndex) => [pane.id, { pane, paneIndex }])));
 
+  const timelinePreview = $derived.by((): { values: Float64Array | null; invertY: boolean } => {
+    const focusedPane = store.activePane ?? store.panes[0] ?? null;
+    const activeTab = focusedPane
+      ? (focusedPane.tabs.find((tab) => tab.id === focusedPane.activeTabId) ?? focusedPane.tabs[0] ?? null)
+      : null;
+
+    if (activeTab?.kind === 'graph') {
+      const dataset = store.getDatasetById(activeTab.datasetIds[0]);
+      if (dataset) {
+        return { values: dataset.primary, invertY: activeTab.invertY };
+      }
+    } else if (activeTab?.kind === 'analytics') {
+      const dataset = store.getDatasetById(activeTab.datasetId);
+      if (dataset) {
+        return { values: dataset.primary, invertY: dataset.metric === 'butteraugli' };
+      }
+    }
+
+    const fallback = store.datasets[0] ?? null;
+    return {
+      values: fallback?.primary ?? null,
+      invertY: fallback?.metric === 'butteraugli',
+    };
+  });
+
   const canDockActiveDragToEdge = $derived.by((): boolean => {
     const activeDrag = tabDrag.current;
     if (activeDrag === null) {
@@ -516,6 +541,8 @@
     windowEnd={store.windowEnd}
     fps={store.fps}
     highlightRanges={store.highlightRanges}
+    previewValues={timelinePreview.values}
+    previewInvertY={timelinePreview.invertY}
     onWindowChange={(startLocal, endLocal) => store.setGlobalWindow(startLocal, endLocal)}
     onResetWindow={() => store.resetGlobalWindow()}
   />

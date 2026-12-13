@@ -15,10 +15,12 @@ import type {
   MetricKind,
   OutlierDisplayMode,
   OutlierPoint,
+  PhaseOverlay,
   SceneShift,
 } from './types';
 
 export const DECIMATE_THRESHOLD = 4000;
+export const MAX_PHASE_MARKER_LINES = 150;
 
 export const TIMELINE_GRID = { left: 56, right: 16, top: 14, bottom: 26 } as const;
 
@@ -60,6 +62,7 @@ export interface TimelineOptionInput {
   selectedHighlightId?: string | null;
   activeDatasetIds?: readonly string[];
   focusedFrame?: number | null;
+  phaseOverlays?: readonly PhaseOverlay[];
 }
 
 export interface PhaseOptionInput {
@@ -68,6 +71,7 @@ export interface PhaseOptionInput {
   bestPhase: number | null;
   metric: MetricKind;
   tokens: ChartTokens;
+  activePhases?: ReadonlyMap<number, string> | Readonly<Record<number, string>>;
 }
 
 export interface ButteraugliVisibility {
@@ -603,15 +607,79 @@ function buildTimelineMarkArea(
   };
 }
 
+function buildPhaseMarkLineEntries(
+  phaseOverlays: readonly PhaseOverlay[],
+  chartDatasetIds: ReadonlySet<string>,
+  frameOffset: number,
+  clampedStart: number,
+  clampedEnd: number,
+): Record<string, unknown>[] {
+  const matching = phaseOverlays.filter(
+    (overlay) =>
+      chartDatasetIds.has(overlay.datasetId) &&
+      Number.isFinite(overlay.period) &&
+      overlay.period > 0 &&
+      Number.isFinite(overlay.phase) &&
+      overlay.phase >= 0 &&
+      overlay.phase < overlay.period,
+  );
+  if (matching.length === 0 || clampedEnd < clampedStart) {
+    return [];
+  }
+
+  const perOverlayCap = Math.max(1, Math.floor(MAX_PHASE_MARKER_LINES / matching.length));
+  const entries: Record<string, unknown>[] = [];
+
+  for (const overlay of matching) {
+    const period = Math.trunc(overlay.period);
+    const phase = Math.trunc(overlay.phase);
+    const remainder = clampedStart % period;
+    const delta = (phase - remainder + period) % period;
+    const firstLocal = clampedStart + delta;
+    if (firstLocal > clampedEnd) {
+      continue;
+    }
+
+    const totalMatches = Math.floor((clampedEnd - firstLocal) / period) + 1;
+    const strideMultiplier = totalMatches > perOverlayCap ? Math.ceil(totalMatches / perOverlayCap) : 1;
+    const step = period * strideMultiplier;
+
+    for (let localFrame = firstLocal; localFrame <= clampedEnd; localFrame += step) {
+      entries.push({
+        xAxis: frameOffset + localFrame,
+        name: `phase ${phase}/${period}`,
+        lineStyle: {
+          color: overlay.color,
+          type: 'dashed',
+          width: 1.25,
+          opacity: 0.78,
+        },
+        label: { show: false },
+      });
+    }
+  }
+
+  return entries;
+}
+
 function buildTimelineMarkLine(
   shifts: SceneShift[],
   focusedFrame: number | null,
+  phaseOverlays: readonly PhaseOverlay[],
+  chartDatasetIds: ReadonlySet<string>,
+  frameOffset: number,
+  clampedStart: number,
+  clampedEnd: number,
   tokens: ChartTokens,
 ): Record<string, unknown> | undefined {
   const data: Record<string, unknown>[] = shifts.map((shift) => ({
     xAxis: shift.frame,
     name: `shift ${shift.frame}`,
   }));
+
+  if (phaseOverlays.length > 0) {
+    data.push(...buildPhaseMarkLineEntries(phaseOverlays, chartDatasetIds, frameOffset, clampedStart, clampedEnd));
+  }
 
   if (focusedFrame !== null) {
     data.push({
@@ -708,6 +776,7 @@ export function buildTimelineOption(input: TimelineOptionInput): EChartsCoreOpti
     selectedHighlightId = null,
     activeDatasetIds,
     focusedFrame = null,
+    phaseOverlays = [],
   } = input;
 
   const decimals = metricDecimals(metric);
@@ -732,7 +801,16 @@ export function buildTimelineOption(input: TimelineOptionInput): EChartsCoreOpti
   const roundedFocus = focusedFrame != null && Number.isFinite(focusedFrame) ? Math.round(focusedFrame) : null;
   const visibleFocusedFrame =
     roundedFocus !== null && roundedFocus >= axisMin && roundedFocus <= axisMax ? roundedFocus : null;
-  const markLine = buildTimelineMarkLine(visibleShifts, visibleFocusedFrame, tokens);
+  const markLine = buildTimelineMarkLine(
+    visibleShifts,
+    visibleFocusedFrame,
+    phaseOverlays,
+    chartDatasetIds,
+    frameOffset,
+    clampedStart,
+    clampedEnd,
+    tokens,
+  );
   const markArea = buildTimelineMarkArea(
     metric,
     showReferenceBands,
@@ -972,16 +1050,34 @@ export function buildTimelineOption(input: TimelineOptionInput): EChartsCoreOpti
   };
 }
 
+function resolveActivePhaseColor(activePhases: PhaseOptionInput['activePhases'], phase: number): string | null {
+  if (activePhases == null) {
+    return null;
+  }
+
+  if (activePhases instanceof Map) {
+    return activePhases.get(phase) ?? null;
+  }
+
+  const record = activePhases as Readonly<Record<number, string>>;
+  const value = record[phase];
+  return typeof value === 'string' && value.trim().length > 0 ? value : null;
+}
+
 export function buildPhaseOption(input: PhaseOptionInput): EChartsCoreOption {
-  const { phaseProfile, worstPhase, bestPhase, metric, tokens } = input;
+  const { phaseProfile, worstPhase, bestPhase, metric, tokens, activePhases } = input;
   const decimals = metricDecimals(metric);
   const axisText = { color: tokens.muted, fontFamily: DATA_FONT, fontSize: 10 };
 
   const bars = phaseProfile.map((value, phase) => {
+    const activeColor = resolveActivePhaseColor(activePhases, phase);
     let color = tokens.accent;
     let opacity = 0.72;
 
-    if (worstPhase != null && phase === worstPhase) {
+    if (activeColor !== null) {
+      color = activeColor;
+      opacity = 1;
+    } else if (worstPhase != null && phase === worstPhase) {
       color = tokens.danger;
       opacity = 1;
     } else if (bestPhase != null && phase === bestPhase) {
@@ -995,6 +1091,7 @@ export function buildPhaseOption(input: PhaseOptionInput): EChartsCoreOption {
         color,
         opacity,
         borderRadius: [2, 2, 0, 0],
+        ...(activeColor !== null ? { borderColor: '#ffffff', borderWidth: 1.5 } : {}),
       },
     };
   });
@@ -1058,6 +1155,7 @@ export function buildPhaseOption(input: PhaseOptionInput): EChartsCoreOption {
         type: 'bar',
         id: 'phase-profile',
         barMaxWidth: 18,
+        cursor: 'pointer',
         data: bars,
       },
     ],

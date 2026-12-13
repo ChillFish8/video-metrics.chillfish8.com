@@ -9,9 +9,11 @@
     bestPhase: number | null;
     metric: MetricKind;
     heightPx?: number;
+    activePhases?: ReadonlyMap<number, string> | Readonly<Record<number, string>>;
+    onPhaseClick?: (phase: number) => void;
   }
 
-  let { phaseProfile, worstPhase, bestPhase, metric, heightPx = 140 }: Props = $props();
+  let { phaseProfile, worstPhase, bestPhase, metric, heightPx = 140, activePhases, onPhaseClick }: Props = $props();
 
   let container: HTMLDivElement | undefined = $state();
   let chart: EChartsType | undefined = $state();
@@ -24,6 +26,13 @@
     const instance = echarts.init(el, theme, { renderer: 'canvas' });
     chart = instance;
 
+    const handleClick = (params: { dataIndex?: unknown }) => {
+      if (typeof params.dataIndex === 'number' && Number.isFinite(params.dataIndex) && params.dataIndex >= 0) {
+        onPhaseClick?.(Math.trunc(params.dataIndex));
+      }
+    };
+    instance.on('click', handleClick as (params: unknown) => void);
+
     const observer = new ResizeObserver(() => {
       instance.resize();
     });
@@ -31,6 +40,7 @@
 
     return () => {
       observer.disconnect();
+      instance.off('click', handleClick as (params: unknown) => void);
       instance.dispose();
       chart = undefined;
     };
@@ -46,6 +56,7 @@
       bestPhase,
       metric,
       tokens,
+      activePhases,
     });
 
     chart.setOption(option, { replaceMerge: ['series'] });
@@ -55,6 +66,7 @@
 <div
   bind:this={container}
   data-chart-bg
-  class="w-full overflow-hidden rounded-md border border-rule bg-well"
+  data-phase-chart
+  class="w-full overflow-hidden rounded-md border border-rule bg-well {onPhaseClick ? 'cursor-pointer' : ''}"
   style:height="{heightPx}px"
 ></div>

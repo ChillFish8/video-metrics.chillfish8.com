@@ -777,6 +777,54 @@ describe('buildTimelineOption', () => {
     expect(outOfRangeSeries[0].markLine).toBeUndefined();
     expect(outOfRangeSeries.find((entry) => entry.id === '__focused_frame')).toBeUndefined();
   });
+
+  it('renders colored dashed vertical markLines for matching phase overlays and caps dense windows cleanly', () => {
+    const values = new Array<number>(4000).fill(80);
+    const zoomedIn = buildTimelineOption({
+      metric: 'ssimu2',
+      series: [makeSeries('ds-1', 'Encode A', CHART_TOKEN_FALLBACKS.accent, values)],
+      frameCount: 4000,
+      frameOffset: 100,
+      visibleStart: 0,
+      visibleEnd: 31,
+      invertY: false,
+      fps: null,
+      tokens: CHART_TOKEN_FALLBACKS,
+      phaseOverlays: [
+        { datasetId: 'ds-1', period: 8, phase: 3, color: '#38bdf8' },
+        { datasetId: 'ds-other', period: 8, phase: 1, color: '#f472b6' },
+      ],
+    });
+
+    const zoomedSeries = zoomedIn.series as {
+      markLine?: { data: { xAxis: number; lineStyle?: { color?: string; type?: string } }[] };
+    }[];
+    const phaseLines = zoomedSeries[0].markLine?.data ?? [];
+    expect(phaseLines.map((line) => line.xAxis)).toEqual([103, 111, 119, 127]);
+    expect(phaseLines[0]?.lineStyle?.color).toBe('#38bdf8');
+    expect(phaseLines[0]?.lineStyle?.type).toBe('dashed');
+
+    const zoomedOut = buildTimelineOption({
+      metric: 'ssimu2',
+      series: [makeSeries('ds-1', 'Encode A', CHART_TOKEN_FALLBACKS.accent, values)],
+      frameCount: 4000,
+      frameOffset: 0,
+      visibleStart: 0,
+      visibleEnd: 3999,
+      invertY: false,
+      fps: null,
+      tokens: CHART_TOKEN_FALLBACKS,
+      phaseOverlays: [{ datasetId: 'ds-1', period: 4, phase: 2, color: '#34d399' }],
+    });
+
+    const denseSeries = zoomedOut.series as { markLine?: { data: { xAxis: number }[] } }[];
+    const denseLines = denseSeries[0].markLine?.data ?? [];
+    expect(denseLines.length).toBeGreaterThan(0);
+    expect(denseLines.length).toBeLessThanOrEqual(150);
+    for (const line of denseLines) {
+      expect(line.xAxis % 4).toBe(2);
+    }
+  });
 });
 
 describe('buildPhaseOption', () => {
@@ -790,10 +838,28 @@ describe('buildPhaseOption', () => {
     });
 
     expect((option.tooltip as { transitionDuration?: number }).transitionDuration).toBe(0);
-    const series = option.series as { data: { itemStyle: { color: string } }[] }[];
+    const series = option.series as {
+      cursor?: string;
+      data: { itemStyle: { color: string; borderColor?: string } }[];
+    }[];
+    expect(series[0].cursor).toBe('pointer');
     expect(series[0].data[0].itemStyle.color).toBe(CHART_TOKEN_FALLBACKS.danger);
     expect(series[0].data[1].itemStyle.color).toBe(CHART_TOKEN_FALLBACKS.accent);
     expect(series[0].data[2].itemStyle.color).toBe(CHART_TOKEN_FALLBACKS.ok);
     expect((option.yAxis as { inverse: boolean }).inverse).toBe(false);
+
+    const withActive = buildPhaseOption({
+      phaseProfile: [-1.2, 0.1, 0.9, 0.2],
+      worstPhase: 0,
+      bestPhase: 2,
+      metric: 'ssimu2',
+      tokens: CHART_TOKEN_FALLBACKS,
+      activePhases: new Map([[1, '#38bdf8']]),
+    });
+    const activeSeries = withActive.series as {
+      data: { itemStyle: { color: string; borderColor?: string } }[];
+    }[];
+    expect(activeSeries[0].data[1].itemStyle.color).toBe('#38bdf8');
+    expect(activeSeries[0].data[1].itemStyle.borderColor).toBe('#ffffff');
   });
 });

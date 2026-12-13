@@ -6,7 +6,7 @@ import {
   getRootOrientation,
   removeLeafFromTree,
 } from '../layoutTree';
-import { defaultHighlightColor } from '../metricScale';
+import { pickNonConflictingOklchColor } from '../oklchColor';
 import { cloneLayoutTree, clonePanes, maxSnapshotIdSuffix, toFloat64Array } from '../storage/sessionsDb';
 import type {
   AnalyticsReport,
@@ -263,6 +263,7 @@ export function appendHighlightRange(
   existing: readonly HighlightRange[],
   range: HighlightRange,
   createId: () => string,
+  extraUsedColors: readonly string[] = [],
 ): { ranges: HighlightRange[]; added: HighlightRange | null } {
   if (existing.length >= MAX_HIGHLIGHT_RANGES) {
     return { ranges: [...existing], added: null };
@@ -274,11 +275,15 @@ export function appendHighlightRange(
 
   const start = Math.max(0, Math.trunc(Math.min(range.start, range.end)));
   const end = Math.max(start, Math.trunc(Math.max(range.start, range.end)));
+  const existingColors = existing
+    .map((entry) => entry.color)
+    .filter((color): color is string => typeof color === 'string' && color.trim().length > 0);
+  const color = range.color?.trim() || pickNonConflictingOklchColor([...existingColors, ...extraUsedColors]);
   const added: HighlightRange = {
     id: range.id?.trim() || createId(),
     start,
     end,
-    color: range.color?.trim() || defaultHighlightColor(existing.length),
+    color,
     ...(range.datasetIds !== undefined ? { datasetIds: range.datasetIds ? [...range.datasetIds] : null } : {}),
   };
 

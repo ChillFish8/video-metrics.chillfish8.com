@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { Activity, Crosshair, Info, LineChart, TriangleAlert } from '@lucide/svelte';
+  import { Activity, Crosshair, Info, LineChart, TriangleAlert, X } from '@lucide/svelte';
 
   import { graphInteraction } from '../graphInteraction.svelte';
   import { formatDelta, formatFrameLabel, formatScore, formatTimecode, metricMeta } from '../metricScale';
@@ -56,6 +56,22 @@
   const hasValidFps = $derived(fps !== null && Number.isFinite(fps) && fps > 0);
   const sensitivityIndex = $derived(sigmaToSensitivityIndex(dataset.outlierSigma));
   const sensitivityLevel = $derived(OUTLIER_SENSITIVITY_LEVELS[sensitivityIndex] ?? OUTLIER_SENSITIVITY_LEVELS[1]);
+  const activePhaseOverlays = $derived(
+    cadence.period !== null
+      ? graphInteraction.phaseOverlays.filter(
+          (overlay) => overlay.datasetId === dataset.id && overlay.period === cadence.period,
+        )
+      : [],
+  );
+  const activePhasesMap = $derived(new Map(activePhaseOverlays.map((overlay) => [overlay.phase, overlay.color])));
+
+  function handlePhaseClick(phase: number): void {
+    if (cadence.period === null || cadence.period <= 0) {
+      return;
+    }
+
+    graphInteraction.togglePhaseOverlay(dataset.id, cadence.period, phase, [dataset.color]);
+  }
 
   function sigmaToSensitivityIndex(sigma: number): number {
     if (sigma >= 4.25) return 0;
@@ -319,7 +335,39 @@
           bestPhase={cadence.bestPhase}
           metric={dataset.metric}
           heightPx={156}
+          activePhases={activePhasesMap}
+          onPhaseClick={handlePhaseClick}
         />
+
+        {#if activePhaseOverlays.length > 0}
+          <div data-active-phase-chips class="flex flex-wrap items-center gap-1.5">
+            <span class="text-[11px] text-hint">Graph markers:</span>
+            {#each activePhaseOverlays as overlay (`${overlay.period}-${overlay.phase}`)}
+              <button
+                type="button"
+                data-phase-chip={overlay.phase}
+                aria-label="Remove phase {overlay.phase} marker"
+                onclick={() => graphInteraction.togglePhaseOverlay(overlay.datasetId, overlay.period, overlay.phase)}
+                class="inline-flex items-center gap-1.5 rounded-md border border-rule-strong bg-panel px-2 py-0.5 font-data text-[11px] text-fg transition-colors hover:border-danger/60 hover:bg-raised"
+              >
+                <span class="size-2 shrink-0 rounded-full" style:background-color={overlay.color}></span>
+                <span>Phase {overlay.phase}</span>
+                <span class="text-hint">/{overlay.period}f</span>
+                <X size={10} aria-hidden="true" class="text-hint" />
+              </button>
+            {/each}
+            {#if activePhaseOverlays.length > 1}
+              <button
+                type="button"
+                data-clear-phase-chips
+                onclick={() => graphInteraction.clearPhaseOverlays(dataset.id)}
+                class="rounded px-1.5 py-0.5 text-[11px] text-muted transition-colors hover:text-danger"
+              >
+                Clear
+              </button>
+            {/if}
+          </div>
+        {/if}
 
         <div class="flex flex-wrap items-center gap-x-4 gap-y-1 font-data text-[11px] text-hint">
           <span>ACF {cadence.acf.toFixed(2)}</span>

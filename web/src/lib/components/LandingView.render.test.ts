@@ -260,6 +260,60 @@ describe('LandingView', () => {
     deleteButton?.click();
     expect(onDeleteSession).toHaveBeenCalledWith('sess-2');
   });
+
+  it('caps saved sessions at 4 with Show all toggle and supports live search filtering', () => {
+    const now = Date.now();
+    const sessions = Array.from({ length: 6 }, (_, index) => ({
+      id: `sess-${index + 1}`,
+      name: index === 4 ? 'Special Butteraugli Run' : `Encode Sweep ${index + 1}`,
+      savedAt: now - index * 60_000,
+      createdAt: now - index * 60_000,
+      lastUsedAt: now - index * 30_000,
+      datasetCount: 2,
+      frameCount: 480,
+      approxBytes: 4096,
+    }));
+
+    const container = render(LandingView, {
+      onFiles: vi.fn(),
+      savedSessions: sessions,
+      onLoadSession: vi.fn(),
+      onDeleteSession: vi.fn(),
+    });
+
+    expect(container.querySelectorAll('[data-landing-session-item]')).toHaveLength(4);
+    const toggleBtn = container.querySelector<HTMLButtonElement>('[data-toggle-all-sessions]');
+    expect(toggleBtn?.textContent?.trim()).toBe('Show all (6)');
+
+    toggleBtn?.click();
+    flushSync();
+    expect(container.querySelectorAll('[data-landing-session-item]')).toHaveLength(6);
+    expect(toggleBtn?.textContent?.trim()).toBe('Show fewer');
+
+    toggleBtn?.click();
+    flushSync();
+    expect(container.querySelectorAll('[data-landing-session-item]')).toHaveLength(4);
+
+    const searchInput = container.querySelector<HTMLInputElement>('[data-session-search]')!;
+    expect(searchInput).not.toBeNull();
+    searchInput.value = 'butteraugli';
+    searchInput.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+
+    expect(container.querySelectorAll('[data-landing-session-item]')).toHaveLength(1);
+    expect(container.querySelector('[data-landing-session-item="sess-5"]')).not.toBeNull();
+
+    searchInput.value = 'nonexistent-query';
+    searchInput.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+
+    expect(container.querySelectorAll('[data-landing-session-item]')).toHaveLength(0);
+    expect(container.querySelector('[data-session-search-empty]')?.textContent).toContain('No matching sessions');
+
+    container.querySelector<HTMLButtonElement>('[data-session-search-clear]')?.click();
+    flushSync();
+    expect(container.querySelectorAll('[data-landing-session-item]')).toHaveLength(4);
+  });
 });
 
 describe('HeaderBar', () => {
@@ -298,7 +352,7 @@ describe('HeaderBar', () => {
 
     const header = container.querySelector('header');
     expect(header?.getAttribute('data-header-mode')).toBe('dashboard');
-    expect(header?.querySelector('[data-dataset-count]')?.textContent?.trim()).toBe('3 datasets');
+    expect(header?.querySelector('[data-dataset-count]')).toBeNull();
     expect(header?.querySelector('[data-datasets-trigger]')?.textContent).toBe('Datasets');
     expect(header?.querySelector('[data-sessions-trigger]')?.textContent).toBe('Sessions');
     expect(header?.querySelector('[data-share-trigger]')?.textContent).toBe('Share Link');

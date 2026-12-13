@@ -9,9 +9,16 @@
     windowEnd: number;
     fps?: number | null;
     highlightRanges?: readonly HighlightRange[];
+    previewValues?: Float64Array | null;
+    previewInvertY?: boolean;
     onWindowChange: (startLocal: number, endLocal: number) => void;
     onResetWindow?: () => void;
   }
+
+  const SPARKLINE_MAX_POINTS = 240;
+  const SPARKLINE_WIDTH = 240;
+  const SPARKLINE_HEIGHT = 24;
+  const SPARKLINE_PAD_Y = 2;
 
   let {
     frameCount,
@@ -20,6 +27,8 @@
     windowEnd,
     fps = null,
     highlightRanges = [],
+    previewValues = null,
+    previewInvertY = false,
     onWindowChange,
     onResetWindow: _onResetWindow,
   }: Props = $props();
@@ -98,7 +107,113 @@
     return bands;
   });
 
+  const sparklineGeometry = $derived.by((): { linePoints: string; areaPoints: string } | null => {
+    if (previewValues == null || previewValues.length === 0) {
+      return null;
+    }
+
+    const totalLength = previewValues.length;
+    const bucketCount = Math.min(SPARKLINE_MAX_POINTS, totalLength);
+    const sampled: Array<{ index: number; value: number }> = [];
+    let minVal = Number.POSITIVE_INFINITY;
+    let maxVal = Number.NEGATIVE_INFINITY;
+
+    for (let bucket = 0; bucket < bucketCount; bucket += 1) {
+      const start = Math.floor((bucket * totalLength) / bucketCount);
+      const end = Math.max(start + 1, Math.floor(((bucket + 1) * totalLength) / bucketCount));
+      let sum = 0;
+      let count = 0;
+
+      for (let frame = start; frame < end && frame < totalLength; frame += 1) {
+        const value = previewValues[frame];
+        if (Number.isFinite(value)) {
+          sum += value;
+          count += 1;
+        }
+      }
+
+      if (count > 0) {
+        const avg = sum / count;
+        sampled.push({ index: bucket, value: avg });
+        if (avg < minVal) minVal = avg;
+        if (avg > maxVal) maxVal = avg;
+      }
+    }
+
+    if (sampled.length < 2) {
+      return null;
+    }
+
+    const span = maxVal - minVal;
+    const usableHeight = SPARKLINE_HEIGHT - SPARKLINE_PAD_Y * 2;
+    const coords = sampled.map((entry) => {
+      const x = bucketCount > 1 ? (entry.index / (bucketCount - 1)) * SPARKLINE_WIDTH : SPARKLINE_WIDTH / 2;
+      const norm = span > 0 ? (entry.value - minVal) / span : 0.5;
+      const y = previewInvertY
+        ? SPARKLINE_PAD_Y + norm * usableHeight
+        : SPARKLINE_HEIGHT - SPARKLINE_PAD_Y - norm * usableHeight;
+      return `${x.toFixed(1)},${y.toFixed(1)}`;
+    });
+
+    const firstX = coords[0].split(',')[0];
+    const lastX = coords[coords.length - 1].split(',')[0];
+    const linePoints = coords.join(' ');
+    const areaPoints = `${firstX},${SPARKLINE_HEIGHT} ${linePoints} ${lastX},${SPARKLINE_HEIGHT}`;
+
+    return { linePoints, areaPoints };
+  });
+
   let trackEl: HTMLDivElement | undefined = $state();
+
+  $effect(() => {
+    const el = trackEl;
+    if (el == null) return;
+
+    const handleWheel = (event: WheelEvent) => {
+      if (maxLocalFrame <= 0 || event.deltaY === 0) return;
+
+      event.preventDefault();
+
+      const curStart = clampedStart;
+      const curEnd = clampedEnd;
+      const curSpan = Math.max(curEnd - curStart, 1);
+
+      const rect = el.getBoundingClientRect();
+      const cursorRatio = rect.width > 0 ? Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width)) : 0.5;
+      const cursorFrame = cursorRatio * maxLocalFrame;
+      const localAnchor = Math.max(curStart, Math.min(curEnd, cursorFrame));
+      const anchorRatio = (localAnchor - curStart) / curSpan;
+
+      const zoomIn = event.deltaY < 0;
+      const factor = zoomIn ? 0.8 : 1.25;
+      let nextSpan = Math.max(1, Math.min(maxLocalFrame, Math.round(curSpan * factor)));
+      if (zoomIn && nextSpan === curSpan && curSpan > 1) {
+        nextSpan = curSpan - 1;
+      } else if (!zoomIn && nextSpan === curSpan && curSpan < maxLocalFrame) {
+        nextSpan = curSpan + 1;
+      }
+
+      let nextStart = Math.round(localAnchor - anchorRatio * nextSpan);
+      let nextEnd = nextStart + nextSpan;
+
+      if (nextStart < 0) {
+        nextStart = 0;
+        nextEnd = Math.min(maxLocalFrame, nextSpan);
+      } else if (nextEnd > maxLocalFrame) {
+        nextEnd = maxLocalFrame;
+        nextStart = Math.max(0, maxLocalFrame - nextSpan);
+      }
+
+      if (nextStart !== curStart || nextEnd !== curEnd) {
+        onWindowChange(nextStart, nextEnd);
+      }
+    };
+
+    el.addEventListener('wheel', handleWheel, { passive: false });
+    return () => {
+      el.removeEventListener('wheel', handleWheel);
+    };
+  });
 
   let dragState: {
     pointerId: number;
@@ -199,6 +314,25 @@
       <div class="pointer-events-none absolute inset-y-1 left-1/4 w-px bg-white/[0.06]"></div>
       <div class="pointer-events-none absolute inset-y-1 left-1/2 w-px bg-white/[0.06]"></div>
       <div class="pointer-events-none absolute inset-y-1 left-3/4 w-px bg-white/[0.06]"></div>
+
+      {#if sparklineGeometry !== null}
+        <svg
+          data-timeline-sparkline
+          viewBox="0 0 {SPARKLINE_WIDTH} {SPARKLINE_HEIGHT}"
+          preserveAspectRatio="none"
+          aria-hidden="true"
+          class="pointer-events-none absolute inset-0 h-full w-full overflow-hidden rounded-[3px]"
+        >
+          <polygon points={sparklineGeometry.areaPoints} fill="rgba(167, 139, 250, 0.12)" />
+          <polyline
+            points={sparklineGeometry.linePoints}
+            fill="none"
+            stroke="rgba(167, 139, 250, 0.36)"
+            stroke-width="1"
+            vector-effect="non-scaling-stroke"
+          />
+        </svg>
+      {/if}
 
       {#each highlightBands as band (band.key)}
         <div

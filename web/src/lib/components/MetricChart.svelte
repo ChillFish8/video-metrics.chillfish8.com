@@ -972,6 +972,7 @@
       highlightRanges: graphInteraction.highlightRanges,
       selectedHighlightId: graphInteraction.selectedHighlightId,
       focusedFrame: focusedEntry?.frame ?? null,
+      phaseOverlays: graphInteraction.phaseOverlays,
     });
 
     chart.setOption(option, { replaceMerge: ['series'] });
