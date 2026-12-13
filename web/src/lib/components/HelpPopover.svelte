@@ -24,7 +24,7 @@
   {#if open}
     <div
       data-help-popover
-      class="absolute top-full right-0 z-40 mt-1.5 w-80 rounded-lg border border-rule-strong bg-raised p-3.5 text-xs shadow-xl"
+      class="absolute top-full right-0 z-40 mt-1.5 w-[32rem] max-w-[calc(100vw-2rem)] rounded-lg border border-rule-strong bg-raised p-3.5 text-xs shadow-xl"
     >
       <div class="mb-2.5 flex items-center justify-between">
         <span class="inline-flex items-center gap-1.5 text-[11px] font-semibold tracking-wide text-fg uppercase">
@@ -74,15 +74,21 @@
         </section>
 
         <section class="rounded border border-rule bg-page/70 p-2">
-          <h3 class="m-0 mb-1 text-[11px] font-semibold text-fg">Tab Docking & Bottom Stack</h3>
+          <h3 class="m-0 mb-1 text-[11px] font-semibold text-fg">Tab Docking &amp; Bottom Stack</h3>
           <ul class="m-0 flex list-none flex-col gap-0.5 p-0">
             <li>
               Drag any tab onto a pane's <strong class="text-fg">left / right / top / bottom</strong> edge to split.
             </li>
             <li>
-              Drop a tab onto the <strong class="text-fg">bottom drop zone</strong> to stack a new full-width row below.
+              Drop a tab onto the <strong class="text-fg">bottom</strong> or
+              <strong class="text-fg">left / right</strong> outer edges to stack a new row or column.
             </li>
-            <li>Drag split gutters or the bottom handle to resize; double-click to equalize.</li>
+            <li>Drag row dividers to resize rows independently; double-click to reset.</li>
+            <li>
+              <strong class="text-fg">Ctrl/Cmd + Z</strong> undoes and
+              <strong class="text-fg">Ctrl/Cmd + Shift + Z</strong>
+              (or <strong class="text-fg">Ctrl + Y</strong>) redoes layout, zoom, and highlight edits.
+            </li>
           </ul>
         </section>
 

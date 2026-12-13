@@ -2,22 +2,30 @@ import { describe, expect, it } from 'vitest';
 
 import {
   appendLeafToBottom,
+  appendLeafToSide,
   buildBalancedSplitTree,
+  clampRowHeight,
   clampSplitRatio,
   collectLeafPaneIds,
+  collectVerticalChildren,
   computeMinLayoutHeight,
   countLeaves,
   countVerticalRows,
   createLeafNode,
+  DEFAULT_ROW_HEIGHT_PX,
   equalizeSplitRatios,
   findLeaf,
+  getLayoutNodeRowKey,
   getRootOrientation,
   isUniformOrientation,
+  MAX_ROW_HEIGHT_PX,
   MAX_SPLIT_RATIO,
+  MIN_ROW_HEIGHT_PX,
   MIN_SPLIT_RATIO,
   MIN_VERTICAL_ROW_HEIGHT,
   removeLeafFromTree,
   resolveDropZone,
+  resolveRowHeight,
   SPLIT_GUTTER_PX,
   splitLeafInTree,
   updateSplitRatio,
@@ -206,5 +214,48 @@ describe('layoutTree', () => {
     expect(collectLeafPaneIds(threeRows)).toEqual(['pane-1', 'pane-2', 'pane-3', 'pane-4']);
     expect(countVerticalRows(threeRows)).toBe(3);
     expect(computeMinLayoutHeight(threeRows)).toBe(3 * MIN_VERTICAL_ROW_HEIGHT + 2 * SPLIT_GUTTER_PX);
+  });
+
+  it('clamps row heights, flattens vertical chains, and computes independent row layout heights', () => {
+    expect(DEFAULT_ROW_HEIGHT_PX).toBe(460);
+    expect(MIN_ROW_HEIGHT_PX).toBe(260);
+    expect(MAX_ROW_HEIGHT_PX).toBe(2400);
+
+    expect(clampRowHeight(100)).toBe(MIN_ROW_HEIGHT_PX);
+    expect(clampRowHeight(5000)).toBe(MAX_ROW_HEIGHT_PX);
+    expect(clampRowHeight(Number.NaN)).toBe(DEFAULT_ROW_HEIGHT_PX);
+    expect(clampRowHeight(612.6)).toBe(613);
+
+    expect(resolveRowHeight('pane-1', {})).toBe(DEFAULT_ROW_HEIGHT_PX);
+    expect(resolveRowHeight('pane-1', { 'pane-1': 720 })).toBe(720);
+
+    let stacked = appendLeafToBottom(createLeafNode('pane-1'), 'pane-2', 'split-v1');
+    stacked = appendLeafToBottom(stacked, 'pane-3', 'split-v2');
+    const rows = collectVerticalChildren(stacked);
+    expect(rows.map(getLayoutNodeRowKey)).toEqual(['pane-1', 'pane-2', 'pane-3']);
+
+    // Resizing row 1 independently grows total height without shrinking rows 2 and 3.
+    const customHeights = { 'pane-1': 700, 'pane-3': 320 };
+    expect(computeMinLayoutHeight(stacked, customHeights)).toBe(700 + 460 + 320 + 2 * SPLIT_GUTTER_PX);
+  });
+
+  it('appends leaves to outer left and right columns with balanced ratios', () => {
+    const fromEmpty = appendLeafToSide(null, 'pane-1', 'left', 'split-0');
+    expect(fromEmpty).toEqual({ kind: 'leaf', paneId: 'pane-1' });
+
+    const verticalStack = appendLeafToBottom(createLeafNode('pane-1'), 'pane-2', 'split-v');
+
+    const withRightCol = appendLeafToSide(verticalStack, 'pane-3', 'right', 'split-r') as LayoutSplitNode;
+    expect(withRightCol.orientation).toBe('horizontal');
+    expect(withRightCol.ratio).toBeCloseTo(0.5, 6);
+    expect(withRightCol.first).toEqual(verticalStack);
+    expect(withRightCol.second).toEqual({ kind: 'leaf', paneId: 'pane-3' });
+
+    const withLeftCol = appendLeafToSide(withRightCol, 'pane-4', 'left', 'split-l') as LayoutSplitNode;
+    expect(withLeftCol.orientation).toBe('horizontal');
+    expect(withLeftCol.ratio).toBeCloseTo(1 / 3, 6);
+    expect(withLeftCol.first).toEqual({ kind: 'leaf', paneId: 'pane-4' });
+    expect(withLeftCol.second).toEqual(withRightCol);
+    expect(collectLeafPaneIds(withLeftCol)).toEqual(['pane-4', 'pane-1', 'pane-2', 'pane-3']);
   });
 });

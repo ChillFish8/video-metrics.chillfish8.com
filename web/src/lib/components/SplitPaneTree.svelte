@@ -1,4 +1,11 @@
 <script lang="ts">
+  import {
+    collectVerticalChildren,
+    computeVerticalChildHeight,
+    getLayoutNodeRowKey,
+    MAX_ROW_HEIGHT_PX,
+    MIN_ROW_HEIGHT_PX,
+  } from '../layoutTree';
   import type {
     DropZoneDirection,
     EditorPaneState,
@@ -29,7 +36,10 @@
     windowEnd: number;
     fps: number | null;
     canSplit: boolean;
-    onResizeSplit: (splitId: string, ratio: number) => void;
+    rowHeights: Record<string, number>;
+    onResizeSplit: (splitId: string, ratio: number, recordHistory?: boolean) => void;
+    onResizeRow: (rowKey: string, heightPx: number, recordHistory?: boolean) => void;
+    onResetRowHeight: (rowKey: string) => void;
     onFocusPane: (paneId: string) => void;
     onSelectTab: (paneId: string, tabId: string) => void;
     onOpenGraphTab: (paneId: string, datasetId: string, split?: boolean) => void;
@@ -66,7 +76,10 @@
     windowEnd,
     fps,
     canSplit,
+    rowHeights,
     onResizeSplit,
+    onResizeRow,
+    onResetRowHeight,
     onFocusPane,
     onSelectTab,
     onOpenGraphTab,
@@ -92,17 +105,25 @@
 
   let containerEl: HTMLDivElement | undefined = $state();
   let dragging = $state(false);
+  let draggingRowKey = $state<string | null>(null);
   let dragPointerId = $state<number | null>(null);
+  let rowDragStartY = 0;
+  let rowDragStartHeight = 0;
+  let dragRecorded = false;
 
   const leafEntry = $derived(node.kind === 'leaf' ? (panesById.get(node.paneId) ?? null) : null);
+  const verticalChildren = $derived(
+    node.kind === 'split' && node.orientation === 'vertical' ? collectVerticalChildren(node) : [],
+  );
 
   function handleGutterPointerDown(event: PointerEvent): void {
-    if (node.kind !== 'split' || event.button !== 0) {
+    if (node.kind !== 'split' || node.orientation !== 'horizontal' || event.button !== 0) {
       return;
     }
 
     event.preventDefault();
     dragging = true;
+    dragRecorded = false;
     dragPointerId = event.pointerId;
     (event.currentTarget as HTMLElement).setPointerCapture?.(event.pointerId);
   }
@@ -113,13 +134,12 @@
     }
 
     const rect = containerEl.getBoundingClientRect();
-    if (node.orientation === 'horizontal') {
-      if (rect.width <= 0) return;
-      onResizeSplit(node.id, (event.clientX - rect.left) / rect.width);
-    } else {
-      if (rect.height <= 0) return;
-      onResizeSplit(node.id, (event.clientY - rect.top) / rect.height);
+    if (rect.width <= 0) {
+      return;
     }
+
+    onResizeSplit(node.id, (event.clientX - rect.left) / rect.width, !dragRecorded);
+    dragRecorded = true;
   }
 
   function endGutterDrag(event: PointerEvent): void {
@@ -133,40 +153,80 @@
     }
 
     dragging = false;
+    dragRecorded = false;
     dragPointerId = null;
   }
 
   function handleGutterDoubleClick(): void {
-    if (node.kind !== 'split') {
+    if (node.kind !== 'split' || node.orientation !== 'horizontal') {
       return;
     }
 
-    onResizeSplit(node.id, 0.5);
+    onResizeSplit(node.id, 0.5, true);
   }
 
   function handleGutterKeydown(event: KeyboardEvent): void {
-    if (node.kind !== 'split') {
+    if (node.kind !== 'split' || node.orientation !== 'horizontal') {
       return;
     }
 
     const step = 0.05;
-    if (node.orientation === 'horizontal') {
-      if (event.key === 'ArrowLeft') {
-        event.preventDefault();
-        onResizeSplit(node.id, node.ratio - step);
-      } else if (event.key === 'ArrowRight') {
-        event.preventDefault();
-        onResizeSplit(node.id, node.ratio + step);
-      }
+    if (event.key === 'ArrowLeft') {
+      event.preventDefault();
+      onResizeSplit(node.id, node.ratio - step, true);
+    } else if (event.key === 'ArrowRight') {
+      event.preventDefault();
+      onResizeSplit(node.id, node.ratio + step, true);
+    }
+  }
+
+  function handleRowGutterPointerDown(event: PointerEvent, rowKey: string, currentHeight: number): void {
+    if (event.button !== 0) {
       return;
     }
 
+    event.preventDefault();
+    draggingRowKey = rowKey;
+    dragPointerId = event.pointerId;
+    rowDragStartY = event.clientY;
+    rowDragStartHeight = currentHeight;
+    dragRecorded = false;
+    (event.currentTarget as HTMLElement).setPointerCapture?.(event.pointerId);
+  }
+
+  function handleRowGutterPointerMove(event: PointerEvent): void {
+    if (draggingRowKey === null || dragPointerId !== event.pointerId) {
+      return;
+    }
+
+    const nextHeight = rowDragStartHeight + (event.clientY - rowDragStartY);
+    onResizeRow(draggingRowKey, nextHeight, !dragRecorded);
+    dragRecorded = true;
+  }
+
+  function endRowGutterDrag(event: PointerEvent): void {
+    if (draggingRowKey === null || dragPointerId !== event.pointerId) {
+      return;
+    }
+
+    const target = event.currentTarget as HTMLElement;
+    if (target.hasPointerCapture?.(event.pointerId)) {
+      target.releasePointerCapture?.(event.pointerId);
+    }
+
+    draggingRowKey = null;
+    dragRecorded = false;
+    dragPointerId = null;
+  }
+
+  function handleRowGutterKeydown(event: KeyboardEvent, rowKey: string, currentHeight: number): void {
+    const step = 32;
     if (event.key === 'ArrowUp') {
       event.preventDefault();
-      onResizeSplit(node.id, node.ratio - step);
+      onResizeRow(rowKey, currentHeight - step, true);
     } else if (event.key === 'ArrowDown') {
       event.preventDefault();
-      onResizeSplit(node.id, node.ratio + step);
+      onResizeRow(rowKey, currentHeight + step, true);
     }
   }
 </script>
@@ -211,12 +271,12 @@
       {onZoomToFrame}
     />
   {/if}
-{:else}
+{:else if node.orientation === 'horizontal'}
   <div
     bind:this={containerEl}
     data-split-node={node.id}
-    data-split-orientation={node.orientation}
-    class="flex min-h-0 min-w-0 flex-1 {node.orientation === 'horizontal' ? 'flex-row' : 'flex-col'}"
+    data-split-orientation="horizontal"
+    class="flex min-h-0 min-w-0 flex-1 flex-row"
   >
     <div class="flex min-h-0 min-w-0 flex-col" style:flex="{node.ratio} 1 0px">
       <SplitPaneTree
@@ -232,7 +292,10 @@
         {windowEnd}
         {fps}
         {canSplit}
+        {rowHeights}
         {onResizeSplit}
+        {onResizeRow}
+        {onResetRowHeight}
         {onFocusPane}
         {onSelectTab}
         {onOpenGraphTab}
@@ -263,7 +326,7 @@
       role="separator"
       tabindex="0"
       aria-label="Resize panes"
-      aria-orientation={node.orientation === 'horizontal' ? 'vertical' : 'horizontal'}
+      aria-orientation="vertical"
       aria-valuenow={Math.round(node.ratio * 100)}
       aria-valuemin={15}
       aria-valuemax={85}
@@ -274,16 +337,13 @@
       onpointercancel={endGutterDrag}
       ondblclick={handleGutterDoubleClick}
       onkeydown={handleGutterKeydown}
-      class="group flex shrink-0 items-center justify-center select-none focus-visible:outline-2 focus-visible:outline-accent {node.orientation ===
-      'horizontal'
-        ? 'w-2.5 cursor-col-resize'
-        : 'h-2.5 cursor-row-resize'}"
+      class="group flex w-2.5 shrink-0 cursor-col-resize items-center justify-center select-none focus-visible:outline-2 focus-visible:outline-accent"
     >
       <span
         aria-hidden="true"
-        class="rounded-full transition-colors {node.orientation === 'horizontal'
-          ? 'h-full w-0.5'
-          : 'h-0.5 w-full'} {dragging ? 'bg-accent' : 'bg-transparent group-hover:bg-accent/60'}"
+        class="h-full w-0.5 rounded-full transition-colors {dragging
+          ? 'bg-accent'
+          : 'bg-transparent group-hover:bg-accent/60'}"
       ></span>
     </div>
 
@@ -301,7 +361,10 @@
         {windowEnd}
         {fps}
         {canSplit}
+        {rowHeights}
         {onResizeSplit}
+        {onResizeRow}
+        {onResetRowHeight}
         {onFocusPane}
         {onSelectTab}
         {onOpenGraphTab}
@@ -325,5 +388,88 @@
         {onZoomToFrame}
       />
     </div>
+  </div>
+{:else}
+  <div
+    bind:this={containerEl}
+    data-split-node={node.id}
+    data-split-orientation="vertical"
+    class="flex min-h-0 min-w-0 flex-col"
+  >
+    {#each verticalChildren as child, childIndex (getLayoutNodeRowKey(child))}
+      {@const rowKey = getLayoutNodeRowKey(child)}
+      {@const rowHeight = computeVerticalChildHeight(child, rowHeights)}
+      <div data-vertical-row={rowKey} class="flex min-h-0 min-w-0 shrink-0 flex-col" style:height="{rowHeight}px">
+        <SplitPaneTree
+          node={child}
+          {panesById}
+          {paneCount}
+          {activePaneId}
+          {otherPanesFor}
+          {datasets}
+          {frameCount}
+          {frameOffset}
+          {windowStart}
+          {windowEnd}
+          {fps}
+          {canSplit}
+          {rowHeights}
+          {onResizeSplit}
+          {onResizeRow}
+          {onResetRowHeight}
+          {onFocusPane}
+          {onSelectTab}
+          {onOpenGraphTab}
+          {onOpenAnalyticsTab}
+          {onRenameTab}
+          {onDuplicateTab}
+          {onCloseTab}
+          {onReorderTabs}
+          {onMoveTabToPane}
+          {onReceiveExternalTab}
+          {onDockTab}
+          {onSplitPane}
+          {onClosePane}
+          {onUpdateGraphTab}
+          {onSetMetric}
+          {onSetQnormExp}
+          {onSetOutlierSigma}
+          {onSetDatasetOutlierSigma}
+          {onToggleOverlay}
+          {onWindowChange}
+          {onZoomToFrame}
+        />
+      </div>
+
+      {#if childIndex < verticalChildren.length - 1}
+        <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+        <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+        <div
+          role="separator"
+          tabindex="0"
+          aria-label="Resize row height"
+          aria-orientation="horizontal"
+          aria-valuenow={rowHeight}
+          aria-valuemin={MIN_ROW_HEIGHT_PX}
+          aria-valuemax={MAX_ROW_HEIGHT_PX}
+          data-row-resize-gutter={rowKey}
+          title="Drag to resize row height (double-click to reset)"
+          onpointerdown={(event) => handleRowGutterPointerDown(event, rowKey, rowHeight)}
+          onpointermove={handleRowGutterPointerMove}
+          onpointerup={endRowGutterDrag}
+          onpointercancel={endRowGutterDrag}
+          ondblclick={() => onResetRowHeight(rowKey)}
+          onkeydown={(event) => handleRowGutterKeydown(event, rowKey, rowHeight)}
+          class="group flex h-2.5 shrink-0 cursor-row-resize items-center justify-center select-none focus-visible:outline-2 focus-visible:outline-accent"
+        >
+          <span
+            aria-hidden="true"
+            class="h-0.5 w-full rounded-full transition-colors {draggingRowKey === rowKey
+              ? 'bg-accent'
+              : 'bg-transparent group-hover:bg-accent/60'}"
+          ></span>
+        </div>
+      {/if}
+    {/each}
   </div>
 {/if}

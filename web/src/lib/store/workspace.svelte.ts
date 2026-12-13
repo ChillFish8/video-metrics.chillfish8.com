@@ -1,14 +1,20 @@
 import { getDatasetColorFamily } from '../echarts';
 import {
-  appendLeafToBottom,
   buildBalancedSplitTree,
+  clampRowHeight,
+  closeTabInLayout,
   collectLeafPaneIds,
   createLeafNode,
+  DEFAULT_ROW_HEIGHT_PX,
+  dockTabAtRootEdge,
+  dockTabInLayout,
   equalizeSplitRatios,
   getRootOrientation,
+  moveTabBetweenPanes,
   removeLeafFromTree,
   splitLeafInTree,
   updateSplitRatio,
+  type PaneLayoutMutationResult,
 } from '../layoutTree';
 import { defaultInvertY } from '../metricScale';
 import { generateSampleDatasets } from '../sampleData';
@@ -41,6 +47,7 @@ import type {
 import { serializeWorkspaceSnapshot, type SavedSessionSnapshot } from '../storage/sessionsDb';
 import { clearShareHashFromHistory, extractSharePayloadFromUrl } from '../urlShare';
 import { analyzeSeries, decodeSharePayload, encodeSharePayload, parseFfvshipJson } from '../wasm/client';
+import { applyHistorySnapshot, WorkspaceHistory } from './workspaceHistory';
 import {
   appendHighlightRange,
   buildShareEncodeRequest,
@@ -121,12 +128,25 @@ export class WorkspaceStore {
   windowEnd = $state(0);
   fps: number | null = $state(null);
   highlightRanges: HighlightRange[] = $state([]);
+  rowHeights: Record<string, number> = $state({});
   drawerOpen = $state(false);
   sharedBanner: ShareBannerInfo | null = $state(null);
   bootError: string | null = $state(null);
 
+  private readonly history = new WorkspaceHistory();
+  private historyVersion = $state(0);
   private nextId = 1;
   private colorCursor = 0;
+
+  get canUndo(): boolean {
+    void this.historyVersion;
+    return this.history.canUndo;
+  }
+
+  get canRedo(): boolean {
+    void this.historyVersion;
+    return this.history.canRedo;
+  }
 
   get hasDatasets(): boolean {
     return this.datasets.length > 0;
@@ -159,6 +179,32 @@ export class WorkspaceStore {
 
   getDatasetById(datasetId: string): WorkspaceDataset | undefined {
     return this.datasets.find((dataset) => dataset.id === datasetId);
+  }
+
+  private recordUndoCheckpoint(): void {
+    this.history.record(this);
+    this.historyVersion += 1;
+  }
+
+  private clearHistory(): void {
+    this.history.clear();
+    this.historyVersion += 1;
+  }
+
+  undo(): boolean {
+    const previous = this.history.undo(this);
+    if (previous === null) return false;
+    applyHistorySnapshot(this, previous);
+    this.historyVersion += 1;
+    return true;
+  }
+
+  redo(): boolean {
+    const next = this.history.redo(this);
+    if (next === null) return false;
+    applyHistorySnapshot(this, next);
+    this.historyVersion += 1;
+    return true;
   }
 
   private createId(prefix: string): string {
@@ -356,6 +402,8 @@ export class WorkspaceStore {
         this.layoutTree = stacked.layoutTree;
         this.paneOrientation = stacked.orientation;
         this.activePaneId = stacked.activePaneId;
+        this.rowHeights = {};
+        this.clearHistory();
       } else {
         const targetPane = this.ensureActivePane();
         const newTabs = added.map((dataset) => this.buildGraphTab(dataset));
@@ -453,6 +501,7 @@ export class WorkspaceStore {
     this.activePaneId = pruned.activePaneId;
     this.paneOrientation = pruned.paneOrientation;
     this.highlightRanges = pruned.highlightRanges;
+    this.clearHistory();
   }
 
   clearAll(): void {
@@ -465,28 +514,41 @@ export class WorkspaceStore {
     this.windowStart = 0;
     this.windowEnd = 0;
     this.highlightRanges = [];
+    this.rowHeights = {};
     this.sharedBanner = null;
     this.bootError = null;
     this.drawerOpen = false;
     this.colorCursor = 0;
+    this.clearHistory();
     clearShareHashFromHistory();
   }
 
   setHighlightRanges(ranges: HighlightRange[]): void {
-    this.highlightRanges = normalizeHighlightRanges(ranges);
+    const normalized = normalizeHighlightRanges(ranges);
+    if (normalized.length === 0 && this.highlightRanges.length === 0) return;
+    this.recordUndoCheckpoint();
+    this.highlightRanges = normalized;
   }
 
   addHighlightRange(range: HighlightRange): HighlightRange | null {
     const result = appendHighlightRange(this.highlightRanges, range, () => this.createId('hl'));
-    this.highlightRanges = result.ranges;
+    if (result.added !== null) {
+      this.recordUndoCheckpoint();
+      this.highlightRanges = result.ranges;
+    }
     return result.added;
   }
 
   updateHighlightRange(index: number, patch: Partial<Omit<HighlightRange, 'id'>>): void {
-    this.highlightRanges = patchHighlightRange(this.highlightRanges, index, patch);
+    const next = patchHighlightRange(this.highlightRanges, index, patch);
+    if (next === this.highlightRanges) return;
+    this.recordUndoCheckpoint();
+    this.highlightRanges = next;
   }
 
   removeHighlightRange(index: number): void {
+    if (index < 0 || index >= this.highlightRanges.length) return;
+    this.recordUndoCheckpoint();
     this.highlightRanges = this.highlightRanges.filter((_, idx) => idx !== index);
   }
 
@@ -495,6 +557,8 @@ export class WorkspaceStore {
   }
 
   clearHighlightRanges(): void {
+    if (this.highlightRanges.length === 0) return;
+    this.recordUndoCheckpoint();
     this.highlightRanges = [];
   }
 
@@ -502,13 +566,14 @@ export class WorkspaceStore {
     const maxFrame = this.maxLocalFrame;
     const clampedStart = Math.max(0, Math.min(maxFrame, Math.trunc(startLocal)));
     const clampedEnd = Math.max(clampedStart, Math.min(maxFrame, Math.trunc(endLocal)));
+    if (clampedStart === this.windowStart && clampedEnd === this.windowEnd) return;
+    this.recordUndoCheckpoint();
     this.windowStart = clampedStart;
     this.windowEnd = clampedEnd;
   }
 
   resetGlobalWindow(): void {
-    this.windowStart = 0;
-    this.windowEnd = this.maxLocalFrame;
+    this.setGlobalWindow(0, this.maxLocalFrame);
   }
 
   zoomGlobalWindowToFrame(displayFrame: number, radius = 32): void {
@@ -524,9 +589,13 @@ export class WorkspaceStore {
   }
 
   setPaneOrientation(orientation: PaneOrientation): void {
-    this.paneOrientation = orientation;
-    if (this.panes.length <= 1) return;
+    if (this.panes.length <= 1) {
+      this.paneOrientation = orientation;
+      return;
+    }
 
+    this.recordUndoCheckpoint();
+    this.paneOrientation = orientation;
     const leafIds = this.layoutTree !== null ? collectLeafPaneIds(this.layoutTree) : this.panes.map((pane) => pane.id);
     const paneMap = new Map(this.panes.map((pane) => [pane.id, pane]));
     const nextTree = buildBalancedSplitTree(leafIds, orientation, () => this.createId('split'));
@@ -539,6 +608,7 @@ export class WorkspaceStore {
     const sourceIndex = this.panes.findIndex((pane) => pane.id === paneId);
     if (sourceIndex === -1) return null;
 
+    this.recordUndoCheckpoint();
     const sourcePane = this.panes[sourceIndex];
     this.paneOrientation = orientation;
 
@@ -588,10 +658,10 @@ export class WorkspaceStore {
 
   closePane(paneId: string): void {
     if (this.panes.length <= 1) return;
-
     const index = this.panes.findIndex((pane) => pane.id === paneId);
     if (index === -1) return;
 
+    this.recordUndoCheckpoint();
     const paneMap = new Map(this.panes.filter((pane) => pane.id !== paneId).map((pane) => [pane.id, pane]));
     const nextTree = removeLeafFromTree(this.layoutTree, paneId);
     this.syncTreeAndPanes(nextTree, paneMap);
@@ -611,6 +681,7 @@ export class WorkspaceStore {
     const dataset = this.getDatasetById(datasetId);
     if (!dataset) return null;
 
+    this.recordUndoCheckpoint();
     const validExtras = extraDatasetIds.filter((id) => id !== datasetId && this.getDatasetById(id) !== undefined);
     const tab = this.buildGraphTab(dataset, validExtras);
     this.insertTabIntoWorkspace(tab, paneId, splitOrientation);
@@ -621,6 +692,7 @@ export class WorkspaceStore {
     const dataset = this.getDatasetById(datasetId);
     if (!dataset) return null;
 
+    this.recordUndoCheckpoint();
     const tab = this.buildAnalyticsTab(dataset);
     this.insertTabIntoWorkspace(tab, paneId, splitOrientation);
     return tab;
@@ -638,13 +710,15 @@ export class WorkspaceStore {
     const trimmed = title.trim();
     if (trimmed.length === 0) return;
 
-    this.panes = this.panes.map((pane) => {
-      if (pane.id !== paneId) return pane;
-      return {
-        ...pane,
-        tabs: pane.tabs.map((tab) => (tab.id === tabId ? { ...tab, title: trimmed } : tab)),
-      };
-    });
+    const existing = this.panes.find((pane) => pane.id === paneId)?.tabs.find((tab) => tab.id === tabId);
+    if (!existing || existing.title === trimmed) return;
+
+    this.recordUndoCheckpoint();
+    this.panes = this.panes.map((pane) =>
+      pane.id === paneId
+        ? { ...pane, tabs: pane.tabs.map((tab) => (tab.id === tabId ? { ...tab, title: trimmed } : tab)) }
+        : pane,
+    );
   }
 
   duplicateTab(paneId: string, tabId: string): EditorTab | null {
@@ -654,6 +728,7 @@ export class WorkspaceStore {
     const sourceIndex = pane.tabs.findIndex((tab) => tab.id === tabId);
     if (sourceIndex === -1) return null;
 
+    this.recordUndoCheckpoint();
     const source = pane.tabs[sourceIndex];
     const duplicated: EditorTab =
       source.kind === 'graph'
@@ -670,86 +745,48 @@ export class WorkspaceStore {
   }
 
   closeTab(paneId: string, tabId: string): void {
-    const paneIndex = this.panes.findIndex((entry) => entry.id === paneId);
-    if (paneIndex === -1) return;
-
-    const pane = this.panes[paneIndex];
-    const tabIndex = pane.tabs.findIndex((tab) => tab.id === tabId);
-    if (tabIndex === -1) return;
-
-    const remainingTabs = pane.tabs.filter((tab) => tab.id !== tabId);
-    if (remainingTabs.length === 0 && this.panes.length > 1) {
-      const paneMap = new Map(this.panes.filter((entry) => entry.id !== paneId).map((entry) => [entry.id, entry]));
-      const nextTree = removeLeafFromTree(this.layoutTree, paneId);
-      this.syncTreeAndPanes(nextTree, paneMap);
-      this.paneOrientation = getRootOrientation(this.layoutTree, this.paneOrientation);
-
-      if (this.activePaneId === paneId) {
-        this.activePaneId = this.panes[Math.min(paneIndex, this.panes.length - 1)]?.id ?? null;
-      }
-      return;
-    }
-
-    const nextActiveTabId =
-      pane.activeTabId === tabId
-        ? remainingTabs.length === 0
-          ? null
-          : remainingTabs[Math.min(tabIndex, remainingTabs.length - 1)].id
-        : pane.activeTabId;
-
-    this.panes = this.panes.map((entry) =>
-      entry.id === paneId ? { ...entry, tabs: remainingTabs, activeTabId: nextActiveTabId } : entry,
-    );
+    const result = closeTabInLayout({
+      panes: this.panes,
+      layoutTree: this.layoutTree,
+      paneOrientation: this.paneOrientation,
+      activePaneId: this.activePaneId,
+      paneId,
+      tabId,
+    });
+    if (result === null) return;
+    this.recordUndoCheckpoint();
+    this.applyLayoutMutation(result);
   }
 
   reorderTabsInPane(paneId: string, fromIndex: number, toIndex: number): void {
-    this.panes = this.panes.map((pane) =>
-      pane.id === paneId ? { ...pane, tabs: reorderList(pane.tabs, fromIndex, toIndex) } : pane,
-    );
+    const pane = this.panes.find((entry) => entry.id === paneId);
+    if (!pane) return;
+    const nextTabs = reorderList(pane.tabs, fromIndex, toIndex);
+    if (nextTabs === pane.tabs) return;
+    this.recordUndoCheckpoint();
+    this.panes = this.panes.map((entry) => (entry.id === paneId ? { ...entry, tabs: nextTabs } : entry));
+  }
+
+  private applyLayoutMutation(result: PaneLayoutMutationResult): void {
+    this.layoutTree = result.layoutTree;
+    this.panes = result.panes;
+    this.paneOrientation = result.paneOrientation;
+    this.activePaneId = result.activePaneId;
   }
 
   moveTabToPane(fromPaneId: string, tabId: string, toPaneId: string, toIndex?: number): void {
-    if (fromPaneId === toPaneId) return;
-
-    const sourcePane = this.panes.find((pane) => pane.id === fromPaneId);
-    const destPane = this.panes.find((pane) => pane.id === toPaneId);
-    if (!sourcePane || !destPane) return;
-
-    const tabIndex = sourcePane.tabs.findIndex((tab) => tab.id === tabId);
-    if (tabIndex === -1) return;
-
-    const movedTab = sourcePane.tabs[tabIndex];
-    const remainingSourceTabs = sourcePane.tabs.filter((tab) => tab.id !== tabId);
-
-    const destTabs = destPane.tabs.slice();
-    const insertAt =
-      toIndex !== undefined ? Math.max(0, Math.min(destTabs.length, Math.trunc(toIndex))) : destTabs.length;
-    destTabs.splice(insertAt, 0, movedTab);
-
-    const paneMap = new Map<string, EditorPaneState>();
-    for (const pane of this.panes) {
-      if (pane.id === fromPaneId) {
-        const nextSourceActive =
-          pane.activeTabId === tabId
-            ? (remainingSourceTabs[Math.min(tabIndex, remainingSourceTabs.length - 1)]?.id ?? null)
-            : pane.activeTabId;
-        paneMap.set(pane.id, { ...pane, tabs: remainingSourceTabs, activeTabId: nextSourceActive });
-      } else if (pane.id === toPaneId) {
-        paneMap.set(pane.id, { ...pane, tabs: destTabs, activeTabId: movedTab.id });
-      } else {
-        paneMap.set(pane.id, pane);
-      }
-    }
-
-    let nextTree = this.layoutTree;
-    if (remainingSourceTabs.length === 0 && this.panes.length > 1) {
-      paneMap.delete(fromPaneId);
-      nextTree = removeLeafFromTree(nextTree, fromPaneId);
-    }
-
-    this.syncTreeAndPanes(nextTree, paneMap);
-    this.paneOrientation = getRootOrientation(this.layoutTree, this.paneOrientation);
-    this.activePaneId = toPaneId;
+    const result = moveTabBetweenPanes({
+      panes: this.panes,
+      layoutTree: this.layoutTree,
+      paneOrientation: this.paneOrientation,
+      fromPaneId,
+      tabId,
+      toPaneId,
+      toIndex,
+    });
+    if (result === null) return;
+    this.recordUndoCheckpoint();
+    this.applyLayoutMutation(result);
   }
 
   dockTabToPane(fromPaneId: string, tabId: string, targetPaneId: string, direction: DropZoneDirection): void {
@@ -762,117 +799,85 @@ export class WorkspaceStore {
       return;
     }
 
-    const sourcePane = this.panes.find((pane) => pane.id === fromPaneId);
-    const targetPane = this.panes.find((pane) => pane.id === targetPaneId);
-    if (!sourcePane || !targetPane) return;
-
-    const tabIndex = sourcePane.tabs.findIndex((tab) => tab.id === tabId);
-    if (tabIndex === -1) return;
-    if (fromPaneId === targetPaneId && sourcePane.tabs.length <= 1) return;
-
-    const willPruneSource = sourcePane.tabs.length === 1;
-    if (!willPruneSource && this.panes.length >= MAX_EDITOR_PANES) {
-      if (fromPaneId !== targetPaneId) {
-        this.moveTabToPane(fromPaneId, tabId, targetPaneId);
-      }
+    const result = dockTabInLayout({
+      panes: this.panes,
+      layoutTree: this.layoutTree,
+      fromPaneId,
+      tabId,
+      targetPaneId,
+      direction,
+      maxPanes: MAX_EDITOR_PANES,
+      createPaneId: () => this.createId('pane'),
+      createSplitId: () => this.createId('split'),
+    });
+    if (result === 'fallback-move') {
+      this.moveTabToPane(fromPaneId, tabId, targetPaneId);
       return;
     }
+    if (result === null) return;
+    this.recordUndoCheckpoint();
+    this.applyLayoutMutation(result);
+  }
 
-    const movedTab = sourcePane.tabs[tabIndex];
-    const remainingSourceTabs = sourcePane.tabs.filter((tab) => tab.id !== tabId);
-    const nextSourceActive =
-      sourcePane.activeTabId === tabId
-        ? (remainingSourceTabs[Math.min(tabIndex, remainingSourceTabs.length - 1)]?.id ?? null)
-        : sourcePane.activeTabId;
-
-    const newPane: EditorPaneState = { id: this.createId('pane'), tabs: [movedTab], activeTabId: movedTab.id };
-    const orientation: PaneOrientation = direction === 'left' || direction === 'right' ? 'horizontal' : 'vertical';
-    const position: 'before' | 'after' = direction === 'left' || direction === 'top' ? 'before' : 'after';
-
-    const baseTree = this.layoutTree ?? createLeafNode(targetPaneId);
-    let nextTree: LayoutNode | null = splitLeafInTree(
-      baseTree,
-      targetPaneId,
-      newPane.id,
-      orientation,
-      position,
-      this.createId('split'),
-    );
-
-    const paneMap = new Map(this.panes.map((pane) => [pane.id, pane]));
-    paneMap.set(newPane.id, newPane);
-
-    if (willPruneSource) {
-      paneMap.delete(fromPaneId);
-      nextTree = removeLeafFromTree(nextTree, fromPaneId);
-    } else {
-      paneMap.set(fromPaneId, { ...sourcePane, tabs: remainingSourceTabs, activeTabId: nextSourceActive });
-    }
-
-    this.syncTreeAndPanes(nextTree, paneMap);
-    this.paneOrientation = getRootOrientation(this.layoutTree, orientation);
-    this.activePaneId = newPane.id;
+  private dockTabToRootEdge(sourcePaneId: string, tabId: string, edge: 'bottom' | 'left' | 'right'): void {
+    const result = dockTabAtRootEdge({
+      panes: this.panes,
+      layoutTree: this.layoutTree,
+      sourcePaneId,
+      tabId,
+      edge,
+      maxPanes: MAX_EDITOR_PANES,
+      createPaneId: () => this.createId('pane'),
+      createSplitId: () => this.createId('split'),
+    });
+    if (result === null) return;
+    this.recordUndoCheckpoint();
+    this.applyLayoutMutation(result);
   }
 
   dockTabToBottom(sourcePaneId: string, tabId: string): void {
-    const sourcePane = this.panes.find((pane) => pane.id === sourcePaneId);
-    if (!sourcePane) return;
-
-    const tabIndex = sourcePane.tabs.findIndex((tab) => tab.id === tabId);
-    if (tabIndex === -1) return;
-
-    const willPruneSource = sourcePane.tabs.length === 1;
-    if (willPruneSource && this.panes.length <= 1) return;
-    if (!willPruneSource && this.panes.length >= MAX_EDITOR_PANES) return;
-
-    const movedTab = sourcePane.tabs[tabIndex];
-    const remainingSourceTabs = sourcePane.tabs.filter((tab) => tab.id !== tabId);
-    const nextSourceActive =
-      sourcePane.activeTabId === tabId
-        ? (remainingSourceTabs[Math.min(tabIndex, remainingSourceTabs.length - 1)]?.id ?? null)
-        : sourcePane.activeTabId;
-
-    const newPane: EditorPaneState = { id: this.createId('pane'), tabs: [movedTab], activeTabId: movedTab.id };
-    const paneMap = new Map(this.panes.map((pane) => [pane.id, pane]));
-    paneMap.set(newPane.id, newPane);
-
-    let baseTree = this.layoutTree ?? createLeafNode(sourcePaneId);
-    if (willPruneSource) {
-      paneMap.delete(sourcePaneId);
-      const prunedTree = removeLeafFromTree(baseTree, sourcePaneId);
-      baseTree = prunedTree ?? createLeafNode(newPane.id);
-      if (prunedTree === null) {
-        this.syncTreeAndPanes(baseTree, paneMap);
-        this.paneOrientation = getRootOrientation(this.layoutTree, 'vertical');
-        this.activePaneId = newPane.id;
-        return;
-      }
-    } else {
-      paneMap.set(sourcePaneId, { ...sourcePane, tabs: remainingSourceTabs, activeTabId: nextSourceActive });
-    }
-
-    const nextTree = appendLeafToBottom(baseTree, newPane.id, this.createId('split'));
-    this.syncTreeAndPanes(nextTree, paneMap);
-    this.paneOrientation = getRootOrientation(this.layoutTree, 'vertical');
-    this.activePaneId = newPane.id;
+    this.dockTabToRootEdge(sourcePaneId, tabId, 'bottom');
   }
 
-  resizeSplit(splitId: string, ratio: number): void {
+  dockTabToSide(sourcePaneId: string, tabId: string, side: 'left' | 'right'): void {
+    this.dockTabToRootEdge(sourcePaneId, tabId, side);
+  }
+
+  resizeSplit(splitId: string, ratio: number, recordHistory = true): void {
     if (this.layoutTree === null) return;
     const nextTree = updateSplitRatio(this.layoutTree, splitId, ratio);
     if (nextTree !== this.layoutTree) {
+      if (recordHistory) this.recordUndoCheckpoint();
       this.layoutTree = nextTree;
     }
   }
 
+  setRowHeight(rowKey: string, heightPx: number, recordHistory = true): void {
+    const clamped = clampRowHeight(heightPx);
+    const current = this.rowHeights[rowKey] ?? DEFAULT_ROW_HEIGHT_PX;
+    if (clamped === current) return;
+    if (recordHistory) this.recordUndoCheckpoint();
+    this.rowHeights = { ...this.rowHeights, [rowKey]: clamped };
+  }
+
+  resetRowHeight(rowKey: string): void {
+    if (!(rowKey in this.rowHeights)) return;
+    this.recordUndoCheckpoint();
+    const { [rowKey]: _removed, ...rest } = this.rowHeights;
+    this.rowHeights = rest;
+  }
+
   equalizeLayout(): void {
     if (this.layoutTree === null) return;
+    this.recordUndoCheckpoint();
     this.layoutTree = equalizeSplitRatios(this.layoutTree);
+    this.rowHeights = {};
   }
 
   setSinglePaneLayout(): void {
     if (this.panes.length <= 1) return;
 
+    this.recordUndoCheckpoint();
     const anchorPane = this.activePane ?? this.panes[0];
     const allTabs = this.panes.flatMap((pane) => pane.tabs);
     const activeTabStillExists = allTabs.some((tab) => tab.id === anchorPane.activeTabId);
@@ -885,6 +890,7 @@ export class WorkspaceStore {
     this.layoutTree = createLeafNode(mergedPane.id);
     this.panes = [mergedPane];
     this.activePaneId = mergedPane.id;
+    this.rowHeights = {};
   }
 
   applyLayoutOrientation(orientation: PaneOrientation): void {
@@ -899,32 +905,40 @@ export class WorkspaceStore {
   }
 
   updateGraphTab(paneId: string, tabId: string, patch: Partial<Omit<GraphTab, 'id' | 'kind'>>): void {
-    this.panes = this.panes.map((pane) => {
-      if (pane.id !== paneId) return pane;
-      return {
-        ...pane,
-        tabs: pane.tabs.map((tab) => (tab.id === tabId && tab.kind === 'graph' ? { ...tab, ...patch } : tab)),
-      };
-    });
+    const target = this.panes.find((pane) => pane.id === paneId)?.tabs.find((tab) => tab.id === tabId);
+    if (!target || target.kind !== 'graph') return;
+    this.recordUndoCheckpoint();
+    this.panes = this.panes.map((pane) =>
+      pane.id === paneId
+        ? {
+            ...pane,
+            tabs: pane.tabs.map((tab) => (tab.id === tabId && tab.kind === 'graph' ? { ...tab, ...patch } : tab)),
+          }
+        : pane,
+    );
   }
 
   toggleOverlayOnGraphTab(paneId: string, tabId: string, datasetId: string): void {
     if (!this.getDatasetById(datasetId)) return;
+    const target = this.panes.find((pane) => pane.id === paneId)?.tabs.find((tab) => tab.id === tabId);
+    if (!target || target.kind !== 'graph' || target.datasetIds[0] === datasetId) return;
 
-    this.panes = this.panes.map((pane) => {
-      if (pane.id !== paneId) return pane;
-      return {
-        ...pane,
-        tabs: pane.tabs.map((tab) => {
-          if (tab.id !== tabId || tab.kind !== 'graph' || tab.datasetIds[0] === datasetId) return tab;
-          const exists = tab.datasetIds.includes(datasetId);
-          const nextDatasetIds = exists
-            ? tab.datasetIds.filter((id) => id !== datasetId)
-            : [...tab.datasetIds, datasetId];
-          return { ...tab, datasetIds: nextDatasetIds };
-        }),
-      };
-    });
+    this.recordUndoCheckpoint();
+    this.panes = this.panes.map((pane) =>
+      pane.id === paneId
+        ? {
+            ...pane,
+            tabs: pane.tabs.map((tab) => {
+              if (tab.id !== tabId || tab.kind !== 'graph') return tab;
+              const exists = tab.datasetIds.includes(datasetId);
+              const nextDatasetIds = exists
+                ? tab.datasetIds.filter((id) => id !== datasetId)
+                : [...tab.datasetIds, datasetId];
+              return { ...tab, datasetIds: nextDatasetIds };
+            }),
+          }
+        : pane,
+    );
   }
 
   setGraphTabOutlierSigma(paneId: string, tabId: string, sigma: number): void {
@@ -1044,6 +1058,7 @@ export class WorkspaceStore {
     }
 
     this.highlightRanges = normalizeHighlightRanges(decoded.highlightRanges);
+    this.rowHeights = {};
     this.sharedBanner = {
       precision: decoded.precision,
       datasetCount: hydratedDatasets.length,
@@ -1051,6 +1066,7 @@ export class WorkspaceStore {
       frameCount: expectedFrameCount,
     };
     this.bootError = null;
+    this.clearHistory();
 
     return decoded;
   }
@@ -1155,6 +1171,7 @@ export class WorkspaceStore {
     this.activePaneId = restored.activePaneId;
     this.setGlobalWindow(source.windowStart, source.windowEnd);
     this.highlightRanges = restored.highlightRanges;
+    this.rowHeights = {};
     this.sharedBanner =
       source.bannerPrecision !== null
         ? {
@@ -1166,6 +1183,7 @@ export class WorkspaceStore {
         : null;
     this.bootError = null;
     this.drawerOpen = false;
+    this.clearHistory();
   }
 }
 

@@ -164,15 +164,13 @@ describe('DashboardView integration', () => {
     expect(lastCall?.xAxis?.min).toBe(0);
     expect(lastCall?.xAxis?.max).toBe(479);
 
-    // Update global window via start/end inputs.
-    const startInput = container.querySelector('[data-window-start-input]') as HTMLInputElement;
-    const endInput = container.querySelector('[data-window-end-input]') as HTMLInputElement;
-    startInput.value = '50';
-    startInput.dispatchEvent(new Event('input', { bubbles: true }));
-    startInput.dispatchEvent(new Event('change', { bubbles: true }));
-    endInput.value = '150';
-    endInput.dispatchEvent(new Event('input', { bubbles: true }));
-    endInput.dispatchEvent(new Event('change', { bubbles: true }));
+    // Update global window via timeline range sliders.
+    const startSlider = container.querySelector('input[aria-label="Start frame slider"]') as HTMLInputElement;
+    const endSlider = container.querySelector('input[aria-label="End frame slider"]') as HTMLInputElement;
+    startSlider.value = '50';
+    startSlider.dispatchEvent(new Event('input', { bubbles: true }));
+    endSlider.value = '150';
+    endSlider.dispatchEvent(new Event('input', { bubbles: true }));
     flushSync();
 
     expect(store.windowStart).toBe(50);
@@ -185,9 +183,7 @@ describe('DashboardView integration', () => {
     expect(zoomedCall?.xAxis?.max).toBe(150);
 
     // Reset global window.
-    const resetButton = container.querySelector('[data-window-reset]') as HTMLButtonElement;
-    expect(resetButton.disabled).toBe(false);
-    resetButton.click();
+    store.resetGlobalWindow();
     flushSync();
 
     expect(store.windowStart).toBe(0);
@@ -618,31 +614,20 @@ describe('DashboardView integration', () => {
     expect(chartBg.style.height).toBe('');
     expect(chartBg.className).toContain('flex-1');
 
-    // Bottom edge workspace height handle resizes row height on drag and resets on double-click.
-    vi.spyOn(paneGrid, 'getBoundingClientRect').mockReturnValue({
-      left: 0,
-      top: 0,
-      right: 1000,
-      bottom: 890,
-      width: 1000,
-      height: 890,
-      x: 0,
-      y: 0,
-      toJSON: () => ({}),
-    });
-
+    // Bottom edge workspace height handle resizes the last stacked row independently on drag and resets on double-click.
+    const bottomRowId = store.panes[1].id;
     const heightHandle = container.querySelector<HTMLDivElement>('[data-workspace-height-handle]')!;
     expect(heightHandle).not.toBeNull();
 
     const down = new Event('pointerdown', { bubbles: true, cancelable: true }) as PointerEvent;
     Object.defineProperty(down, 'button', { value: 0 });
     Object.defineProperty(down, 'pointerId', { value: 3 });
-    Object.defineProperty(down, 'clientY', { value: 890 });
+    Object.defineProperty(down, 'clientY', { value: 930 });
     heightHandle.dispatchEvent(down);
 
     const move = new Event('pointermove', { bubbles: true, cancelable: true }) as PointerEvent;
     Object.defineProperty(move, 'pointerId', { value: 3 });
-    Object.defineProperty(move, 'clientY', { value: 1050 });
+    Object.defineProperty(move, 'clientY', { value: 1090 });
     heightHandle.dispatchEvent(move);
 
     const up = new Event('pointerup', { bubbles: true, cancelable: true }) as PointerEvent;
@@ -650,11 +635,12 @@ describe('DashboardView integration', () => {
     heightHandle.dispatchEvent(up);
     flushSync();
 
-    expect(paneGrid.style.height).toBe('1050px');
+    expect(store.rowHeights[bottomRowId]).toBe(MIN_VERTICAL_ROW_HEIGHT + 160);
+    expect(paneGrid.style.minHeight).toBe(`${2 * MIN_VERTICAL_ROW_HEIGHT + 160 + SPLIT_GUTTER_PX}px`);
 
     heightHandle.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
     flushSync();
-    expect(paneGrid.style.height).toBe('');
+    expect(store.rowHeights[bottomRowId]).toBeUndefined();
     expect(paneGrid.style.minHeight).toBe(`${2 * MIN_VERTICAL_ROW_HEIGHT + SPLIT_GUTTER_PX}px`);
 
     // HeaderBar Reset button clears all loaded datasets and panes.
@@ -767,6 +753,8 @@ describe('DashboardView integration', () => {
     expect(helpPopover.textContent).toContain('Zoom & Hover');
     expect(helpPopover.textContent).toContain('Multi-Section Highlights');
     expect(helpPopover.textContent).toContain('Tab Docking & Bottom Stack');
+    expect(helpPopover.textContent).toContain('Ctrl/Cmd + Z');
+    expect(helpPopover.textContent).toContain('Ctrl/Cmd + Shift + Z');
     expect(helpPopover.textContent).toContain('Share & Saved Sessions');
 
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
@@ -877,5 +865,153 @@ describe('DashboardView integration', () => {
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
     flushSync();
     expect(container.querySelector('[data-datasets-popover]')).toBeNull();
+  });
+
+  it('supports independent pixel row-height resizing, global keyboard undo/redo ignoring inputs, and outer left/right column drop zones', () => {
+    const store = new WorkspaceStore();
+    store.loadDemoDatasets();
+
+    const container = render(DashboardView, { store, onAddFiles: vi.fn() });
+
+    // Default stacked layout renders 2 independent fixed-height vertical rows (460px each).
+    const topPaneId = store.panes[0].id;
+    const bottomPaneId = store.panes[1].id;
+    const topRow = container.querySelector<HTMLDivElement>(`[data-vertical-row="${topPaneId}"]`)!;
+    const bottomRow = container.querySelector<HTMLDivElement>(`[data-vertical-row="${bottomPaneId}"]`)!;
+    expect(topRow).not.toBeNull();
+    expect(bottomRow).not.toBeNull();
+    expect(topRow.style.height).toBe(`${MIN_VERTICAL_ROW_HEIGHT}px`);
+    expect(bottomRow.style.height).toBe(`${MIN_VERTICAL_ROW_HEIGHT}px`);
+    expect(topRow.className).toContain('shrink-0');
+    expect(bottomRow.className).toContain('shrink-0');
+
+    // Drag horizontal divider beneath top row by +180px -> ONLY top row grows; bottom row stays 460px.
+    const rowGutter = container.querySelector<HTMLDivElement>(`[data-row-resize-gutter="${topPaneId}"]`)!;
+    expect(rowGutter).not.toBeNull();
+
+    const down = new Event('pointerdown', { bubbles: true, cancelable: true }) as PointerEvent;
+    Object.defineProperty(down, 'button', { value: 0 });
+    Object.defineProperty(down, 'pointerId', { value: 7 });
+    Object.defineProperty(down, 'clientY', { value: 460 });
+    rowGutter.dispatchEvent(down);
+
+    const move1 = new Event('pointermove', { bubbles: true, cancelable: true }) as PointerEvent;
+    Object.defineProperty(move1, 'pointerId', { value: 7 });
+    Object.defineProperty(move1, 'clientY', { value: 560 });
+    rowGutter.dispatchEvent(move1);
+
+    const move2 = new Event('pointermove', { bubbles: true, cancelable: true }) as PointerEvent;
+    Object.defineProperty(move2, 'pointerId', { value: 7 });
+    Object.defineProperty(move2, 'clientY', { value: 640 });
+    rowGutter.dispatchEvent(move2);
+
+    const up = new Event('pointerup', { bubbles: true, cancelable: true }) as PointerEvent;
+    Object.defineProperty(up, 'pointerId', { value: 7 });
+    rowGutter.dispatchEvent(up);
+    flushSync();
+
+    expect(topRow.style.height).toBe(`${MIN_VERTICAL_ROW_HEIGHT + 180}px`);
+    expect(bottomRow.style.height).toBe(`${MIN_VERTICAL_ROW_HEIGHT}px`);
+
+    // Global Ctrl+Z undoes the entire row drag in a single step, and Ctrl+Shift+Z / Ctrl+Y redoes it.
+    const undoEvent = new KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true, cancelable: true });
+    window.dispatchEvent(undoEvent);
+    flushSync();
+    expect(undoEvent.defaultPrevented).toBe(true);
+    expect(topRow.style.height).toBe(`${MIN_VERTICAL_ROW_HEIGHT}px`);
+
+    const redoShiftZ = new KeyboardEvent('keydown', {
+      key: 'z',
+      ctrlKey: true,
+      shiftKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    window.dispatchEvent(redoShiftZ);
+    flushSync();
+    expect(redoShiftZ.defaultPrevented).toBe(true);
+    expect(topRow.style.height).toBe(`${MIN_VERTICAL_ROW_HEIGHT + 180}px`);
+
+    // Double-clicking the row divider resets that row to default height; Ctrl+Z undoes the reset, Ctrl+Y redoes it.
+    rowGutter.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+    flushSync();
+    expect(topRow.style.height).toBe(`${MIN_VERTICAL_ROW_HEIGHT}px`);
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', metaKey: true, bubbles: true, cancelable: true }));
+    flushSync();
+    expect(topRow.style.height).toBe(`${MIN_VERTICAL_ROW_HEIGHT + 180}px`);
+
+    const redoCtrlY = new KeyboardEvent('keydown', { key: 'y', ctrlKey: true, bubbles: true, cancelable: true });
+    window.dispatchEvent(redoCtrlY);
+    flushSync();
+    expect(redoCtrlY.defaultPrevented).toBe(true);
+    expect(topRow.style.height).toBe(`${MIN_VERTICAL_ROW_HEIGHT}px`);
+
+    // Global Ctrl+Z MUST be ignored when focus/target is inside <input>, <textarea>, <select>, or [contenteditable].
+    store.setGlobalWindow(40, 140);
+    flushSync();
+    expect(store.windowStart).toBe(40);
+
+    const textInput = document.createElement('input');
+    const textArea = document.createElement('textarea');
+    const selectEl = document.createElement('select');
+    const editableDiv = document.createElement('div');
+    editableDiv.setAttribute('contenteditable', 'true');
+    container.append(textInput, textArea, selectEl, editableDiv);
+
+    for (const el of [textInput, textArea, selectEl, editableDiv]) {
+      el.focus();
+      const blockedUndo = new KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true, cancelable: true });
+      el.dispatchEvent(blockedUndo);
+      flushSync();
+      expect(blockedUndo.defaultPrevented).toBe(false);
+      expect(store.windowStart).toBe(40);
+      el.blur();
+    }
+
+    // Outer left & right drop zones are hidden while idle and appear during tab drag.
+    expect(container.querySelector('[data-left-drop-zone]')).toBeNull();
+    expect(container.querySelector('[data-right-drop-zone]')).toBeNull();
+
+    const draggedTabId = store.panes[1].tabs[0].id;
+    const payload = JSON.stringify({ paneId: bottomPaneId, tabId: draggedTabId });
+    const dataTransfer = {
+      types: [EDITOR_TAB_DRAG_MIME],
+      getData: (mime: string) => (mime === EDITOR_TAB_DRAG_MIME ? payload : ''),
+    };
+
+    tabDrag.begin({
+      paneId: bottomPaneId,
+      tabId: draggedTabId,
+      index: 0,
+      sourceTabCount: 1,
+    });
+    flushSync();
+
+    const leftZone = container.querySelector<HTMLDivElement>('[data-left-drop-zone]')!;
+    const rightZone = container.querySelector<HTMLDivElement>('[data-right-drop-zone]')!;
+    expect(leftZone).not.toBeNull();
+    expect(rightZone).not.toBeNull();
+    expect(leftZone.textContent).toContain('New column');
+    expect(rightZone.textContent).toContain('New column');
+
+    const overRight = new Event('dragover', { bubbles: true, cancelable: true }) as DragEvent;
+    Object.defineProperty(overRight, 'dataTransfer', { value: dataTransfer });
+    rightZone.dispatchEvent(overRight);
+    flushSync();
+    expect(overRight.defaultPrevented).toBe(true);
+    expect(rightZone.getAttribute('data-drop-active')).toBe('true');
+
+    const dropRight = new Event('drop', { bubbles: true, cancelable: true }) as DragEvent;
+    Object.defineProperty(dropRight, 'dataTransfer', { value: dataTransfer });
+    rightZone.dispatchEvent(dropRight);
+    flushSync();
+
+    expect(dropRight.defaultPrevented).toBe(true);
+    expect(store.paneOrientation).toBe('horizontal');
+    expect(store.panes).toHaveLength(2);
+    expect((store.layoutTree as LayoutSplitNode).orientation).toBe('horizontal');
+    expect(store.panes[1].tabs.map((tab) => tab.id)).toEqual([draggedTabId]);
+    expect(container.querySelector('[data-right-drop-zone]')).toBeNull();
   });
 });

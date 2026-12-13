@@ -2,7 +2,16 @@
   import { X } from '@lucide/svelte';
 
   import { graphInteraction } from '../graphInteraction.svelte';
-  import { computeMinLayoutHeight, countVerticalRows, isUniformOrientation, SPLIT_GUTTER_PX } from '../layoutTree';
+  import {
+    collectVerticalChildren,
+    computeMinLayoutHeight,
+    countVerticalRows,
+    getLayoutNodeRowKey,
+    isUniformOrientation,
+    MIN_ROW_HEIGHT_PX,
+    resolveRowHeight,
+    SPLIT_GUTTER_PX,
+  } from '../layoutTree';
   import type { SavedSessionMetadata } from '../storage/sessionsDb';
   import { MAX_EDITOR_PANES, workspace, type WorkspaceStore } from '../store/workspace.svelte';
   import { EDITOR_TAB_DRAG_MIME, tabDrag } from '../tabDrag.svelte';
@@ -35,27 +44,38 @@
     loading?: boolean;
   } = $props();
 
-  const MIN_MANUAL_ROW_HEIGHT = 260;
   const MAX_MANUAL_GRID_HEIGHT = 4800;
 
   let bottomDropActive = $state(false);
+  let leftDropActive = $state(false);
+  let rightDropActive = $state(false);
   let gridContainerEl: HTMLDivElement | undefined = $state();
   let manualGridHeight = $state<number | null>(null);
   let resizingGridHeight = $state(false);
   let gridResizePointerId = $state<number | null>(null);
   let gridResizeStartY = 0;
   let gridResizeStartHeight = 0;
+  let gridResizeRecorded = false;
   let previousVerticalRowCount: number | null = null;
 
   const canSplit = $derived(store.panes.length < MAX_EDITOR_PANES);
   const isUniformHorizontal = $derived(isUniformOrientation(store.layoutTree, 'horizontal'));
   const isUniformVertical = $derived(isUniformOrientation(store.layoutTree, 'vertical'));
   const verticalRowCount = $derived(countVerticalRows(store.layoutTree));
-  const minGridHeight = $derived(computeMinLayoutHeight(store.layoutTree));
+  const minGridHeight = $derived(computeMinLayoutHeight(store.layoutTree, store.rowHeights));
+  const lastVerticalRowKey = $derived.by((): string | null => {
+    const root = store.layoutTree;
+    if (root === null || root.kind !== 'split' || root.orientation !== 'vertical') {
+      return null;
+    }
+
+    const children = collectVerticalChildren(root);
+    return children.length > 0 ? getLayoutNodeRowKey(children[children.length - 1]) : null;
+  });
   const minManualGridHeight = $derived(
     verticalRowCount > 0
-      ? verticalRowCount * MIN_MANUAL_ROW_HEIGHT + (verticalRowCount - 1) * SPLIT_GUTTER_PX
-      : MIN_MANUAL_ROW_HEIGHT,
+      ? verticalRowCount * MIN_ROW_HEIGHT_PX + (verticalRowCount - 1) * SPLIT_GUTTER_PX
+      : MIN_ROW_HEIGHT_PX,
   );
 
   $effect(() => {
@@ -72,7 +92,7 @@
 
   const panesById = $derived(new Map(store.panes.map((pane, paneIndex) => [pane.id, { pane, paneIndex }])));
 
-  const canDockActiveDragToBottom = $derived.by((): boolean => {
+  const canDockActiveDragToEdge = $derived.by((): boolean => {
     const activeDrag = tabDrag.current;
     if (activeDrag === null) {
       return false;
@@ -86,7 +106,8 @@
     return willPruneSource || canSplit;
   });
 
-  const showBottomDropHint = $derived(canDockActiveDragToBottom || bottomDropActive);
+  const showBottomDropHint = $derived(canDockActiveDragToEdge || bottomDropActive);
+  const showSideDropZones = $derived(canDockActiveDragToEdge || leftDropActive || rightDropActive);
 
   const sharedBannerRange = $derived.by((): string => {
     const banner = store.sharedBanner;
@@ -95,6 +116,67 @@
     const end = banner.startFrameOffset + Math.max(banner.frameCount - 1, 0);
     return start > 0 ? `, frames ${start}..${end}` : '';
   });
+
+  function isEditableTarget(target: EventTarget | null): boolean {
+    if (!(target instanceof HTMLElement)) {
+      return false;
+    }
+
+    const tagName = target.tagName;
+    if (tagName === 'INPUT' || tagName === 'TEXTAREA' || tagName === 'SELECT') {
+      return true;
+    }
+
+    if (target.isContentEditable) {
+      return true;
+    }
+
+    const editableAncestor = target.closest('[contenteditable]');
+    if (editableAncestor !== null) {
+      return editableAncestor.getAttribute('contenteditable') !== 'false';
+    }
+
+    return false;
+  }
+
+  function handleGlobalKeydown(event: KeyboardEvent): void {
+    if (event.defaultPrevented || event.altKey) {
+      return;
+    }
+
+    const hasModifier = event.ctrlKey || event.metaKey;
+    if (!hasModifier) {
+      return;
+    }
+
+    if (isEditableTarget(event.target) || isEditableTarget(document.activeElement)) {
+      return;
+    }
+
+    const key = event.key.toLowerCase();
+    if (key === 'z') {
+      if (event.shiftKey) {
+        if (store.redo()) {
+          event.preventDefault();
+        }
+      } else if (store.undo()) {
+        event.preventDefault();
+      }
+      return;
+    }
+
+    if (key === 'y' && event.ctrlKey && !event.metaKey && !event.shiftKey) {
+      if (store.redo()) {
+        event.preventDefault();
+      }
+    }
+  }
+
+  function clearEdgeDropHighlights(): void {
+    bottomDropActive = false;
+    leftDropActive = false;
+    rightDropActive = false;
+  }
 
   function otherPanesFor(paneId: string): { id: string; label: string }[] {
     return store.panes
@@ -146,7 +228,7 @@
       return;
     }
 
-    if (tabDrag.current !== null && !canDockActiveDragToBottom) {
+    if (tabDrag.current !== null && !canDockActiveDragToEdge) {
       bottomDropActive = false;
       return;
     }
@@ -180,6 +262,53 @@
     tabDrag.end();
   }
 
+  function handleSideDragOver(event: DragEvent, side: 'left' | 'right'): void {
+    if (!hasTabDrag(event)) {
+      return;
+    }
+
+    if (tabDrag.current !== null && !canDockActiveDragToEdge) {
+      if (side === 'left') leftDropActive = false;
+      else rightDropActive = false;
+      return;
+    }
+
+    event.preventDefault();
+    if (side === 'left') {
+      leftDropActive = true;
+      rightDropActive = false;
+    } else {
+      rightDropActive = true;
+      leftDropActive = false;
+    }
+  }
+
+  function handleSideDragLeave(event: DragEvent, side: 'left' | 'right'): void {
+    const current = event.currentTarget as HTMLElement;
+    if (current.contains(event.relatedTarget as Node | null)) {
+      return;
+    }
+
+    if (side === 'left') leftDropActive = false;
+    else rightDropActive = false;
+  }
+
+  function handleSideDrop(event: DragEvent, side: 'left' | 'right'): void {
+    if (!hasTabDrag(event)) {
+      return;
+    }
+
+    event.preventDefault();
+    clearEdgeDropHighlights();
+
+    const payload = parseDropPayload(event);
+    if (payload !== null) {
+      store.dockTabToSide(payload.paneId, payload.tabId, side);
+    }
+
+    tabDrag.end();
+  }
+
   function clampManualGridHeight(height: number): number {
     const rounded = Math.round(height);
     return Math.max(minManualGridHeight, Math.min(MAX_MANUAL_GRID_HEIGHT, rounded));
@@ -191,9 +320,14 @@
     }
 
     event.preventDefault();
-    const currentHeight = gridContainerEl.getBoundingClientRect().height;
     gridResizeStartY = event.clientY;
-    gridResizeStartHeight = currentHeight > 0 ? currentHeight : (manualGridHeight ?? minGridHeight);
+    gridResizeRecorded = false;
+    if (lastVerticalRowKey !== null) {
+      gridResizeStartHeight = resolveRowHeight(lastVerticalRowKey, store.rowHeights);
+    } else {
+      const currentHeight = gridContainerEl.getBoundingClientRect().height;
+      gridResizeStartHeight = currentHeight > 0 ? currentHeight : (manualGridHeight ?? minGridHeight);
+    }
     resizingGridHeight = true;
     gridResizePointerId = event.pointerId;
     (event.currentTarget as HTMLElement).setPointerCapture?.(event.pointerId);
@@ -205,7 +339,12 @@
     }
 
     const deltaY = event.clientY - gridResizeStartY;
-    manualGridHeight = clampManualGridHeight(gridResizeStartHeight + deltaY);
+    if (lastVerticalRowKey !== null) {
+      store.setRowHeight(lastVerticalRowKey, gridResizeStartHeight + deltaY, !gridResizeRecorded);
+      gridResizeRecorded = true;
+    } else {
+      manualGridHeight = clampManualGridHeight(gridResizeStartHeight + deltaY);
+    }
   }
 
   function endGridResize(event: PointerEvent): void {
@@ -219,15 +358,32 @@
     }
 
     resizingGridHeight = false;
+    gridResizeRecorded = false;
     gridResizePointerId = null;
   }
 
   function handleGridResizeDoubleClick(): void {
-    manualGridHeight = null;
+    if (lastVerticalRowKey !== null) {
+      store.resetRowHeight(lastVerticalRowKey);
+    } else {
+      manualGridHeight = null;
+    }
   }
 
   function handleGridResizeKeydown(event: KeyboardEvent): void {
     const step = 40;
+    if (lastVerticalRowKey !== null) {
+      const current = resolveRowHeight(lastVerticalRowKey, store.rowHeights);
+      if (event.key === 'ArrowUp') {
+        event.preventDefault();
+        store.setRowHeight(lastVerticalRowKey, current - step, true);
+      } else if (event.key === 'ArrowDown') {
+        event.preventDefault();
+        store.setRowHeight(lastVerticalRowKey, current + step, true);
+      }
+      return;
+    }
+
     const baseHeight = manualGridHeight ?? (gridContainerEl?.getBoundingClientRect().height || minGridHeight);
     if (event.key === 'ArrowUp') {
       event.preventDefault();
@@ -239,7 +395,7 @@
   }
 </script>
 
-<svelte:window ondragend={() => (bottomDropActive = false)} />
+<svelte:window ondragend={clearEdgeDropHighlights} onkeydown={handleGlobalKeydown} />
 
 {#snippet highlightsTrigger()}
   <HighlightsPopover
@@ -343,60 +499,105 @@
       </div>
     {/if}
 
-    <div
-      bind:this={gridContainerEl}
-      data-pane-grid
-      data-orientation={store.paneOrientation}
-      style:height={manualGridHeight !== null ? `${manualGridHeight}px` : undefined}
-      style:min-height={manualGridHeight !== null
-        ? `${manualGridHeight}px`
-        : minGridHeight > 0
-          ? `${minGridHeight}px`
-          : undefined}
-      class="flex min-w-0 flex-col {manualGridHeight === null ? 'flex-1' : 'shrink-0'}"
-    >
-      {#if store.layoutTree !== null}
-        <SplitPaneTree
-          node={store.layoutTree}
-          {panesById}
-          paneCount={store.panes.length}
-          activePaneId={store.activePane?.id ?? null}
-          {otherPanesFor}
-          datasets={store.datasets}
-          frameCount={store.frameCount}
-          frameOffset={store.startFrameOffset}
-          windowStart={store.windowStart}
-          windowEnd={store.windowEnd}
-          fps={store.fps}
-          {canSplit}
-          onResizeSplit={(splitId, ratio) => store.resizeSplit(splitId, ratio)}
-          onFocusPane={(paneId) => store.focusPane(paneId)}
-          onSelectTab={(paneId, tabId) => store.selectTab(paneId, tabId)}
-          onOpenGraphTab={(paneId, datasetId, split) =>
-            store.openGraphTab(datasetId, paneId, [], split ? store.paneOrientation : undefined)}
-          onOpenAnalyticsTab={(paneId, datasetId, split) =>
-            store.openAnalyticsTab(datasetId, paneId, split ? store.paneOrientation : undefined)}
-          onRenameTab={(paneId, tabId, title) => store.renameTab(paneId, tabId, title)}
-          onDuplicateTab={(paneId, tabId) => store.duplicateTab(paneId, tabId)}
-          onCloseTab={(paneId, tabId) => store.closeTab(paneId, tabId)}
-          onReorderTabs={(paneId, fromIndex, toIndex) => store.reorderTabsInPane(paneId, fromIndex, toIndex)}
-          onMoveTabToPane={(fromPaneId, tabId, toPaneId) => store.moveTabToPane(fromPaneId, tabId, toPaneId)}
-          onReceiveExternalTab={(fromPaneId, tabId, toPaneId, targetIndex) =>
-            store.moveTabToPane(fromPaneId, tabId, toPaneId, targetIndex)}
-          onDockTab={(fromPaneId, tabId, targetPaneId, direction) =>
-            store.dockTabToPane(fromPaneId, tabId, targetPaneId, direction)}
-          onSplitPane={(paneId, orientation) => store.splitPane(paneId, orientation)}
-          onClosePane={(paneId) => store.closePane(paneId)}
-          onUpdateGraphTab={(paneId, tabId, patch) => store.updateGraphTab(paneId, tabId, patch)}
-          onSetMetric={(datasetId, metric) => store.setDatasetMetric(datasetId, metric)}
-          onSetQnormExp={(datasetId, qnormExp) => store.setDatasetQnormExp(datasetId, qnormExp)}
-          onSetOutlierSigma={(paneId, tabId, sigma) => store.setGraphTabOutlierSigma(paneId, tabId, sigma)}
-          onSetDatasetOutlierSigma={(datasetId, sigma) => store.setDatasetOutlierSigma(datasetId, sigma)}
-          onToggleOverlay={(paneId, tabId, datasetId) => store.toggleOverlayOnGraphTab(paneId, tabId, datasetId)}
-          onWindowChange={(startLocal, endLocal) => store.setGlobalWindow(startLocal, endLocal)}
-          onZoomToFrame={(displayFrame, radius) => store.zoomGlobalWindowToFrame(displayFrame, radius)}
-        />
+    <div class="relative flex min-w-0 flex-1 flex-col">
+      {#if showSideDropZones}
+        <div
+          role="presentation"
+          data-left-drop-zone
+          data-drop-active={leftDropActive ? 'true' : 'false'}
+          ondragover={(event) => handleSideDragOver(event, 'left')}
+          ondragleave={(event) => handleSideDragLeave(event, 'left')}
+          ondrop={(event) => handleSideDrop(event, 'left')}
+          class="absolute inset-y-0 left-0 z-30 flex w-14 items-center justify-center rounded-lg border-2 border-dashed backdrop-blur-[1px] transition-colors {leftDropActive
+            ? 'border-accent bg-accent/25 text-fg shadow-lg'
+            : 'border-accent/55 bg-accent/10 text-muted'}"
+        >
+          <span
+            class="pointer-events-none rotate-180 text-[11px] font-semibold tracking-wider uppercase select-none"
+            style="writing-mode: vertical-rl;"
+          >
+            New column
+          </span>
+        </div>
+
+        <div
+          role="presentation"
+          data-right-drop-zone
+          data-drop-active={rightDropActive ? 'true' : 'false'}
+          ondragover={(event) => handleSideDragOver(event, 'right')}
+          ondragleave={(event) => handleSideDragLeave(event, 'right')}
+          ondrop={(event) => handleSideDrop(event, 'right')}
+          class="absolute inset-y-0 right-0 z-30 flex w-14 items-center justify-center rounded-lg border-2 border-dashed backdrop-blur-[1px] transition-colors {rightDropActive
+            ? 'border-accent bg-accent/25 text-fg shadow-lg'
+            : 'border-accent/55 bg-accent/10 text-muted'}"
+        >
+          <span
+            class="pointer-events-none text-[11px] font-semibold tracking-wider uppercase select-none"
+            style="writing-mode: vertical-rl;"
+          >
+            New column
+          </span>
+        </div>
       {/if}
+
+      <div
+        bind:this={gridContainerEl}
+        data-pane-grid
+        data-orientation={store.paneOrientation}
+        style:height={lastVerticalRowKey === null && manualGridHeight !== null ? `${manualGridHeight}px` : undefined}
+        style:min-height={lastVerticalRowKey === null && manualGridHeight !== null
+          ? `${manualGridHeight}px`
+          : minGridHeight > 0
+            ? `${minGridHeight}px`
+            : undefined}
+        class="flex min-w-0 flex-col {lastVerticalRowKey === null && manualGridHeight !== null ? 'shrink-0' : 'flex-1'}"
+      >
+        {#if store.layoutTree !== null}
+          <SplitPaneTree
+            node={store.layoutTree}
+            {panesById}
+            paneCount={store.panes.length}
+            activePaneId={store.activePane?.id ?? null}
+            {otherPanesFor}
+            datasets={store.datasets}
+            frameCount={store.frameCount}
+            frameOffset={store.startFrameOffset}
+            windowStart={store.windowStart}
+            windowEnd={store.windowEnd}
+            fps={store.fps}
+            {canSplit}
+            rowHeights={store.rowHeights}
+            onResizeSplit={(splitId, ratio, recordHistory) => store.resizeSplit(splitId, ratio, recordHistory)}
+            onResizeRow={(rowKey, heightPx, recordHistory) => store.setRowHeight(rowKey, heightPx, recordHistory)}
+            onResetRowHeight={(rowKey) => store.resetRowHeight(rowKey)}
+            onFocusPane={(paneId) => store.focusPane(paneId)}
+            onSelectTab={(paneId, tabId) => store.selectTab(paneId, tabId)}
+            onOpenGraphTab={(paneId, datasetId, split) =>
+              store.openGraphTab(datasetId, paneId, [], split ? store.paneOrientation : undefined)}
+            onOpenAnalyticsTab={(paneId, datasetId, split) =>
+              store.openAnalyticsTab(datasetId, paneId, split ? store.paneOrientation : undefined)}
+            onRenameTab={(paneId, tabId, title) => store.renameTab(paneId, tabId, title)}
+            onDuplicateTab={(paneId, tabId) => store.duplicateTab(paneId, tabId)}
+            onCloseTab={(paneId, tabId) => store.closeTab(paneId, tabId)}
+            onReorderTabs={(paneId, fromIndex, toIndex) => store.reorderTabsInPane(paneId, fromIndex, toIndex)}
+            onMoveTabToPane={(fromPaneId, tabId, toPaneId) => store.moveTabToPane(fromPaneId, tabId, toPaneId)}
+            onReceiveExternalTab={(fromPaneId, tabId, toPaneId, targetIndex) =>
+              store.moveTabToPane(fromPaneId, tabId, toPaneId, targetIndex)}
+            onDockTab={(fromPaneId, tabId, targetPaneId, direction) =>
+              store.dockTabToPane(fromPaneId, tabId, targetPaneId, direction)}
+            onSplitPane={(paneId, orientation) => store.splitPane(paneId, orientation)}
+            onClosePane={(paneId) => store.closePane(paneId)}
+            onUpdateGraphTab={(paneId, tabId, patch) => store.updateGraphTab(paneId, tabId, patch)}
+            onSetMetric={(datasetId, metric) => store.setDatasetMetric(datasetId, metric)}
+            onSetQnormExp={(datasetId, qnormExp) => store.setDatasetQnormExp(datasetId, qnormExp)}
+            onSetOutlierSigma={(paneId, tabId, sigma) => store.setGraphTabOutlierSigma(paneId, tabId, sigma)}
+            onSetDatasetOutlierSigma={(datasetId, sigma) => store.setDatasetOutlierSigma(datasetId, sigma)}
+            onToggleOverlay={(paneId, tabId, datasetId) => store.toggleOverlayOnGraphTab(paneId, tabId, datasetId)}
+            onWindowChange={(startLocal, endLocal) => store.setGlobalWindow(startLocal, endLocal)}
+            onZoomToFrame={(displayFrame, radius) => store.zoomGlobalWindowToFrame(displayFrame, radius)}
+          />
+        {/if}
+      </div>
     </div>
 
     <!-- svelte-ignore a11y_no_noninteractive_tabindex -->

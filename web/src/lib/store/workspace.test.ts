@@ -668,4 +668,126 @@ describe('WorkspaceStore', () => {
     expect(store.highlightRanges).toHaveLength(1);
     expect(store.highlightRanges[0].start).toBe(40);
   });
+
+  it('supports global undo/redo across highlights, window zoom, tabs, splits, row heights, and clears history on clearAll', () => {
+    const store = new WorkspaceStore();
+    store.loadDemoDatasets();
+
+    expect(store.canUndo).toBe(false);
+    expect(store.canRedo).toBe(false);
+    expect(store.undo()).toBe(false);
+    expect(store.redo()).toBe(false);
+
+    // 1. Global window zoom & reset
+    store.setGlobalWindow(50, 180);
+    expect(store.canUndo).toBe(true);
+    expect(store.windowStart).toBe(50);
+    expect(store.windowEnd).toBe(180);
+
+    // 2. Highlight add / update / clear
+    store.addHighlightRange({ start: 60, end: 110 });
+    store.updateHighlightRange(0, { color: '#22d3ee' });
+    expect(store.highlightRanges).toHaveLength(1);
+    expect(store.highlightRanges[0].color).toBe('#22d3ee');
+
+    // 3. Independent pixel row height resize (clamped 260..2400) and reset
+    const topPaneId = store.panes[0].id;
+    const bottomPaneId = store.panes[1].id;
+    store.setRowHeight(topPaneId, 720);
+    expect(store.rowHeights[topPaneId]).toBe(720);
+    expect(store.rowHeights[bottomPaneId]).toBeUndefined();
+
+    store.setRowHeight(topPaneId, 50);
+    expect(store.rowHeights[topPaneId]).toBe(260);
+    store.setRowHeight(topPaneId, 9999);
+    expect(store.rowHeights[topPaneId]).toBe(2400);
+
+    // Undo restores 260, then 720, then undefined
+    expect(store.undo()).toBe(true);
+    expect(store.rowHeights[topPaneId]).toBe(260);
+    expect(store.undo()).toBe(true);
+    expect(store.rowHeights[topPaneId]).toBe(720);
+    expect(store.undo()).toBe(true);
+    expect(store.rowHeights[topPaneId]).toBeUndefined();
+
+    // Redo re-applies 720
+    expect(store.canRedo).toBe(true);
+    expect(store.redo()).toBe(true);
+    expect(store.rowHeights[topPaneId]).toBe(720);
+
+    // Resetting row height records undo checkpoint and clears redo stack
+    store.resetRowHeight(topPaneId);
+    expect(store.rowHeights[topPaneId]).toBeUndefined();
+    expect(store.canRedo).toBe(false);
+    expect(store.undo()).toBe(true);
+    expect(store.rowHeights[topPaneId]).toBe(720);
+
+    // Equalize clears custom row heights and is undoable
+    store.equalizeLayout();
+    expect(store.rowHeights).toEqual({});
+    expect(store.undo()).toBe(true);
+    expect(store.rowHeights[topPaneId]).toBe(720);
+
+    // Tab open + rename + close are undoable
+    const extraTab = store.openAnalyticsTab(store.datasets[0].id, topPaneId)!;
+    store.renameTab(topPaneId, extraTab.id, 'Custom Analytics');
+    expect(store.panes[0].tabs.find((tab) => tab.id === extraTab.id)?.title).toBe('Custom Analytics');
+    expect(store.undo()).toBe(true);
+    expect(store.panes[0].tabs.find((tab) => tab.id === extraTab.id)?.title).not.toBe('Custom Analytics');
+    expect(store.undo()).toBe(true);
+    expect(store.panes[0].tabs.some((tab) => tab.id === extraTab.id)).toBe(false);
+
+    // clearAll resets history and rowHeights
+    store.clearAll();
+    expect(store.canUndo).toBe(false);
+    expect(store.canRedo).toBe(false);
+    expect(store.rowHeights).toEqual({});
+  });
+
+  it('supports dockTabToSide for outer left and right columns with auto-prune, undo/redo, and MAX_EDITOR_PANES cap', () => {
+    const store = new WorkspaceStore();
+    store.loadDemoDatasets();
+
+    expect(store.panes).toHaveLength(2);
+    expect(store.paneOrientation).toBe('vertical');
+
+    const topPaneId = store.panes[0].id;
+    const bottomPaneId = store.panes[1].id;
+    const extraTab = store.openAnalyticsTab(store.datasets[0].id, topPaneId)!;
+
+    // Dock extraTab to outer right edge -> root becomes horizontal [verticalStack | newPane]
+    store.dockTabToSide(topPaneId, extraTab.id, 'right');
+    expect(store.panes).toHaveLength(3);
+    expect(store.paneOrientation).toBe('horizontal');
+    const rightRoot = store.layoutTree as LayoutSplitNode;
+    expect(rightRoot.orientation).toBe('horizontal');
+    expect(rightRoot.second).toEqual({ kind: 'leaf', paneId: store.panes[2].id });
+    expect(store.panes[2].tabs.map((tab) => tab.id)).toEqual([extraTab.id]);
+
+    // Dock sole tab from bottomPaneId to outer left edge -> prunes bottomPaneId and adds left column
+    const bottomTabId = store.panes.find((pane) => pane.id === bottomPaneId)!.tabs[0].id;
+    store.dockTabToSide(bottomPaneId, bottomTabId, 'left');
+    expect(store.panes).toHaveLength(3);
+    expect(store.panes.some((pane) => pane.id === bottomPaneId)).toBe(false);
+    const leftRoot = store.layoutTree as LayoutSplitNode;
+    expect(leftRoot.orientation).toBe('horizontal');
+    expect(leftRoot.first).toEqual({ kind: 'leaf', paneId: store.panes[0].id });
+    expect(store.panes[0].tabs.map((tab) => tab.id)).toEqual([bottomTabId]);
+
+    // Undo restores previous layout
+    expect(store.undo()).toBe(true);
+    expect(store.panes.some((pane) => pane.id === bottomPaneId)).toBe(true);
+    expect(store.redo()).toBe(true);
+    expect(store.panes.some((pane) => pane.id === bottomPaneId)).toBe(false);
+
+    // Fill up to MAX_EDITOR_PANES -> multi-tab source cannot exceed cap
+    while (store.panes.length < MAX_EDITOR_PANES) {
+      store.openGraphTab(store.datasets[0].id, store.panes[0].id, [], 'horizontal');
+    }
+    const overflowTab = store.openGraphTab(store.datasets[1].id, store.panes[0].id)!;
+    const paneIdsBefore = store.panes.map((pane) => pane.id);
+    store.dockTabToSide(store.panes[0].id, overflowTab.id, 'right');
+    expect(store.panes).toHaveLength(MAX_EDITOR_PANES);
+    expect(store.panes.map((pane) => pane.id)).toEqual(paneIdsBefore);
+  });
 });

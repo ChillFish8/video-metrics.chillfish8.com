@@ -1,10 +1,42 @@
-import type { DropZoneDirection, LayoutLeafNode, LayoutNode, PaneOrientation } from './types';
+import type { DropZoneDirection, EditorPaneState, LayoutLeafNode, LayoutNode, PaneOrientation } from './types';
 
 export const MIN_SPLIT_RATIO = 0.15;
 export const MAX_SPLIT_RATIO = 0.85;
 export const DROP_EDGE_THRESHOLD = 0.28;
-export const MIN_VERTICAL_ROW_HEIGHT = 440;
+export const DEFAULT_ROW_HEIGHT_PX = 460;
+export const MIN_ROW_HEIGHT_PX = 260;
+export const MAX_ROW_HEIGHT_PX = 2400;
+export const MIN_VERTICAL_ROW_HEIGHT = DEFAULT_ROW_HEIGHT_PX;
 export const SPLIT_GUTTER_PX = 10;
+
+export function clampRowHeight(heightPx: number): number {
+  if (!Number.isFinite(heightPx)) {
+    return DEFAULT_ROW_HEIGHT_PX;
+  }
+
+  return Math.max(MIN_ROW_HEIGHT_PX, Math.min(MAX_ROW_HEIGHT_PX, Math.round(heightPx)));
+}
+
+export function getLayoutNodeRowKey(node: LayoutNode): string {
+  return node.kind === 'leaf' ? node.paneId : node.id;
+}
+
+export function resolveRowHeight(rowKey: string, rowHeights?: Readonly<Record<string, number>>): number {
+  const custom = rowHeights?.[rowKey];
+  if (custom === undefined) {
+    return DEFAULT_ROW_HEIGHT_PX;
+  }
+
+  return clampRowHeight(custom);
+}
+
+export function collectVerticalChildren(node: LayoutNode): LayoutNode[] {
+  if (node.kind === 'split' && node.orientation === 'vertical') {
+    return [...collectVerticalChildren(node.first), ...collectVerticalChildren(node.second)];
+  }
+
+  return [node];
+}
 
 export function clampSplitRatio(ratio: number): number {
   if (!Number.isFinite(ratio)) {
@@ -60,13 +92,31 @@ export function countVerticalRows(node: LayoutNode | null): number {
   return Math.max(firstRows, secondRows);
 }
 
-export function computeMinLayoutHeight(node: LayoutNode | null): number {
-  const rowCount = countVerticalRows(node);
-  if (rowCount <= 0) {
+export function computeVerticalChildHeight(child: LayoutNode, rowHeights?: Readonly<Record<string, number>>): number {
+  const ownHeight = resolveRowHeight(getLayoutNodeRowKey(child), rowHeights);
+  if (child.kind === 'leaf' || countVerticalRows(child) <= 1) {
+    return ownHeight;
+  }
+
+  return Math.max(ownHeight, computeMinLayoutHeight(child, rowHeights));
+}
+
+export function computeMinLayoutHeight(node: LayoutNode | null, rowHeights?: Readonly<Record<string, number>>): number {
+  if (node === null) {
     return 0;
   }
 
-  return rowCount * MIN_VERTICAL_ROW_HEIGHT + (rowCount - 1) * SPLIT_GUTTER_PX;
+  if (node.kind === 'leaf') {
+    return resolveRowHeight(node.paneId, rowHeights);
+  }
+
+  if (node.orientation === 'vertical') {
+    const children = collectVerticalChildren(node);
+    const totalRowsHeight = children.reduce((sum, child) => sum + computeVerticalChildHeight(child, rowHeights), 0);
+    return totalRowsHeight + Math.max(children.length - 1, 0) * SPLIT_GUTTER_PX;
+  }
+
+  return Math.max(computeMinLayoutHeight(node.first, rowHeights), computeMinLayoutHeight(node.second, rowHeights));
 }
 
 export function appendLeafToBottom(node: LayoutNode | null, newPaneId: string, splitId: string): LayoutNode {
@@ -85,6 +135,33 @@ export function appendLeafToBottom(node: LayoutNode | null, newPaneId: string, s
     ratio,
     first: node,
     second: bottomLeaf,
+  };
+}
+
+export function appendLeafToSide(
+  node: LayoutNode | null,
+  newPaneId: string,
+  side: 'left' | 'right',
+  splitId: string,
+): LayoutNode {
+  const sideLeaf = createLeafNode(newPaneId);
+  if (node === null) {
+    return sideLeaf;
+  }
+
+  const existingColumns = countAlongAxis(node, 'horizontal');
+  const ratio =
+    side === 'left'
+      ? clampSplitRatio(1 / (existingColumns + 1))
+      : clampSplitRatio(existingColumns / (existingColumns + 1));
+
+  return {
+    kind: 'split',
+    id: splitId,
+    orientation: 'horizontal',
+    ratio,
+    first: side === 'left' ? sideLeaf : node,
+    second: side === 'left' ? node : sideLeaf,
   };
 }
 
@@ -334,4 +411,247 @@ export function resolveDropZone(
   }
 
   return 'bottom';
+}
+
+export interface PaneLayoutMutationResult {
+  layoutTree: LayoutNode | null;
+  panes: EditorPaneState[];
+  paneOrientation: PaneOrientation;
+  activePaneId: string | null;
+}
+
+function collectOrderedPanes(nextTree: LayoutNode | null, paneMap: Map<string, EditorPaneState>): EditorPaneState[] {
+  return collectLeafPaneIds(nextTree)
+    .map((id) => paneMap.get(id))
+    .filter((pane): pane is EditorPaneState => pane !== undefined);
+}
+
+export function moveTabBetweenPanes(params: {
+  panes: EditorPaneState[];
+  layoutTree: LayoutNode | null;
+  paneOrientation: PaneOrientation;
+  fromPaneId: string;
+  tabId: string;
+  toPaneId: string;
+  toIndex?: number;
+}): PaneLayoutMutationResult | null {
+  const { panes, layoutTree, paneOrientation, fromPaneId, tabId, toPaneId, toIndex } = params;
+  if (fromPaneId === toPaneId) return null;
+
+  const sourcePane = panes.find((pane) => pane.id === fromPaneId);
+  const destPane = panes.find((pane) => pane.id === toPaneId);
+  if (!sourcePane || !destPane) return null;
+
+  const tabIndex = sourcePane.tabs.findIndex((tab) => tab.id === tabId);
+  if (tabIndex === -1) return null;
+
+  const movedTab = sourcePane.tabs[tabIndex];
+  const remainingSourceTabs = sourcePane.tabs.filter((tab) => tab.id !== tabId);
+  const destTabs = destPane.tabs.slice();
+  const insertAt =
+    toIndex !== undefined ? Math.max(0, Math.min(destTabs.length, Math.trunc(toIndex))) : destTabs.length;
+  destTabs.splice(insertAt, 0, movedTab);
+
+  const paneMap = new Map<string, EditorPaneState>();
+  for (const pane of panes) {
+    if (pane.id === fromPaneId) {
+      const nextSourceActive =
+        pane.activeTabId === tabId
+          ? (remainingSourceTabs[Math.min(tabIndex, remainingSourceTabs.length - 1)]?.id ?? null)
+          : pane.activeTabId;
+      paneMap.set(pane.id, { ...pane, tabs: remainingSourceTabs, activeTabId: nextSourceActive });
+    } else if (pane.id === toPaneId) {
+      paneMap.set(pane.id, { ...pane, tabs: destTabs, activeTabId: movedTab.id });
+    } else {
+      paneMap.set(pane.id, pane);
+    }
+  }
+
+  let nextTree = layoutTree;
+  if (remainingSourceTabs.length === 0 && panes.length > 1) {
+    paneMap.delete(fromPaneId);
+    nextTree = removeLeafFromTree(nextTree, fromPaneId);
+  }
+
+  return {
+    layoutTree: nextTree,
+    panes: collectOrderedPanes(nextTree, paneMap),
+    paneOrientation: getRootOrientation(nextTree, paneOrientation),
+    activePaneId: toPaneId,
+  };
+}
+
+export function dockTabInLayout(params: {
+  panes: EditorPaneState[];
+  layoutTree: LayoutNode | null;
+  fromPaneId: string;
+  tabId: string;
+  targetPaneId: string;
+  direction: Exclude<DropZoneDirection, 'center'>;
+  maxPanes: number;
+  createPaneId: () => string;
+  createSplitId: () => string;
+}): PaneLayoutMutationResult | 'fallback-move' | null {
+  const { panes, layoutTree, fromPaneId, tabId, targetPaneId, direction, maxPanes, createPaneId, createSplitId } =
+    params;
+  const sourcePane = panes.find((pane) => pane.id === fromPaneId);
+  const targetPane = panes.find((pane) => pane.id === targetPaneId);
+  if (!sourcePane || !targetPane) return null;
+
+  const tabIndex = sourcePane.tabs.findIndex((tab) => tab.id === tabId);
+  if (tabIndex === -1) return null;
+  if (fromPaneId === targetPaneId && sourcePane.tabs.length <= 1) return null;
+
+  const willPruneSource = sourcePane.tabs.length === 1;
+  if (!willPruneSource && panes.length >= maxPanes) {
+    return fromPaneId !== targetPaneId ? 'fallback-move' : null;
+  }
+
+  const movedTab = sourcePane.tabs[tabIndex];
+  const remainingSourceTabs = sourcePane.tabs.filter((tab) => tab.id !== tabId);
+  const nextSourceActive =
+    sourcePane.activeTabId === tabId
+      ? (remainingSourceTabs[Math.min(tabIndex, remainingSourceTabs.length - 1)]?.id ?? null)
+      : sourcePane.activeTabId;
+
+  const newPane: EditorPaneState = { id: createPaneId(), tabs: [movedTab], activeTabId: movedTab.id };
+  const orientation: PaneOrientation = direction === 'left' || direction === 'right' ? 'horizontal' : 'vertical';
+  const position: 'before' | 'after' = direction === 'left' || direction === 'top' ? 'before' : 'after';
+
+  const baseTree = layoutTree ?? createLeafNode(targetPaneId);
+  let nextTree: LayoutNode | null = splitLeafInTree(
+    baseTree,
+    targetPaneId,
+    newPane.id,
+    orientation,
+    position,
+    createSplitId(),
+  );
+
+  const paneMap = new Map(panes.map((pane) => [pane.id, pane]));
+  paneMap.set(newPane.id, newPane);
+  if (willPruneSource) {
+    paneMap.delete(fromPaneId);
+    nextTree = removeLeafFromTree(nextTree, fromPaneId);
+  } else {
+    paneMap.set(fromPaneId, { ...sourcePane, tabs: remainingSourceTabs, activeTabId: nextSourceActive });
+  }
+
+  return {
+    layoutTree: nextTree,
+    panes: collectOrderedPanes(nextTree, paneMap),
+    paneOrientation: getRootOrientation(nextTree, orientation),
+    activePaneId: newPane.id,
+  };
+}
+
+export function dockTabAtRootEdge(params: {
+  panes: EditorPaneState[];
+  layoutTree: LayoutNode | null;
+  sourcePaneId: string;
+  tabId: string;
+  edge: 'bottom' | 'left' | 'right';
+  maxPanes: number;
+  createPaneId: () => string;
+  createSplitId: () => string;
+}): PaneLayoutMutationResult | null {
+  const { panes, layoutTree, sourcePaneId, tabId, edge, maxPanes, createPaneId, createSplitId } = params;
+  const sourcePane = panes.find((pane) => pane.id === sourcePaneId);
+  if (!sourcePane) return null;
+
+  const tabIndex = sourcePane.tabs.findIndex((tab) => tab.id === tabId);
+  if (tabIndex === -1) return null;
+
+  const willPruneSource = sourcePane.tabs.length === 1;
+  if (willPruneSource && panes.length <= 1) return null;
+  if (!willPruneSource && panes.length >= maxPanes) return null;
+
+  const movedTab = sourcePane.tabs[tabIndex];
+  const remainingSourceTabs = sourcePane.tabs.filter((tab) => tab.id !== tabId);
+  const nextSourceActive =
+    sourcePane.activeTabId === tabId
+      ? (remainingSourceTabs[Math.min(tabIndex, remainingSourceTabs.length - 1)]?.id ?? null)
+      : sourcePane.activeTabId;
+
+  const newPane: EditorPaneState = { id: createPaneId(), tabs: [movedTab], activeTabId: movedTab.id };
+  const paneMap = new Map(panes.map((pane) => [pane.id, pane]));
+  paneMap.set(newPane.id, newPane);
+
+  const fallbackOrientation: PaneOrientation = edge === 'bottom' ? 'vertical' : 'horizontal';
+  let baseTree = layoutTree ?? createLeafNode(sourcePaneId);
+  if (willPruneSource) {
+    paneMap.delete(sourcePaneId);
+    const prunedTree = removeLeafFromTree(baseTree, sourcePaneId);
+    if (prunedTree === null) {
+      const leafTree = createLeafNode(newPane.id);
+      return {
+        layoutTree: leafTree,
+        panes: collectOrderedPanes(leafTree, paneMap),
+        paneOrientation: getRootOrientation(leafTree, fallbackOrientation),
+        activePaneId: newPane.id,
+      };
+    }
+    baseTree = prunedTree;
+  } else {
+    paneMap.set(sourcePaneId, { ...sourcePane, tabs: remainingSourceTabs, activeTabId: nextSourceActive });
+  }
+
+  const nextTree =
+    edge === 'bottom'
+      ? appendLeafToBottom(baseTree, newPane.id, createSplitId())
+      : appendLeafToSide(baseTree, newPane.id, edge, createSplitId());
+
+  return {
+    layoutTree: nextTree,
+    panes: collectOrderedPanes(nextTree, paneMap),
+    paneOrientation: getRootOrientation(nextTree, fallbackOrientation),
+    activePaneId: newPane.id,
+  };
+}
+
+export function closeTabInLayout(params: {
+  panes: EditorPaneState[];
+  layoutTree: LayoutNode | null;
+  paneOrientation: PaneOrientation;
+  activePaneId: string | null;
+  paneId: string;
+  tabId: string;
+}): PaneLayoutMutationResult | null {
+  const { panes, layoutTree, paneOrientation, activePaneId, paneId, tabId } = params;
+  const paneIndex = panes.findIndex((entry) => entry.id === paneId);
+  if (paneIndex === -1) return null;
+
+  const pane = panes[paneIndex];
+  const tabIndex = pane.tabs.findIndex((tab) => tab.id === tabId);
+  if (tabIndex === -1) return null;
+
+  const remainingTabs = pane.tabs.filter((tab) => tab.id !== tabId);
+  if (remainingTabs.length === 0 && panes.length > 1) {
+    const paneMap = new Map(panes.filter((entry) => entry.id !== paneId).map((entry) => [entry.id, entry]));
+    const nextTree = removeLeafFromTree(layoutTree, paneId);
+    const nextPanes = collectOrderedPanes(nextTree, paneMap);
+    return {
+      layoutTree: nextTree,
+      panes: nextPanes,
+      paneOrientation: getRootOrientation(nextTree, paneOrientation),
+      activePaneId:
+        activePaneId === paneId ? (nextPanes[Math.min(paneIndex, nextPanes.length - 1)]?.id ?? null) : activePaneId,
+    };
+  }
+
+  const nextActiveTabId =
+    pane.activeTabId === tabId
+      ? remainingTabs.length === 0
+        ? null
+        : remainingTabs[Math.min(tabIndex, remainingTabs.length - 1)].id
+      : pane.activeTabId;
+
+  return {
+    layoutTree,
+    panes: panes.map((entry) =>
+      entry.id === paneId ? { ...entry, tabs: remainingTabs, activeTabId: nextActiveTabId } : entry,
+    ),
+    paneOrientation,
+    activePaneId,
+  };
 }
