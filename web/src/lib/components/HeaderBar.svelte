@@ -1,7 +1,8 @@
 <script lang="ts">
-  import { PanelRight, Plus } from '@lucide/svelte';
+  import { Columns2, LayoutGrid, PanelRight, Plus, Rows2, Square } from '@lucide/svelte';
   import type { Snippet } from 'svelte';
 
+  import type { PaneOrientation } from '../types';
   import Badge from '../ui/Badge.svelte';
   import Button from '../ui/Button.svelte';
 
@@ -19,18 +20,34 @@
     datasetCount = 0,
     fps = null,
     drawerOpen = false,
+    paneCount = 1,
+    paneOrientation = 'horizontal',
+    isUniformHorizontal = false,
+    isUniformVertical = false,
     onAddFiles,
     onFpsChange,
     onToggleDrawer,
+    onLayoutSingle,
+    onLayoutHorizontal,
+    onLayoutVertical,
+    onLayoutEqualize,
     shareSlot,
   }: {
     mode: 'landing' | 'dashboard';
     datasetCount?: number;
     fps?: number | null;
     drawerOpen?: boolean;
+    paneCount?: number;
+    paneOrientation?: PaneOrientation;
+    isUniformHorizontal?: boolean;
+    isUniformVertical?: boolean;
     onAddFiles?: (files: FileList | File[]) => void;
     onFpsChange?: (fps: number | null) => void;
     onToggleDrawer?: () => void;
+    onLayoutSingle?: () => void;
+    onLayoutHorizontal?: () => void;
+    onLayoutVertical?: () => void;
+    onLayoutEqualize?: () => void;
     shareSlot?: Snippet;
   } = $props();
 
@@ -38,6 +55,9 @@
 
   const selectedFpsValue = $derived(fps === null ? '' : String(fps));
   const datasetLabel = $derived(datasetCount === 1 ? '1 dataset' : `${datasetCount} datasets`);
+  const singlePressed = $derived(paneCount === 1);
+  const horizontalPressed = $derived(paneCount > 1 && isUniformHorizontal);
+  const verticalPressed = $derived(paneCount > 1 && isUniformVertical);
 
   function openFilePicker(): void {
     fileInput?.click();
@@ -65,7 +85,7 @@
 
 <header
   data-header-mode={mode}
-  class="sticky top-0 z-30 flex h-13 items-center gap-3 border-b border-rule bg-page/95 px-5 backdrop-blur-sm"
+  class="sticky top-0 z-30 flex h-13 shrink-0 items-center gap-3 border-b border-rule bg-page/95 px-5 backdrop-blur-sm"
 >
   <div class="flex min-w-0 items-center gap-2.5">
     <span class="text-sm font-semibold tracking-tight text-fg">Video Metrics</span>
@@ -88,6 +108,70 @@
       />
 
       <Button variant="outline" size="sm" icon={Plus} onclick={openFilePicker}>Add JSON</Button>
+
+      <div
+        data-header-layout-controls
+        data-active-orientation={paneOrientation}
+        role="group"
+        aria-label="Pane layout"
+        class="inline-flex h-7 items-center gap-0.5 rounded-md border border-rule-strong bg-panel p-0.5"
+      >
+        <button
+          type="button"
+          data-layout-preset="single"
+          aria-label="Single pane layout"
+          title="Single pane layout"
+          aria-pressed={singlePressed}
+          onclick={onLayoutSingle}
+          class="inline-flex size-6 items-center justify-center rounded border transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent {singlePressed
+            ? 'border-rule-strong bg-raised text-fg'
+            : 'border-transparent text-muted hover:text-fg'}"
+        >
+          <Square size={13} aria-hidden="true" />
+        </button>
+
+        <button
+          type="button"
+          data-layout-preset="horizontal"
+          data-pane-orientation="horizontal"
+          aria-label="Split panes side-by-side"
+          title="Split panes side-by-side"
+          aria-pressed={horizontalPressed}
+          onclick={onLayoutHorizontal}
+          class="inline-flex size-6 items-center justify-center rounded border transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent {horizontalPressed
+            ? 'border-rule-strong bg-raised text-fg'
+            : 'border-transparent text-muted hover:text-fg'}"
+        >
+          <Columns2 size={13} aria-hidden="true" />
+        </button>
+
+        <button
+          type="button"
+          data-layout-preset="vertical"
+          data-pane-orientation="vertical"
+          aria-label="Split panes stacked"
+          title="Split panes stacked"
+          aria-pressed={verticalPressed}
+          onclick={onLayoutVertical}
+          class="inline-flex size-6 items-center justify-center rounded border transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent {verticalPressed
+            ? 'border-rule-strong bg-raised text-fg'
+            : 'border-transparent text-muted hover:text-fg'}"
+        >
+          <Rows2 size={13} aria-hidden="true" />
+        </button>
+
+        <button
+          type="button"
+          data-layout-equalize
+          aria-label="Equalize pane sizes"
+          title="Equalize pane sizes"
+          disabled={paneCount <= 1}
+          onclick={onLayoutEqualize}
+          class="inline-flex size-6 items-center justify-center rounded border border-transparent text-muted transition-colors hover:text-fg focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent disabled:cursor-not-allowed disabled:opacity-40"
+        >
+          <LayoutGrid size={13} aria-hidden="true" />
+        </button>
+      </div>
 
       <select
         aria-label="Timecode FPS"

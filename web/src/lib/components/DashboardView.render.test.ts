@@ -73,7 +73,7 @@ vi.mock('../exportChart', async (importOriginal) => {
 import App from '../../App.svelte';
 import { GLOBAL_CHART_SYNC_GROUP } from '../echarts';
 import { WorkspaceStore } from '../store/workspace.svelte';
-import type { GraphTab } from '../types';
+import type { GraphTab, LayoutSplitNode } from '../types';
 import { buildShareFragment, extractSharePayloadFromUrl } from '../urlShare';
 import { decodeSharePayload, initWasmFromBytes } from '../wasm/client';
 import DashboardView from './DashboardView.svelte';
@@ -398,5 +398,105 @@ describe('DashboardView integration', () => {
 
     expect(container.querySelector('[data-dashboard-view]')).toBeNull();
     expect(container.querySelector('[data-landing-view]')).not.toBeNull();
+  });
+
+  it('places layout helper controls inside HeaderBar with no main toolbar and supports single/horizontal/vertical/equalize and nested split gutter drag', () => {
+    const store = new WorkspaceStore();
+    store.loadDemoDatasets();
+
+    const container = render(DashboardView, { store, onAddFiles: vi.fn() });
+
+    const header = container.querySelector('header')!;
+    const main = container.querySelector('main')!;
+    expect(header.querySelector('[data-header-layout-controls]')).not.toBeNull();
+    expect(main.querySelector('[data-pane-orientation]')).toBeNull();
+
+    // Clicking side-by-side from 1 pane splits into 2 panes.
+    const horizontalBtn = header.querySelector<HTMLButtonElement>('[data-layout-preset="horizontal"]')!;
+    const verticalBtn = header.querySelector<HTMLButtonElement>('[data-layout-preset="vertical"]')!;
+    const singleBtn = header.querySelector<HTMLButtonElement>('[data-layout-preset="single"]')!;
+    const equalizeBtn = header.querySelector<HTMLButtonElement>('[data-layout-equalize]')!;
+
+    expect(equalizeBtn.disabled).toBe(true);
+    horizontalBtn.click();
+    flushSync();
+
+    expect(store.panes).toHaveLength(2);
+    expect(store.paneOrientation).toBe('horizontal');
+    expect(equalizeBtn.disabled).toBe(false);
+
+    // Dock an analytics tab onto the right pane's bottom edge -> nested H+V split tree.
+    const rightPaneId = store.panes[1].id;
+    const analyticsTab = store.openAnalyticsTab(store.datasets[0].id, rightPaneId)!;
+    store.dockTabToPane(rightPaneId, analyticsTab.id, rightPaneId, 'bottom');
+    flushSync();
+
+    const horizontalSplitEl = container.querySelector<HTMLDivElement>(
+      '[data-split-node][data-split-orientation="horizontal"]',
+    );
+    const verticalSplitEl = container.querySelector<HTMLDivElement>(
+      '[data-split-node][data-split-orientation="vertical"]',
+    );
+    expect(horizontalSplitEl).not.toBeNull();
+    expect(verticalSplitEl).not.toBeNull();
+
+    // Drag horizontal split gutter to 70% and verify ratio updates, then double-click resets to 0.5.
+    vi.spyOn(horizontalSplitEl!, 'getBoundingClientRect').mockReturnValue({
+      left: 0,
+      top: 0,
+      right: 1000,
+      bottom: 600,
+      width: 1000,
+      height: 600,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    });
+
+    const rootSplitId = horizontalSplitEl!.getAttribute('data-split-node')!;
+    const gutter = container.querySelector<HTMLDivElement>(`[data-split-gutter="${rootSplitId}"]`)!;
+    const pointerDown = new Event('pointerdown', { bubbles: true, cancelable: true }) as PointerEvent;
+    Object.defineProperty(pointerDown, 'button', { value: 0 });
+    Object.defineProperty(pointerDown, 'pointerId', { value: 1 });
+    gutter.dispatchEvent(pointerDown);
+
+    const pointerMove = new Event('pointermove', { bubbles: true, cancelable: true }) as PointerEvent;
+    Object.defineProperty(pointerMove, 'pointerId', { value: 1 });
+    Object.defineProperty(pointerMove, 'clientX', { value: 700 });
+    gutter.dispatchEvent(pointerMove);
+
+    const pointerUp = new Event('pointerup', { bubbles: true, cancelable: true }) as PointerEvent;
+    Object.defineProperty(pointerUp, 'pointerId', { value: 1 });
+    gutter.dispatchEvent(pointerUp);
+    flushSync();
+
+    expect((store.layoutTree as LayoutSplitNode).ratio).toBeCloseTo(0.7, 4);
+
+    // Equalize button resets resized split ratio.
+    equalizeBtn.click();
+    flushSync();
+    expect((store.layoutTree as LayoutSplitNode).ratio).toBeCloseTo(0.5, 4);
+
+    // Resize again and verify double-click on gutter resets ratio to 0.5.
+    store.resizeSplit(rootSplitId, 0.3);
+    flushSync();
+    expect((store.layoutTree as LayoutSplitNode).ratio).toBeCloseTo(0.3, 4);
+
+    gutter.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+    flushSync();
+    expect((store.layoutTree as LayoutSplitNode).ratio).toBeCloseTo(0.5, 4);
+
+    // Stacked button switches layout to uniform vertical.
+    verticalBtn.click();
+    flushSync();
+    expect(store.paneOrientation).toBe('vertical');
+    expect(container.querySelector('[data-pane-grid]')?.getAttribute('data-orientation')).toBe('vertical');
+
+    // Single pane button merges all tabs without losing any tab.
+    const totalTabsBefore = store.panes.reduce((sum, pane) => sum + pane.tabs.length, 0);
+    singleBtn.click();
+    flushSync();
+    expect(store.panes).toHaveLength(1);
+    expect(store.panes[0].tabs).toHaveLength(totalTabsBefore);
   });
 });

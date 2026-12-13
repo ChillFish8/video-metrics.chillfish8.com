@@ -68,6 +68,7 @@ vi.mock('../exportChart', async (importOriginal) => {
   };
 });
 
+import { EDITOR_TAB_DRAG_MIME, tabDrag } from '../tabDrag.svelte';
 import type { AnalyticsReport, EditorPaneState, EditorTab, GraphTab, WorkspaceDataset } from '../types';
 import { analyzeSeries, initWasmFromBytes } from '../wasm/client';
 import AnalyticsTabView from './AnalyticsTabView.svelte';
@@ -191,6 +192,7 @@ afterEach(() => {
     }
   }
   document.body.innerHTML = '';
+  tabDrag.end();
   chartMocks.instances.length = 0;
   exportMocks.copyChartCardToClipboard.mockClear();
   exportMocks.downloadChartCardPng.mockClear();
@@ -500,6 +502,7 @@ describe('EditorPane', () => {
       onReorderTabs: vi.fn(),
       onMoveTabToPane: vi.fn(),
       onReceiveExternalTab: vi.fn(),
+      onDockTab: vi.fn(),
       onSplitPane: vi.fn(),
       onClosePane: vi.fn(),
       onUpdateGraphTab: vi.fn(),
@@ -517,5 +520,252 @@ describe('EditorPane', () => {
     container.querySelector<HTMLButtonElement>('[data-empty-open-analytics="ds-a"]')?.click();
     expect(onOpenGraphTab).toHaveBeenCalledWith('ds-a', false);
     expect(onOpenAnalyticsTab).toHaveBeenCalledWith('ds-a', false);
+  });
+
+  function createDragEvent(
+    type: string,
+    payload: { paneId: string; tabId: string; index: number },
+    coords: { clientX?: number; clientY?: number } = {},
+  ): DragEvent {
+    const event = new Event(type, { bubbles: true, cancelable: true }) as DragEvent;
+    const serialized = JSON.stringify(payload);
+    Object.defineProperty(event, 'clientX', { value: coords.clientX ?? 0 });
+    Object.defineProperty(event, 'clientY', { value: coords.clientY ?? 0 });
+    Object.defineProperty(event, 'dataTransfer', {
+      value: {
+        types: [EDITOR_TAB_DRAG_MIME],
+        getData: (mime: string) => (mime === EDITOR_TAB_DRAG_MIME ? serialized : ''),
+        setData: vi.fn(),
+      },
+    });
+    return event;
+  }
+
+  it('shows IntelliJ drop-zone overlays across all 5 directions and invokes onDockTab on drop', () => {
+    const dataset = makeSsimu2Dataset('ds-a', 'clip-a.json', '#a78bfa');
+    const onDockTab = vi.fn();
+
+    const pane: EditorPaneState = {
+      id: 'pane-target',
+      tabs: [makeGraphTab(['ds-a'], { id: 'tab-1', title: 'Clip A' })],
+      activeTabId: 'tab-1',
+    };
+
+    const container = render(EditorPane, {
+      pane,
+      paneIndex: 0,
+      paneCount: 2,
+      isActivePane: true,
+      otherPanes: [{ id: 'pane-source', label: 'Pane 2' }],
+      datasets: [dataset],
+      frameCount: 240,
+      frameOffset: 0,
+      windowStart: 0,
+      windowEnd: 239,
+      fps: 24,
+      canSplit: true,
+      onFocusPane: vi.fn(),
+      onSelectTab: vi.fn(),
+      onOpenGraphTab: vi.fn(),
+      onOpenAnalyticsTab: vi.fn(),
+      onRenameTab: vi.fn(),
+      onDuplicateTab: vi.fn(),
+      onCloseTab: vi.fn(),
+      onReorderTabs: vi.fn(),
+      onMoveTabToPane: vi.fn(),
+      onReceiveExternalTab: vi.fn(),
+      onDockTab,
+      onSplitPane: vi.fn(),
+      onClosePane: vi.fn(),
+      onUpdateGraphTab: vi.fn(),
+      onSetMetric: vi.fn(),
+      onSetQnormExp: vi.fn(),
+      onSetOutlierSigma: vi.fn(),
+      onSetDatasetOutlierSigma: vi.fn(),
+      onToggleOverlay: vi.fn(),
+      onWindowChange: vi.fn(),
+      onZoomToFrame: vi.fn(),
+    });
+
+    const body = container.querySelector<HTMLDivElement>('[data-editor-pane-body="pane-target"]')!;
+    vi.spyOn(body, 'getBoundingClientRect').mockReturnValue({
+      left: 0,
+      top: 0,
+      right: 400,
+      bottom: 200,
+      width: 400,
+      height: 200,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    });
+
+    const externalPayload = { paneId: 'pane-source', tabId: 'tab-ext', index: 0 };
+    const cases: Array<{ direction: string; clientX: number; clientY: number }> = [
+      { direction: 'left', clientX: 20, clientY: 100 },
+      { direction: 'right', clientX: 380, clientY: 100 },
+      { direction: 'top', clientX: 200, clientY: 15 },
+      { direction: 'bottom', clientX: 200, clientY: 185 },
+      { direction: 'center', clientX: 200, clientY: 100 },
+    ];
+
+    for (const testCase of cases) {
+      tabDrag.begin({ paneId: 'pane-source', tabId: 'tab-ext', index: 0, sourceTabCount: 2 });
+      body.dispatchEvent(
+        createDragEvent('dragover', externalPayload, { clientX: testCase.clientX, clientY: testCase.clientY }),
+      );
+      flushSync();
+
+      const overlay = container.querySelector(`[data-drop-zone-overlay="${testCase.direction}"]`);
+      expect(overlay).not.toBeNull();
+
+      body.dispatchEvent(
+        createDragEvent('drop', externalPayload, { clientX: testCase.clientX, clientY: testCase.clientY }),
+      );
+      flushSync();
+
+      expect(onDockTab).toHaveBeenLastCalledWith('pane-source', 'tab-ext', testCase.direction);
+      expect(container.querySelector('[data-drop-zone-overlay]')).toBeNull();
+    }
+  });
+
+  it('suppresses self-split overlay on a single-tab pane', () => {
+    const dataset = makeSsimu2Dataset('ds-a', 'clip-a.json', '#a78bfa');
+    const onDockTab = vi.fn();
+
+    const pane: EditorPaneState = {
+      id: 'pane-single',
+      tabs: [makeGraphTab(['ds-a'], { id: 'tab-only', title: 'Clip A' })],
+      activeTabId: 'tab-only',
+    };
+
+    const container = render(EditorPane, {
+      pane,
+      paneIndex: 0,
+      paneCount: 1,
+      isActivePane: true,
+      otherPanes: [],
+      datasets: [dataset],
+      frameCount: 240,
+      frameOffset: 0,
+      windowStart: 0,
+      windowEnd: 239,
+      fps: 24,
+      canSplit: true,
+      onFocusPane: vi.fn(),
+      onSelectTab: vi.fn(),
+      onOpenGraphTab: vi.fn(),
+      onOpenAnalyticsTab: vi.fn(),
+      onRenameTab: vi.fn(),
+      onDuplicateTab: vi.fn(),
+      onCloseTab: vi.fn(),
+      onReorderTabs: vi.fn(),
+      onMoveTabToPane: vi.fn(),
+      onReceiveExternalTab: vi.fn(),
+      onDockTab,
+      onSplitPane: vi.fn(),
+      onClosePane: vi.fn(),
+      onUpdateGraphTab: vi.fn(),
+      onSetMetric: vi.fn(),
+      onSetQnormExp: vi.fn(),
+      onSetOutlierSigma: vi.fn(),
+      onSetDatasetOutlierSigma: vi.fn(),
+      onToggleOverlay: vi.fn(),
+      onWindowChange: vi.fn(),
+      onZoomToFrame: vi.fn(),
+    });
+
+    const body = container.querySelector<HTMLDivElement>('[data-editor-pane-body="pane-single"]')!;
+    vi.spyOn(body, 'getBoundingClientRect').mockReturnValue({
+      left: 0,
+      top: 0,
+      right: 400,
+      bottom: 200,
+      width: 400,
+      height: 200,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    });
+
+    const selfPayload = { paneId: 'pane-single', tabId: 'tab-only', index: 0 };
+    tabDrag.begin({ paneId: 'pane-single', tabId: 'tab-only', index: 0, sourceTabCount: 1 });
+    body.dispatchEvent(createDragEvent('dragover', selfPayload, { clientX: 20, clientY: 100 }));
+    flushSync();
+
+    expect(container.querySelector('[data-drop-zone-overlay]')).toBeNull();
+
+    body.dispatchEvent(createDragEvent('drop', selfPayload, { clientX: 20, clientY: 100 }));
+    flushSync();
+    expect(onDockTab).not.toHaveBeenCalled();
+  });
+
+  it('displays tab-bar insertion indicator and handles forward, backward, and cross-pane drops when rect.width is 0', () => {
+    const dataset = makeSsimu2Dataset('ds-a', 'clip-a.json', '#a78bfa');
+    const onReorderTabs = vi.fn();
+    const onReceiveExternalTab = vi.fn();
+
+    const tabs: EditorTab[] = [
+      makeGraphTab(['ds-a'], { id: 't1', title: 'Clip A' }),
+      { id: 't2', kind: 'analytics', title: 'Clip A Analytics', datasetId: 'ds-a' },
+    ];
+
+    const container = render(PaneTabBar, {
+      paneId: 'pane-1',
+      paneIndex: 0,
+      paneCount: 2,
+      tabs,
+      activeTabId: 't1',
+      datasets: [dataset],
+      otherPanes: [{ id: 'pane-2', label: 'Pane 2' }],
+      canSplit: true,
+      onSelectTab: vi.fn(),
+      onOpenGraphTab: vi.fn(),
+      onOpenAnalyticsTab: vi.fn(),
+      onRenameTab: vi.fn(),
+      onDuplicateTab: vi.fn(),
+      onCloseTab: vi.fn(),
+      onReorderTabs,
+      onMoveTabToPane: vi.fn(),
+      onReceiveExternalTab,
+      onSplitPane: vi.fn(),
+      onClosePane: vi.fn(),
+    });
+
+    const tab1El = container.querySelector<HTMLDivElement>('[data-editor-tab="t1"]')!;
+    const tab2El = container.querySelector<HTMLDivElement>('[data-editor-tab="t2"]')!;
+
+    // Forward reorder 0 -> 1 in jsdom (rect.width === 0).
+    const drag0 = { paneId: 'pane-1', tabId: 't1', index: 0 };
+    tabDrag.begin({ ...drag0, sourceTabCount: 2 });
+    tab2El.dispatchEvent(createDragEvent('dragover', drag0));
+    flushSync();
+    expect(tab2El.querySelector('[data-tab-drop-indicator="after"]')).not.toBeNull();
+
+    tab2El.dispatchEvent(createDragEvent('drop', drag0));
+    flushSync();
+    expect(onReorderTabs).toHaveBeenNthCalledWith(1, 0, 1);
+
+    // Backward reorder 1 -> 0 in jsdom (rect.width === 0).
+    const drag1 = { paneId: 'pane-1', tabId: 't2', index: 1 };
+    tabDrag.begin({ ...drag1, sourceTabCount: 2 });
+    tab1El.dispatchEvent(createDragEvent('dragover', drag1));
+    flushSync();
+    expect(tab1El.querySelector('[data-tab-drop-indicator="before"]')).not.toBeNull();
+
+    tab1El.dispatchEvent(createDragEvent('drop', drag1));
+    flushSync();
+    expect(onReorderTabs).toHaveBeenNthCalledWith(2, 1, 0);
+
+    // Cross-pane drop onto tab2 inserts before index 1.
+    const external = { paneId: 'pane-2', tabId: 't-ext', index: 0 };
+    tabDrag.begin({ ...external, sourceTabCount: 1 });
+    tab2El.dispatchEvent(createDragEvent('dragover', external));
+    flushSync();
+    expect(tab2El.querySelector('[data-tab-drop-indicator="before"]')).not.toBeNull();
+
+    tab2El.dispatchEvent(createDragEvent('drop', external));
+    flushSync();
+    expect(onReceiveExternalTab).toHaveBeenCalledWith('pane-2', 't-ext', 1);
   });
 });

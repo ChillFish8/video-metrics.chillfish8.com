@@ -3,11 +3,12 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { beforeAll, describe, expect, it } from 'vitest';
 
+import { collectLeafPaneIds, isUniformOrientation } from '../layoutTree';
 import { generateSampleDatasets } from '../sampleData';
-import type { GraphTab } from '../types';
+import type { GraphTab, LayoutSplitNode } from '../types';
 import { buildShareFragment } from '../urlShare';
 import { initWasmFromBytes } from '../wasm/client';
-import { WorkspaceStore } from './workspace.svelte';
+import { MAX_EDITOR_PANES, WorkspaceStore } from './workspace.svelte';
 
 const currentDir = dirname(fileURLToPath(import.meta.url));
 const wasmPath = resolve(currentDir, '../wasm/pkg/metrics_wasm_bg.wasm');
@@ -312,5 +313,150 @@ describe('WorkspaceStore', () => {
     expect(invalidTarget.hydrateFromUrl('#d=!!!invalid!!!', '')).toBe(false);
     expect(invalidTarget.bootError).toContain('Failed to load shared link');
     expect(invalidTarget.hasDatasets).toBe(false);
+  });
+
+  it('supports dockTabToPane across all 5 directions, nested splits, auto-prune, and MAX_EDITOR_PANES', () => {
+    const store = new WorkspaceStore();
+    store.loadDemoDatasets();
+
+    const pane1Id = store.panes[0].id;
+    const [tab0, tab1] = store.panes[0].tabs;
+
+    // Center drop on same pane selects tab without splitting.
+    store.dockTabToPane(pane1Id, tab0.id, pane1Id, 'center');
+    expect(store.panes).toHaveLength(1);
+    expect(store.panes[0].activeTabId).toBe(tab0.id);
+
+    // Dock tab1 onto right edge of pane1 -> horizontal split [pane1 | pane2].
+    store.dockTabToPane(pane1Id, tab1.id, pane1Id, 'right');
+    expect(store.panes).toHaveLength(2);
+    expect(store.paneOrientation).toBe('horizontal');
+    const pane2Id = store.panes[1].id;
+    expect(store.panes[0].tabs.map((tab) => tab.id)).toEqual([tab0.id]);
+    expect(store.panes[1].tabs.map((tab) => tab.id)).toEqual([tab1.id]);
+
+    // Self-split on 1-tab pane is a no-op.
+    store.dockTabToPane(pane2Id, tab1.id, pane2Id, 'bottom');
+    expect(store.panes).toHaveLength(2);
+
+    // Open an analytics tab in pane2 and dock it onto pane2's bottom edge -> nested H+V tree.
+    const analyticsTab = store.openAnalyticsTab(store.datasets[0].id, pane2Id)!;
+    store.dockTabToPane(pane2Id, analyticsTab.id, pane2Id, 'bottom');
+    expect(store.panes).toHaveLength(3);
+    const pane3Id = store.panes[2].id;
+
+    const root = store.layoutTree as LayoutSplitNode;
+    expect(root.kind).toBe('split');
+    expect(root.orientation).toBe('horizontal');
+    expect(root.first).toEqual({ kind: 'leaf', paneId: pane1Id });
+    const rightBranch = root.second as LayoutSplitNode;
+    expect(rightBranch.kind).toBe('split');
+    expect(rightBranch.orientation).toBe('vertical');
+    expect(collectLeafPaneIds(store.layoutTree)).toEqual([pane1Id, pane2Id, pane3Id]);
+
+    // Dock sole tab from pane3 onto pane1's left edge -> creates new pane before pane1 and prunes pane3.
+    store.dockTabToPane(pane3Id, analyticsTab.id, pane1Id, 'left');
+    expect(store.panes).toHaveLength(3);
+    expect(store.panes.some((pane) => pane.id === pane3Id)).toBe(false);
+    expect(store.panes[0].tabs.map((tab) => tab.id)).toEqual([analyticsTab.id]);
+    const leftPaneId = store.panes[0].id;
+
+    // Dock sole tab from leftPane onto pane2's top edge -> prunes leftPane and creates vertical split above pane2.
+    store.dockTabToPane(leftPaneId, analyticsTab.id, pane2Id, 'top');
+    expect(store.panes).toHaveLength(3);
+    expect(store.panes.some((pane) => pane.id === leftPaneId)).toBe(false);
+    const topPaneId = store.panes[1].id;
+    expect(store.panes[1].tabs.map((tab) => tab.id)).toEqual([analyticsTab.id]);
+
+    // Center drop across panes moves tab and auto-prunes emptied source pane.
+    store.dockTabToPane(topPaneId, analyticsTab.id, pane2Id, 'center');
+    expect(store.panes).toHaveLength(2);
+    expect(store.panes.find((pane) => pane.id === pane2Id)?.tabs).toHaveLength(2);
+
+    // Fill up to MAX_EDITOR_PANES = 8 and verify boundary behavior.
+    while (store.panes.length < MAX_EDITOR_PANES) {
+      store.openGraphTab(store.datasets[0].id, store.panes[0].id, [], 'horizontal');
+    }
+    expect(store.panes).toHaveLength(MAX_EDITOR_PANES);
+
+    // Multi-tab source docking onto another pane's edge at max panes falls back to moving the tab.
+    const extraTab = store.openGraphTab(store.datasets[1].id, pane1Id)!;
+    const targetAtMax = store.panes[1].id;
+    const prevTargetTabCount = store.panes[1].tabs.length;
+    store.dockTabToPane(pane1Id, extraTab.id, targetAtMax, 'right');
+    expect(store.panes).toHaveLength(MAX_EDITOR_PANES);
+    expect(store.panes.find((pane) => pane.id === targetAtMax)?.tabs).toHaveLength(prevTargetTabCount + 1);
+  });
+
+  it('retains one empty launcher leaf when removeDataset empties all panes while another dataset remains', () => {
+    const store = new WorkspaceStore();
+    store.loadDemoDatasets();
+    const [ds0, ds1] = store.datasets;
+
+    // Remove ds1's tab so both panes only hold tabs for ds0.
+    const pane1 = store.panes[0];
+    const ds1Tab = pane1.tabs.find((tab) => tab.kind === 'graph' && tab.datasetIds[0] === ds1.id)!;
+    store.closeTab(pane1.id, ds1Tab.id);
+    store.splitPane(pane1.id, 'horizontal');
+    expect(store.panes).toHaveLength(2);
+
+    const activeBefore = store.activePaneId;
+    store.removeDataset(ds0.id);
+
+    expect(store.datasets).toHaveLength(1);
+    expect(store.datasets[0].id).toBe(ds1.id);
+    expect(store.panes).toHaveLength(1);
+    expect(store.panes[0].tabs).toHaveLength(0);
+    expect(store.panes[0].activeTabId).toBeNull();
+    expect(store.layoutTree).toEqual({ kind: 'leaf', paneId: activeBefore });
+    expect(store.activePaneId).toBe(activeBefore);
+  });
+
+  it('supports resizeSplit, equalizeLayout, setSinglePaneLayout, applyLayoutOrientation, and nested share round-trip', () => {
+    const store = new WorkspaceStore();
+    store.loadDemoDatasets();
+
+    // applyLayoutOrientation from 1 pane splits into 2 panes.
+    store.applyLayoutOrientation('horizontal');
+    expect(store.panes).toHaveLength(2);
+    expect(isUniformOrientation(store.layoutTree, 'horizontal')).toBe(true);
+
+    // Resize split and equalize back to 0.5.
+    const splitNode = store.layoutTree as LayoutSplitNode;
+    store.resizeSplit(splitNode.id, 0.72);
+    expect((store.layoutTree as LayoutSplitNode).ratio).toBeCloseTo(0.72, 6);
+
+    store.equalizeLayout();
+    expect((store.layoutTree as LayoutSplitNode).ratio).toBeCloseTo(0.5, 6);
+
+    // Nested split + Share Codec v2 round-trip preserves ordered leaf panes and root orientation.
+    const pane2Id = store.panes[1].id;
+    const analyticsTab = store.openAnalyticsTab(store.datasets[0].id, pane2Id)!;
+    store.dockTabToPane(pane2Id, analyticsTab.id, pane2Id, 'bottom');
+    expect(store.panes).toHaveLength(3);
+
+    const share = store.buildSharePayload();
+    expect(share.allowed).toBe(true);
+
+    const restored = new WorkspaceStore();
+    restored.hydrateFromEncodedShare(share.encoded!);
+    expect(restored.panes).toHaveLength(3);
+    expect(restored.paneOrientation).toBe('horizontal');
+    expect(restored.panes[2].tabs[0].kind).toBe('analytics');
+    expect(collectLeafPaneIds(restored.layoutTree)).toEqual(restored.panes.map((pane) => pane.id));
+
+    // applyLayoutOrientation on 3 panes switches to uniform vertical.
+    store.applyLayoutOrientation('vertical');
+    expect(store.paneOrientation).toBe('vertical');
+    expect(isUniformOrientation(store.layoutTree, 'vertical')).toBe(true);
+
+    // setSinglePaneLayout merges all tabs into 1 pane preserving active tab.
+    const expectedTabCount = store.panes.reduce((sum, pane) => sum + pane.tabs.length, 0);
+    const activeTabBeforeMerge = store.activePane?.activeTabId ?? null;
+    store.setSinglePaneLayout();
+    expect(store.panes).toHaveLength(1);
+    expect(store.panes[0].tabs).toHaveLength(expectedTabCount);
+    expect(store.panes[0].activeTabId).toBe(activeTabBeforeMerge);
+    expect(store.layoutTree).toEqual({ kind: 'leaf', paneId: store.panes[0].id });
   });
 });

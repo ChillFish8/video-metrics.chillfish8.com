@@ -1,0 +1,172 @@
+import { describe, expect, it } from 'vitest';
+
+import {
+  buildBalancedSplitTree,
+  clampSplitRatio,
+  collectLeafPaneIds,
+  countLeaves,
+  createLeafNode,
+  equalizeSplitRatios,
+  findLeaf,
+  getRootOrientation,
+  isUniformOrientation,
+  MAX_SPLIT_RATIO,
+  MIN_SPLIT_RATIO,
+  removeLeafFromTree,
+  resolveDropZone,
+  splitLeafInTree,
+  updateSplitRatio,
+} from './layoutTree';
+import type { LayoutSplitNode } from './types';
+
+function makeSplitIdGenerator(): () => string {
+  let nextId = 1;
+  return () => {
+    const id = `split-${nextId}`;
+    nextId += 1;
+    return id;
+  };
+}
+
+describe('layoutTree', () => {
+  it('splits leaves before and after across horizontal and vertical axes to build nested H+V trees', () => {
+    const root = createLeafNode('pane-1');
+    const horizontal = splitLeafInTree(root, 'pane-1', 'pane-2', 'horizontal', 'after', 'split-1');
+    const nested = splitLeafInTree(horizontal, 'pane-2', 'pane-3', 'vertical', 'before', 'split-2');
+
+    expect(collectLeafPaneIds(nested)).toEqual(['pane-1', 'pane-3', 'pane-2']);
+    expect(countLeaves(nested)).toBe(3);
+    expect(findLeaf(nested, 'pane-3')).toBe(true);
+    expect(findLeaf(nested, 'pane-missing')).toBe(false);
+    expect(getRootOrientation(nested, 'vertical')).toBe('horizontal');
+    expect(isUniformOrientation(nested, 'horizontal')).toBe(false);
+    expect(isUniformOrientation(nested, 'vertical')).toBe(false);
+
+    const outer = nested as LayoutSplitNode;
+    expect(outer.kind).toBe('split');
+    expect(outer.orientation).toBe('horizontal');
+    expect(outer.first).toEqual({ kind: 'leaf', paneId: 'pane-1' });
+
+    const inner = outer.second as LayoutSplitNode;
+    expect(inner.kind).toBe('split');
+    expect(inner.orientation).toBe('vertical');
+    expect(inner.first).toEqual({ kind: 'leaf', paneId: 'pane-3' });
+    expect(inner.second).toEqual({ kind: 'leaf', paneId: 'pane-2' });
+  });
+
+  it('collapses parent splits cleanly when removing leaves at nested and root levels', () => {
+    const root = createLeafNode('pane-1');
+    const horizontal = splitLeafInTree(root, 'pane-1', 'pane-2', 'horizontal', 'after', 'split-1');
+    const nested = splitLeafInTree(horizontal, 'pane-2', 'pane-3', 'vertical', 'after', 'split-2');
+
+    const afterRemoveNested = removeLeafFromTree(nested, 'pane-3');
+    expect(afterRemoveNested).toEqual({
+      kind: 'split',
+      id: 'split-1',
+      orientation: 'horizontal',
+      ratio: 0.5,
+      first: { kind: 'leaf', paneId: 'pane-1' },
+      second: { kind: 'leaf', paneId: 'pane-2' },
+    });
+
+    const afterRemoveRootChild = removeLeafFromTree(afterRemoveNested, 'pane-1');
+    expect(afterRemoveRootChild).toEqual({ kind: 'leaf', paneId: 'pane-2' });
+
+    const afterRemoveSoleLeaf = removeLeafFromTree(afterRemoveRootChild, 'pane-2');
+    expect(afterRemoveSoleLeaf).toBeNull();
+  });
+
+  it('clamps split ratios between MIN_SPLIT_RATIO and MAX_SPLIT_RATIO', () => {
+    expect(clampSplitRatio(0.01)).toBe(MIN_SPLIT_RATIO);
+    expect(clampSplitRatio(0.99)).toBe(MAX_SPLIT_RATIO);
+    expect(clampSplitRatio(Number.NaN)).toBe(0.5);
+
+    const tree = splitLeafInTree(createLeafNode('pane-1'), 'pane-1', 'pane-2', 'horizontal', 'after', 'split-1');
+    const tooSmall = updateSplitRatio(tree, 'split-1', 0.05) as LayoutSplitNode;
+    expect(tooSmall.ratio).toBe(MIN_SPLIT_RATIO);
+
+    const tooLarge = updateSplitRatio(tooSmall, 'split-1', 0.95) as LayoutSplitNode;
+    expect(tooLarge.ratio).toBe(MAX_SPLIT_RATIO);
+
+    const valid = updateSplitRatio(tooLarge, 'split-1', 0.35) as LayoutSplitNode;
+    expect(valid.ratio).toBeCloseTo(0.35, 6);
+  });
+
+  it('equalizes split ratios for 3-way chains, 2x2 grids, and nested H+V splits', () => {
+    // 3-way horizontal chain: pane-1 | (pane-2 | pane-3) -> 1/3 and 1/2.
+    let chain = splitLeafInTree(createLeafNode('pane-1'), 'pane-1', 'pane-2', 'horizontal', 'after', 'split-1');
+    chain = splitLeafInTree(chain, 'pane-2', 'pane-3', 'horizontal', 'after', 'split-2');
+    chain = updateSplitRatio(chain, 'split-1', 0.7)!;
+    chain = updateSplitRatio(chain, 'split-2', 0.2)!;
+
+    const equalizedChain = equalizeSplitRatios(chain) as LayoutSplitNode;
+    expect(equalizedChain.ratio).toBeCloseTo(1 / 3, 6);
+    expect((equalizedChain.second as LayoutSplitNode).ratio).toBeCloseTo(0.5, 6);
+
+    // 2x2 grid -> all 0.5.
+    let grid = splitLeafInTree(createLeafNode('pane-1'), 'pane-1', 'pane-2', 'horizontal', 'after', 'split-root');
+    grid = splitLeafInTree(grid, 'pane-1', 'pane-3', 'vertical', 'after', 'split-left');
+    grid = splitLeafInTree(grid, 'pane-2', 'pane-4', 'vertical', 'after', 'split-right');
+    grid = updateSplitRatio(grid, 'split-root', 0.72)!;
+    grid = updateSplitRatio(grid, 'split-left', 0.25)!;
+    grid = updateSplitRatio(grid, 'split-right', 0.8)!;
+
+    const equalizedGrid = equalizeSplitRatios(grid) as LayoutSplitNode;
+    expect(equalizedGrid.ratio).toBeCloseTo(0.5, 6);
+    expect((equalizedGrid.first as LayoutSplitNode).ratio).toBeCloseTo(0.5, 6);
+    expect((equalizedGrid.second as LayoutSplitNode).ratio).toBeCloseTo(0.5, 6);
+
+    // Left pane + right stacked pair -> outer 0.5, inner 0.5.
+    let mixed = splitLeafInTree(createLeafNode('pane-1'), 'pane-1', 'pane-2', 'horizontal', 'after', 'split-h');
+    mixed = splitLeafInTree(mixed, 'pane-2', 'pane-3', 'vertical', 'after', 'split-v');
+    mixed = updateSplitRatio(mixed, 'split-h', 0.25)!;
+    mixed = updateSplitRatio(mixed, 'split-v', 0.75)!;
+
+    const equalizedMixed = equalizeSplitRatios(mixed) as LayoutSplitNode;
+    expect(equalizedMixed.ratio).toBeCloseTo(0.5, 6);
+    expect((equalizedMixed.second as LayoutSplitNode).ratio).toBeCloseTo(0.5, 6);
+  });
+
+  it('builds balanced split trees for 0, 1, 2, 3, and 4 panes preserving order and ratios', () => {
+    const nextId = makeSplitIdGenerator();
+
+    expect(buildBalancedSplitTree([], 'horizontal', nextId)).toBeNull();
+    expect(buildBalancedSplitTree(['p1'], 'horizontal', nextId)).toEqual({ kind: 'leaf', paneId: 'p1' });
+
+    const two = buildBalancedSplitTree(['p1', 'p2'], 'vertical', nextId) as LayoutSplitNode;
+    expect(collectLeafPaneIds(two)).toEqual(['p1', 'p2']);
+    expect(two.ratio).toBeCloseTo(0.5, 6);
+    expect(isUniformOrientation(two, 'vertical')).toBe(true);
+
+    const three = buildBalancedSplitTree(['p1', 'p2', 'p3'], 'horizontal', nextId) as LayoutSplitNode;
+    expect(collectLeafPaneIds(three)).toEqual(['p1', 'p2', 'p3']);
+    expect(three.ratio).toBeCloseTo(1 / 3, 6);
+    expect((three.second as LayoutSplitNode).ratio).toBeCloseTo(0.5, 6);
+    expect(isUniformOrientation(three, 'horizontal')).toBe(true);
+
+    const four = buildBalancedSplitTree(['p1', 'p2', 'p3', 'p4'], 'horizontal', nextId) as LayoutSplitNode;
+    expect(collectLeafPaneIds(four)).toEqual(['p1', 'p2', 'p3', 'p4']);
+    expect(four.ratio).toBeCloseTo(0.5, 6);
+    expect((four.first as LayoutSplitNode).ratio).toBeCloseTo(0.5, 6);
+    expect((four.second as LayoutSplitNode).ratio).toBeCloseTo(0.5, 6);
+  });
+
+  it('resolves drop zones across all 5 directions, corner ties, allowSplit false, and zero-size rects', () => {
+    const rect = { left: 100, top: 50, width: 400, height: 200 };
+
+    expect(resolveDropZone(120, 150, rect, true)).toBe('left');
+    expect(resolveDropZone(480, 150, rect, true)).toBe('right');
+    expect(resolveDropZone(300, 60, rect, true)).toBe('top');
+    expect(resolveDropZone(300, 240, rect, true)).toBe('bottom');
+    expect(resolveDropZone(300, 150, rect, true)).toBe('center');
+
+    // Exact top-left corner tie breaks to 'left' (order: left, right, top, bottom).
+    expect(resolveDropZone(100, 50, rect, true)).toBe('left');
+    // Exact top-right corner tie breaks to 'right'.
+    expect(resolveDropZone(500, 50, rect, true)).toBe('right');
+
+    // allowSplit false and zero-size rects always resolve to center.
+    expect(resolveDropZone(105, 150, rect, false)).toBe('center');
+    expect(resolveDropZone(105, 150, { left: 0, top: 0, width: 0, height: 0 }, true)).toBe('center');
+  });
+});

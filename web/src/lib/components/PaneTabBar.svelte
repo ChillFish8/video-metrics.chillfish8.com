@@ -2,10 +2,9 @@
   import { ArrowRightLeft, BarChart3, Check, Columns2, Copy, LineChart, Pencil, Plus, Rows2, X } from '@lucide/svelte';
 
   import { clickOutside } from '../clickOutside';
+  import { EDITOR_TAB_DRAG_MIME, tabDrag } from '../tabDrag.svelte';
   import type { EditorTab, PaneOrientation, WorkspaceDataset } from '../types';
   import IconButton from '../ui/IconButton.svelte';
-
-  const DRAG_MIME_TYPE = 'application/x-editor-tab';
 
   interface TabDragPayload {
     paneId: string;
@@ -62,43 +61,78 @@
   let addMenuOpen = $state(false);
   let moveMenuOpen = $state(false);
   let draggedIndex = $state<number | null>(null);
-  let dropTargetIndex = $state<number | null>(null);
+  let dropTarget = $state<{ index: number; edge: 'before' | 'after' } | null>(null);
   let barDropActive = $state(false);
 
   function parseDragPayload(event: DragEvent): TabDragPayload | null {
-    const raw = event.dataTransfer?.getData(DRAG_MIME_TYPE);
-    if (!raw) {
-      return null;
+    const raw = event.dataTransfer?.getData(EDITOR_TAB_DRAG_MIME);
+    if (raw) {
+      try {
+        const parsed = JSON.parse(raw) as Partial<TabDragPayload>;
+        if (
+          typeof parsed.paneId === 'string' &&
+          typeof parsed.tabId === 'string' &&
+          typeof parsed.index === 'number' &&
+          Number.isInteger(parsed.index)
+        ) {
+          return {
+            paneId: parsed.paneId,
+            tabId: parsed.tabId,
+            index: parsed.index,
+          };
+        }
+      } catch {
+        // Fall through to shared tabDrag state.
+      }
     }
 
-    try {
-      const parsed = JSON.parse(raw) as Partial<TabDragPayload>;
-      if (
-        typeof parsed.paneId === 'string' &&
-        typeof parsed.tabId === 'string' &&
-        typeof parsed.index === 'number' &&
-        Number.isInteger(parsed.index)
-      ) {
-        return {
-          paneId: parsed.paneId,
-          tabId: parsed.tabId,
-          index: parsed.index,
-        };
-      }
-    } catch {
-      return null;
+    if (tabDrag.current !== null) {
+      return {
+        paneId: tabDrag.current.paneId,
+        tabId: tabDrag.current.tabId,
+        index: tabDrag.current.index,
+      };
     }
 
     return null;
   }
 
   function hasEditorTabDrag(event: DragEvent): boolean {
-    const types = event.dataTransfer?.types;
-    if (!types) {
-      return draggedIndex !== null;
+    if (tabDrag.current !== null || draggedIndex !== null) {
+      return true;
     }
 
-    return Array.from(types).includes(DRAG_MIME_TYPE) || draggedIndex !== null;
+    const types = event.dataTransfer?.types;
+    if (!types) {
+      return false;
+    }
+
+    return Array.from(types).includes(EDITOR_TAB_DRAG_MIME);
+  }
+
+  function resolveTabDropEdge(
+    event: DragEvent,
+    targetEl: HTMLElement,
+    index: number,
+    sourcePaneId: string | null,
+    sourceIndex: number | null,
+  ): 'before' | 'after' {
+    const rect = targetEl.getBoundingClientRect();
+    if (rect.width > 0) {
+      return event.clientX < rect.left + rect.width / 2 ? 'before' : 'after';
+    }
+
+    if (sourcePaneId === paneId && sourceIndex !== null) {
+      return sourceIndex < index ? 'after' : 'before';
+    }
+
+    return 'before';
+  }
+
+  function clearDragIndicators(): void {
+    draggedIndex = null;
+    dropTarget = null;
+    barDropActive = false;
   }
 
   function startRename(tab: EditorTab): void {
@@ -161,11 +195,17 @@
 
   function handleDragStart(event: DragEvent, tab: EditorTab, index: number): void {
     draggedIndex = index;
+    tabDrag.begin({
+      paneId,
+      tabId: tab.id,
+      index,
+      sourceTabCount: tabs.length,
+    });
 
     if (event.dataTransfer) {
       event.dataTransfer.effectAllowed = 'move';
       const payload: TabDragPayload = { paneId, tabId: tab.id, index };
-      event.dataTransfer.setData(DRAG_MIME_TYPE, JSON.stringify(payload));
+      event.dataTransfer.setData(EDITOR_TAB_DRAG_MIME, JSON.stringify(payload));
       event.dataTransfer.setData('text/plain', tab.title);
     }
   }
@@ -176,7 +216,13 @@
     }
 
     event.preventDefault();
-    dropTargetIndex = index;
+    event.stopPropagation();
+
+    const sourcePaneId = tabDrag.current?.paneId ?? (draggedIndex !== null ? paneId : null);
+    const sourceIndex = tabDrag.current?.index ?? draggedIndex;
+    const edge = resolveTabDropEdge(event, event.currentTarget as HTMLElement, index, sourcePaneId, sourceIndex);
+
+    dropTarget = { index, edge };
     barDropActive = false;
   }
 
@@ -185,21 +231,33 @@
     event.stopPropagation();
 
     const payload = parseDragPayload(event);
+    const sourcePaneId = payload?.paneId ?? (draggedIndex !== null ? paneId : null);
+    const sourceIndex = payload?.index ?? draggedIndex;
+    const edge =
+      dropTarget?.index === targetIndex
+        ? dropTarget.edge
+        : resolveTabDropEdge(event, event.currentTarget as HTMLElement, targetIndex, sourcePaneId, sourceIndex);
+
+    const rawInsertIndex = edge === 'after' ? targetIndex + 1 : targetIndex;
+
     if (payload) {
       if (payload.paneId === paneId) {
-        if (payload.index !== targetIndex) {
-          onReorderTabs(payload.index, targetIndex);
+        const adjustedTarget = payload.index < rawInsertIndex ? rawInsertIndex - 1 : rawInsertIndex;
+        if (adjustedTarget !== payload.index) {
+          onReorderTabs(payload.index, adjustedTarget);
         }
       } else {
-        onReceiveExternalTab(payload.paneId, payload.tabId, targetIndex);
+        onReceiveExternalTab(payload.paneId, payload.tabId, rawInsertIndex);
       }
-    } else if (draggedIndex !== null && draggedIndex !== targetIndex) {
-      onReorderTabs(draggedIndex, targetIndex);
+    } else if (draggedIndex !== null) {
+      const adjustedTarget = draggedIndex < rawInsertIndex ? rawInsertIndex - 1 : rawInsertIndex;
+      if (adjustedTarget !== draggedIndex) {
+        onReorderTabs(draggedIndex, adjustedTarget);
+      }
     }
 
-    draggedIndex = null;
-    dropTargetIndex = null;
-    barDropActive = false;
+    clearDragIndicators();
+    tabDrag.end();
   }
 
   function handleBarDragOver(event: DragEvent): void {
@@ -209,6 +267,7 @@
 
     event.preventDefault();
     barDropActive = true;
+    dropTarget = null;
   }
 
   function handleBarDrop(event: DragEvent): void {
@@ -219,19 +278,23 @@
       onReceiveExternalTab(payload.paneId, payload.tabId);
     }
 
-    draggedIndex = null;
-    dropTargetIndex = null;
-    barDropActive = false;
+    clearDragIndicators();
+    tabDrag.end();
   }
 
-  function handleBarDragLeave(): void {
+  function handleBarDragLeave(event: DragEvent): void {
+    const current = event.currentTarget as HTMLElement;
+    if (current.contains(event.relatedTarget as Node | null)) {
+      return;
+    }
+
     barDropActive = false;
+    dropTarget = null;
   }
 
   function handleDragEnd(): void {
-    draggedIndex = null;
-    dropTargetIndex = null;
-    barDropActive = false;
+    clearDragIndicators();
+    tabDrag.end();
   }
 
   function handleOpenGraph(datasetId: string): void {
@@ -260,15 +323,18 @@
   ondragover={handleBarDragOver}
   ondrop={handleBarDrop}
   ondragleave={handleBarDragLeave}
-  class="flex flex-wrap items-center gap-1.5 border-b border-rule bg-page px-2 py-1.5 {barDropActive
-    ? 'ring-2 ring-rule-strong ring-inset'
+  class="flex flex-wrap items-center gap-1.5 rounded-t-lg border-b border-rule bg-page px-2 py-1.5 {barDropActive
+    ? 'ring-2 ring-accent/60 ring-inset'
     : ''}"
 >
   <div role="tablist" aria-label="Pane {paneIndex + 1} tabs" class="flex min-w-0 flex-1 flex-wrap items-center gap-1">
     {#each tabs as tab, index (tab.id)}
       {@const isActive = tab.id === activeTabId}
       {@const isEditing = editingTabId === tab.id}
-      {@const isDropTarget = dropTargetIndex === index && draggedIndex !== index}
+      {@const isSelfTab =
+        (tabDrag.current !== null && tabDrag.current.paneId === paneId && tabDrag.current.index === index) ||
+        draggedIndex === index}
+      {@const showIndicator = dropTarget !== null && dropTarget.index === index && !isSelfTab}
 
       <div
         role="presentation"
@@ -280,12 +346,21 @@
         ondragover={(event) => handleTabDragOver(event, index)}
         ondrop={(event) => handleTabDrop(event, index)}
         ondragend={handleDragEnd}
-        class="group flex items-center gap-1 rounded-md border px-2 py-1 text-xs transition-colors {isActive
+        class="group relative flex items-center gap-1 rounded-md border px-2 py-1 text-xs transition-colors {isActive
           ? 'border-rule-strong bg-raised text-fg'
-          : 'border-transparent bg-panel/60 text-muted hover:border-rule hover:text-fg'} {isDropTarget
-          ? 'ring-2 ring-rule-strong'
-          : ''}"
+          : 'border-transparent bg-panel/60 text-muted hover:border-rule hover:text-fg'}"
       >
+        {#if showIndicator && dropTarget !== null}
+          <span
+            data-tab-drop-indicator={dropTarget.edge}
+            aria-hidden="true"
+            class="pointer-events-none absolute top-0.5 bottom-0.5 z-20 w-0.5 rounded-full bg-accent shadow-[0_0_6px_rgba(167,139,250,0.65)] {dropTarget.edge ===
+            'before'
+              ? '-left-1'
+              : '-right-1'}"
+          ></span>
+        {/if}
+
         {#if isEditing}
           <input
             type="text"

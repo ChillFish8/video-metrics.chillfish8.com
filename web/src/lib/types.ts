@@ -4,8 +4,26 @@ export type AnomalySignalKind = 'frame' | 'jod_delta';
 export type ShiftUnit = 'score' | 'jod_per_frame';
 export type OutlierDisplayMode = 'markers' | 'raw' | 'prune';
 export type PaneOrientation = 'horizontal' | 'vertical';
+export type DropZoneDirection = 'left' | 'right' | 'top' | 'bottom' | 'center';
 export type EditorTabKind = 'graph' | 'analytics';
 export type SharePaneOrientation = PaneOrientation;
+
+export interface LayoutLeafNode {
+  kind: 'leaf';
+  paneId: string;
+}
+
+export interface LayoutSplitNode {
+  kind: 'split';
+  id: string;
+  orientation: PaneOrientation;
+  /** Fraction of space allocated to `first` child (between 0.15 and 0.85). */
+  ratio: number;
+  first: LayoutNode;
+  second: LayoutNode;
+}
+
+export type LayoutNode = LayoutLeafNode | LayoutSplitNode;
 
 export interface MetricErrorBounds {
   ssimu2: number;

@@ -1,35 +1,50 @@
+import {
+  buildBalancedSplitTree,
+  collectLeafPaneIds,
+  createLeafNode,
+  equalizeSplitRatios,
+  getRootOrientation,
+  removeLeafFromTree,
+  splitLeafInTree,
+  updateSplitRatio,
+} from '../layoutTree';
 import { defaultInvertY, overlayColor } from '../metricScale';
 import { generateSampleDatasets } from '../sampleData';
 import type {
   AnalyticsReport,
   AnalyticsTab,
+  DropZoneDirection,
   EditorPaneState,
   EditorTab,
-  EditorTabKind,
   GraphTab,
+  LayoutNode,
   MetricKind,
-  OutlierDisplayMode,
   PaneOrientation,
   ParsedDataset,
   ShareDecodeResult,
-  ShareEditorTab,
-  ShareEncodeDatasetInput,
   ShareEncodeResult,
   ShareGraphSettings,
-  ShareLayoutPane,
   SharePrecision,
-  ShareWorkspaceLayout,
   WorkspaceDataset,
 } from '../types';
 import { extractSharePayloadFromUrl } from '../urlShare';
 import { analyzeSeries, decodeSharePayload, encodeSharePayload, parseFfvshipJson } from '../wasm/client';
+import {
+  buildShareEncodeRequest,
+  hydrateSharePanes,
+  offsetReportFrames,
+  type BuildShareOptions,
+} from './workspaceShare';
 
+export type { BuildShareOptions } from './workspaceShare';
 export type {
   AnalyticsTab,
+  DropZoneDirection,
   EditorPaneState,
   EditorTab,
   EditorTabKind,
   GraphTab,
+  LayoutNode,
   OutlierDisplayMode,
   PaneOrientation,
   WorkspaceDataset,
@@ -52,14 +67,7 @@ export interface IngestResult {
   errors: IngestError[];
 }
 
-export interface BuildShareOptions {
-  precision?: SharePrecision;
-  datasetIds?: string[];
-  includeLayout?: boolean;
-  windowOnly?: boolean;
-}
-
-export const MAX_EDITOR_PANES = 4;
+export const MAX_EDITOR_PANES = 8;
 
 const DEFAULT_OUTLIER_SIGMA = 3.5;
 
@@ -70,7 +78,6 @@ function clampIndex(index: number, length: number): number {
 
 function reorderList<T>(items: T[], fromIndex: number, toIndex: number): T[] {
   if (items.length <= 1) return items;
-
   const from = clampIndex(fromIndex, items.length);
   const to = clampIndex(toIndex, items.length);
   if (from === to) return items;
@@ -81,47 +88,10 @@ function reorderList<T>(items: T[], fromIndex: number, toIndex: number): T[] {
   return copy;
 }
 
-function offsetReportFrames(report: AnalyticsReport, frameOffset: number): AnalyticsReport {
-  if (frameOffset === 0) {
-    return report;
-  }
-
-  return {
-    ...report,
-    outliers: report.outliers.map((point) => ({
-      ...point,
-      frame: point.frame + frameOffset,
-    })),
-    worstSpans: report.worstSpans.map((span) => ({
-      ...span,
-      startFrame: span.startFrame + frameOffset,
-      endFrame: span.endFrame + frameOffset,
-      peakFrame: span.peakFrame + frameOffset,
-    })),
-    sceneShifts: report.sceneShifts.map((shift) => ({
-      ...shift,
-      frame: shift.frame + frameOffset,
-    })),
-  };
-}
-
-function buildShareGraphSettings(tab: GraphTab): ShareGraphSettings {
-  return {
-    invertY: tab.invertY,
-    showRollingBaseline: tab.showRollingBaseline,
-    showShifts: tab.showShifts,
-    showReferenceBands: tab.showReferenceBands,
-    outlierMode: tab.outlierMode,
-    outlierSigma: tab.outlierSigma,
-    showThreeNorm: tab.showThreeNorm,
-    showQnorm: tab.showQnorm,
-    showInfNorm: tab.showInfNorm,
-  };
-}
-
 export class WorkspaceStore {
   datasets: WorkspaceDataset[] = $state([]);
   panes: EditorPaneState[] = $state([]);
+  layoutTree: LayoutNode | null = $state(null);
   activePaneId: string | null = $state(null);
   paneOrientation: PaneOrientation = $state('horizontal');
   startFrameOffset = $state(0);
@@ -160,10 +130,7 @@ export class WorkspaceStore {
   }
 
   get activePane(): EditorPaneState | null {
-    if (this.panes.length === 0) {
-      return null;
-    }
-
+    if (this.panes.length === 0) return null;
     return this.panes.find((pane) => pane.id === this.activePaneId) ?? this.panes[0];
   }
 
@@ -177,21 +144,37 @@ export class WorkspaceStore {
     return id;
   }
 
+  private syncTreeAndPanes(nextTree: LayoutNode | null, paneMap: Map<string, EditorPaneState>): void {
+    this.layoutTree = nextTree;
+    this.panes = collectLeafPaneIds(nextTree)
+      .map((id) => paneMap.get(id))
+      .filter((pane): pane is EditorPaneState => pane !== undefined);
+  }
+
+  private analyzeForDataset(
+    target: Pick<WorkspaceDataset, 'primary' | 'qnorm' | 'infNorm'>,
+    metric: MetricKind,
+    qnormExp: number,
+    outlierSigma: number,
+    frameOffset = this.startFrameOffset,
+  ): AnalyticsReport {
+    const rawReport = analyzeSeries(target.primary, {
+      metric,
+      qnorm: target.qnorm,
+      infNorm: target.infNorm,
+      qnormExp,
+      outlierSigma,
+    });
+    return offsetReportFrames(rawReport, frameOffset);
+  }
+
   private buildDataset(
     parsed: ParsedDataset,
     outlierSigma = DEFAULT_OUTLIER_SIGMA,
     frameOffset = this.startFrameOffset,
     colorIndex?: number,
   ): WorkspaceDataset {
-    const rawReport = analyzeSeries(parsed.primary, {
-      metric: parsed.metric,
-      qnorm: parsed.qnorm,
-      infNorm: parsed.infNorm,
-      qnormExp: parsed.qnormExp,
-      outlierSigma,
-    });
-    const report = offsetReportFrames(rawReport, frameOffset);
-
+    const report = this.analyzeForDataset(parsed, parsed.metric, parsed.qnormExp, outlierSigma, frameOffset);
     const assignedCursor = colorIndex ?? this.colorCursor;
     const color = overlayColor(assignedCursor);
     if (colorIndex === undefined) {
@@ -222,7 +205,6 @@ export class WorkspaceStore {
     settings?: ShareGraphSettings | null,
   ): GraphTab {
     const datasetIds = [dataset.id, ...extraDatasetIds.filter((id) => id !== dataset.id)];
-
     return {
       id: this.createId('tab'),
       kind: 'graph',
@@ -253,17 +235,51 @@ export class WorkspaceStore {
     const existing = this.activePane;
     if (existing !== null) {
       this.activePaneId = existing.id;
+      if (this.layoutTree === null) {
+        this.layoutTree = buildBalancedSplitTree(
+          this.panes.map((pane) => pane.id),
+          this.paneOrientation,
+          () => this.createId('split'),
+        );
+      }
       return existing;
     }
 
-    const pane: EditorPaneState = {
-      id: this.createId('pane'),
-      tabs: [],
-      activeTabId: null,
-    };
+    const pane: EditorPaneState = { id: this.createId('pane'), tabs: [], activeTabId: null };
+    this.layoutTree = createLeafNode(pane.id);
     this.panes = [pane];
     this.activePaneId = pane.id;
     return pane;
+  }
+
+  private insertTabIntoWorkspace(tab: EditorTab, paneId?: string, splitOrientation?: PaneOrientation): void {
+    if (splitOrientation && this.panes.length < MAX_EDITOR_PANES) {
+      const anchorPane = (paneId ? this.panes.find((pane) => pane.id === paneId) : undefined) ?? this.activePane;
+      if (anchorPane !== null) {
+        const newPane: EditorPaneState = { id: this.createId('pane'), tabs: [tab], activeTabId: tab.id };
+        const baseTree = this.layoutTree ?? createLeafNode(anchorPane.id);
+        const nextTree = splitLeafInTree(
+          baseTree,
+          anchorPane.id,
+          newPane.id,
+          splitOrientation,
+          'after',
+          this.createId('split'),
+        );
+        const paneMap = new Map(this.panes.map((pane) => [pane.id, pane]));
+        paneMap.set(newPane.id, newPane);
+        this.paneOrientation = splitOrientation;
+        this.syncTreeAndPanes(nextTree, paneMap);
+        this.activePaneId = newPane.id;
+        return;
+      }
+    }
+
+    const targetPane = (paneId ? this.panes.find((pane) => pane.id === paneId) : undefined) ?? this.ensureActivePane();
+    this.panes = this.panes.map((pane) =>
+      pane.id === targetPane.id ? { ...pane, tabs: [...pane.tabs, tab], activeTabId: tab.id } : pane,
+    );
+    this.activePaneId = targetPane.id;
   }
 
   ingestRawFiles(files: { filename: string; raw: string }[]): IngestResult {
@@ -285,8 +301,7 @@ export class WorkspaceStore {
         }
 
         const frameOffset = this.datasets.length === 0 ? 0 : this.startFrameOffset;
-        const dataset = this.buildDataset(parsed, DEFAULT_OUTLIER_SIGMA, frameOffset);
-        added.push(dataset);
+        added.push(this.buildDataset(parsed, DEFAULT_OUTLIER_SIGMA, frameOffset));
       } catch (error: unknown) {
         const message = error instanceof Error ? error.message : String(error);
         errors.push({ filename: file.filename, message });
@@ -305,16 +320,8 @@ export class WorkspaceStore {
 
       const targetPane = this.ensureActivePane();
       const newTabs = added.map((dataset) => this.buildGraphTab(dataset));
-      const nextActiveTabId = wasEmpty || targetPane.activeTabId === null ? newTabs[0].id : newTabs[0].id;
-
       this.panes = this.panes.map((pane) =>
-        pane.id === targetPane.id
-          ? {
-              ...pane,
-              tabs: [...pane.tabs, ...newTabs],
-              activeTabId: nextActiveTabId,
-            }
-          : pane,
+        pane.id === targetPane.id ? { ...pane, tabs: [...pane.tabs, ...newTabs], activeTabId: newTabs[0].id } : pane,
       );
       this.bootError = null;
     }
@@ -323,19 +330,14 @@ export class WorkspaceStore {
   }
 
   async ingestBrowserFiles(files: FileList | File[]): Promise<IngestResult> {
-    const fileArray = Array.from(files);
     const payloads = await Promise.all(
-      fileArray.map(async (file) => ({
-        filename: file.name,
-        raw: await file.text(),
-      })),
+      Array.from(files).map(async (file) => ({ filename: file.name, raw: await file.text() })),
     );
     return this.ingestRawFiles(payloads);
   }
 
   loadDemoDatasets(): IngestResult {
-    const samples = generateSampleDatasets();
-    return this.ingestRawFiles(samples);
+    return this.ingestRawFiles(generateSampleDatasets());
   }
 
   renameDataset(datasetId: string, nextName: string): void {
@@ -352,15 +354,7 @@ export class WorkspaceStore {
     if (!target || target.metric === metric) return;
 
     const qnormExp = metric === 'butteraugli' && target.qnorm !== null && target.qnormExp === 0 ? 5 : target.qnormExp;
-    const rawReport = analyzeSeries(target.primary, {
-      metric,
-      qnorm: target.qnorm,
-      infNorm: target.infNorm,
-      qnormExp,
-      outlierSigma: target.outlierSigma,
-    });
-    const report = offsetReportFrames(rawReport, this.startFrameOffset);
-
+    const report = this.analyzeForDataset(target, metric, qnormExp, target.outlierSigma);
     this.datasets = this.datasets.map((dataset) =>
       dataset.id === datasetId ? { ...dataset, metric, metricInferred: false, qnormExp, report } : dataset,
     );
@@ -381,15 +375,7 @@ export class WorkspaceStore {
     const clamped = Math.max(1, Math.min(32, Math.round(qnormExp)));
     if (clamped === target.qnormExp) return;
 
-    const rawReport = analyzeSeries(target.primary, {
-      metric: target.metric,
-      qnorm: target.qnorm,
-      infNorm: target.infNorm,
-      qnormExp: clamped,
-      outlierSigma: target.outlierSigma,
-    });
-    const report = offsetReportFrames(rawReport, this.startFrameOffset);
-
+    const report = this.analyzeForDataset(target, target.metric, clamped, target.outlierSigma);
     this.datasets = this.datasets.map((dataset) =>
       dataset.id === datasetId ? { ...dataset, qnormExp: clamped, report } : dataset,
     );
@@ -399,15 +385,7 @@ export class WorkspaceStore {
     const target = this.getDatasetById(datasetId);
     if (!target || !Number.isFinite(outlierSigma) || outlierSigma <= 0) return;
 
-    const rawReport = analyzeSeries(target.primary, {
-      metric: target.metric,
-      qnorm: target.qnorm,
-      infNorm: target.infNorm,
-      qnormExp: target.qnormExp,
-      outlierSigma,
-    });
-    const report = offsetReportFrames(rawReport, this.startFrameOffset);
-
+    const report = this.analyzeForDataset(target, target.metric, target.qnormExp, outlierSigma);
     this.datasets = this.datasets.map((dataset) =>
       dataset.id === datasetId ? { ...dataset, outlierSigma, report } : dataset,
     );
@@ -415,7 +393,6 @@ export class WorkspaceStore {
 
   removeDataset(datasetId: string): void {
     this.datasets = this.datasets.filter((dataset) => dataset.id !== datasetId);
-
     if (this.datasets.length === 0) {
       this.clearAll();
       return;
@@ -425,9 +402,7 @@ export class WorkspaceStore {
       const nextTabs: EditorTab[] = [];
       for (const tab of pane.tabs) {
         if (tab.kind === 'analytics') {
-          if (tab.datasetId !== datasetId) {
-            nextTabs.push(tab);
-          }
+          if (tab.datasetId !== datasetId) nextTabs.push(tab);
           continue;
         }
 
@@ -438,19 +413,39 @@ export class WorkspaceStore {
       }
 
       const activeStillExists = nextTabs.some((tab) => tab.id === pane.activeTabId);
-      const nextActiveTabId = activeStillExists ? pane.activeTabId : (nextTabs[0]?.id ?? null);
       return {
         ...pane,
         tabs: nextTabs,
-        activeTabId: nextActiveTabId,
+        activeTabId: activeStillExists ? pane.activeTabId : (nextTabs[0]?.id ?? null),
       };
     });
 
     const nonEmptyPanes = updatedPanes.filter((pane) => pane.tabs.length > 0);
     if (nonEmptyPanes.length > 0) {
-      this.panes = nonEmptyPanes;
+      const paneMap = new Map(updatedPanes.map((pane) => [pane.id, pane]));
+      let nextTree = this.layoutTree;
+      for (const pane of updatedPanes) {
+        if (pane.tabs.length === 0) {
+          nextTree = removeLeafFromTree(nextTree, pane.id);
+          paneMap.delete(pane.id);
+        }
+      }
+
+      if (nextTree === null) {
+        nextTree = buildBalancedSplitTree(
+          nonEmptyPanes.map((pane) => pane.id),
+          this.paneOrientation,
+          () => this.createId('split'),
+        );
+      }
+
+      this.syncTreeAndPanes(nextTree, paneMap);
+      this.paneOrientation = getRootOrientation(this.layoutTree, this.paneOrientation);
     } else if (updatedPanes.length > 0) {
-      this.panes = [updatedPanes[0]];
+      const retained = updatedPanes.find((pane) => pane.id === this.activePaneId) ?? updatedPanes[0];
+      this.layoutTree = createLeafNode(retained.id);
+      this.panes = [retained];
+      this.activePaneId = retained.id;
     }
 
     if (!this.panes.some((pane) => pane.id === this.activePaneId)) {
@@ -461,6 +456,7 @@ export class WorkspaceStore {
   clearAll(): void {
     this.datasets = [];
     this.panes = [];
+    this.layoutTree = null;
     this.activePaneId = null;
     this.paneOrientation = 'horizontal';
     this.startFrameOffset = 0;
@@ -499,17 +495,19 @@ export class WorkspaceStore {
 
   setPaneOrientation(orientation: PaneOrientation): void {
     this.paneOrientation = orientation;
+    if (this.panes.length <= 1) return;
+
+    const leafIds = this.layoutTree !== null ? collectLeafPaneIds(this.layoutTree) : this.panes.map((pane) => pane.id);
+    const paneMap = new Map(this.panes.map((pane) => [pane.id, pane]));
+    const nextTree = buildBalancedSplitTree(leafIds, orientation, () => this.createId('split'));
+    this.syncTreeAndPanes(nextTree, paneMap);
   }
 
   splitPane(paneId: string, orientation: PaneOrientation): EditorPaneState | null {
-    if (this.panes.length >= MAX_EDITOR_PANES) {
-      return null;
-    }
+    if (this.panes.length >= MAX_EDITOR_PANES) return null;
 
     const sourceIndex = this.panes.findIndex((pane) => pane.id === paneId);
-    if (sourceIndex === -1) {
-      return null;
-    }
+    if (sourceIndex === -1) return null;
 
     const sourcePane = this.panes[sourceIndex];
     this.paneOrientation = orientation;
@@ -526,24 +524,16 @@ export class WorkspaceStore {
       const remaining = sourcePane.tabs.filter((tab) => tab.id !== movedTab.id);
       const nextSourceActive = remaining[Math.min(activeIdx, remaining.length - 1)]?.id ?? null;
 
-      updatedSourcePane = {
-        ...sourcePane,
-        tabs: remaining,
-        activeTabId: nextSourceActive,
-      };
+      updatedSourcePane = { ...sourcePane, tabs: remaining, activeTabId: nextSourceActive };
       newPaneTabs.push(movedTab);
     } else if (sourcePane.tabs.length === 1) {
       const onlyTab = sourcePane.tabs[0];
       if (onlyTab.kind === 'graph') {
         const dataset = this.getDatasetById(onlyTab.datasetIds[0]);
-        if (dataset) {
-          newPaneTabs.push(this.buildAnalyticsTab(dataset));
-        }
+        if (dataset) newPaneTabs.push(this.buildAnalyticsTab(dataset));
       } else {
         const dataset = this.getDatasetById(onlyTab.datasetId);
-        if (dataset) {
-          newPaneTabs.push(this.buildGraphTab(dataset));
-        }
+        if (dataset) newPaneTabs.push(this.buildGraphTab(dataset));
       }
     } else if (this.datasets.length > 0) {
       newPaneTabs.push(this.buildGraphTab(this.datasets[0]));
@@ -555,31 +545,30 @@ export class WorkspaceStore {
       activeTabId: newPaneTabs[0]?.id ?? null,
     };
 
-    const nextPanes = this.panes.slice();
-    nextPanes[sourceIndex] = updatedSourcePane;
-    nextPanes.splice(sourceIndex + 1, 0, newPane);
-    this.panes = nextPanes;
-    this.activePaneId = newPane.id;
+    const baseTree = this.layoutTree ?? createLeafNode(paneId);
+    const nextTree = splitLeafInTree(baseTree, paneId, newPane.id, orientation, 'after', this.createId('split'));
+    const paneMap = new Map(this.panes.map((pane) => [pane.id, pane]));
+    paneMap.set(sourcePane.id, updatedSourcePane);
+    paneMap.set(newPane.id, newPane);
 
+    this.syncTreeAndPanes(nextTree, paneMap);
+    this.activePaneId = newPane.id;
     return newPane;
   }
 
   closePane(paneId: string): void {
-    if (this.panes.length <= 1) {
-      return;
-    }
+    if (this.panes.length <= 1) return;
 
     const index = this.panes.findIndex((pane) => pane.id === paneId);
-    if (index === -1) {
-      return;
-    }
+    if (index === -1) return;
 
-    const remaining = this.panes.filter((pane) => pane.id !== paneId);
-    this.panes = remaining;
+    const paneMap = new Map(this.panes.filter((pane) => pane.id !== paneId).map((pane) => [pane.id, pane]));
+    const nextTree = removeLeafFromTree(this.layoutTree, paneId);
+    this.syncTreeAndPanes(nextTree, paneMap);
+    this.paneOrientation = getRootOrientation(this.layoutTree, this.paneOrientation);
 
     if (this.activePaneId === paneId) {
-      const nextIndex = Math.min(index, remaining.length - 1);
-      this.activePaneId = remaining[nextIndex]?.id ?? null;
+      this.activePaneId = this.panes[Math.min(index, this.panes.length - 1)]?.id ?? null;
     }
   }
 
@@ -594,28 +583,7 @@ export class WorkspaceStore {
 
     const validExtras = extraDatasetIds.filter((id) => id !== datasetId && this.getDatasetById(id) !== undefined);
     const tab = this.buildGraphTab(dataset, validExtras);
-
-    if (splitOrientation && this.panes.length < MAX_EDITOR_PANES) {
-      this.paneOrientation = splitOrientation;
-      const sourceIndex = paneId ? this.panes.findIndex((pane) => pane.id === paneId) : this.panes.length - 1;
-      const insertAt = sourceIndex >= 0 ? sourceIndex + 1 : this.panes.length;
-      const newPane: EditorPaneState = {
-        id: this.createId('pane'),
-        tabs: [tab],
-        activeTabId: tab.id,
-      };
-      const nextPanes = this.panes.slice();
-      nextPanes.splice(insertAt, 0, newPane);
-      this.panes = nextPanes;
-      this.activePaneId = newPane.id;
-      return tab;
-    }
-
-    const targetPane = (paneId ? this.panes.find((pane) => pane.id === paneId) : undefined) ?? this.ensureActivePane();
-    this.panes = this.panes.map((pane) =>
-      pane.id === targetPane.id ? { ...pane, tabs: [...pane.tabs, tab], activeTabId: tab.id } : pane,
-    );
-    this.activePaneId = targetPane.id;
+    this.insertTabIntoWorkspace(tab, paneId, splitOrientation);
     return tab;
   }
 
@@ -624,36 +592,13 @@ export class WorkspaceStore {
     if (!dataset) return null;
 
     const tab = this.buildAnalyticsTab(dataset);
-
-    if (splitOrientation && this.panes.length < MAX_EDITOR_PANES) {
-      this.paneOrientation = splitOrientation;
-      const sourceIndex = paneId ? this.panes.findIndex((pane) => pane.id === paneId) : this.panes.length - 1;
-      const insertAt = sourceIndex >= 0 ? sourceIndex + 1 : this.panes.length;
-      const newPane: EditorPaneState = {
-        id: this.createId('pane'),
-        tabs: [tab],
-        activeTabId: tab.id,
-      };
-      const nextPanes = this.panes.slice();
-      nextPanes.splice(insertAt, 0, newPane);
-      this.panes = nextPanes;
-      this.activePaneId = newPane.id;
-      return tab;
-    }
-
-    const targetPane = (paneId ? this.panes.find((pane) => pane.id === paneId) : undefined) ?? this.ensureActivePane();
-    this.panes = this.panes.map((pane) =>
-      pane.id === targetPane.id ? { ...pane, tabs: [...pane.tabs, tab], activeTabId: tab.id } : pane,
-    );
-    this.activePaneId = targetPane.id;
+    this.insertTabIntoWorkspace(tab, paneId, splitOrientation);
     return tab;
   }
 
   selectTab(paneId: string, tabId: string): void {
     const pane = this.panes.find((entry) => entry.id === paneId);
-    if (!pane || !pane.tabs.some((tab) => tab.id === tabId)) {
-      return;
-    }
+    if (!pane || !pane.tabs.some((tab) => tab.id === tabId)) return;
 
     this.panes = this.panes.map((entry) => (entry.id === paneId ? { ...entry, activeTabId: tabId } : entry));
     this.activePaneId = paneId;
@@ -682,21 +627,11 @@ export class WorkspaceStore {
     const source = pane.tabs[sourceIndex];
     const duplicated: EditorTab =
       source.kind === 'graph'
-        ? {
-            ...source,
-            id: this.createId('tab'),
-            title: `${source.title} copy`,
-            datasetIds: [...source.datasetIds],
-          }
-        : {
-            ...source,
-            id: this.createId('tab'),
-            title: `${source.title} copy`,
-          };
+        ? { ...source, id: this.createId('tab'), title: `${source.title} copy`, datasetIds: [...source.datasetIds] }
+        : { ...source, id: this.createId('tab'), title: `${source.title} copy` };
 
     const nextTabs = pane.tabs.slice();
     nextTabs.splice(sourceIndex + 1, 0, duplicated);
-
     this.panes = this.panes.map((entry) =>
       entry.id === paneId ? { ...entry, tabs: nextTabs, activeTabId: duplicated.id } : entry,
     );
@@ -713,25 +648,24 @@ export class WorkspaceStore {
     if (tabIndex === -1) return;
 
     const remainingTabs = pane.tabs.filter((tab) => tab.id !== tabId);
-
     if (remainingTabs.length === 0 && this.panes.length > 1) {
-      const remainingPanes = this.panes.filter((entry) => entry.id !== paneId);
-      this.panes = remainingPanes;
+      const paneMap = new Map(this.panes.filter((entry) => entry.id !== paneId).map((entry) => [entry.id, entry]));
+      const nextTree = removeLeafFromTree(this.layoutTree, paneId);
+      this.syncTreeAndPanes(nextTree, paneMap);
+      this.paneOrientation = getRootOrientation(this.layoutTree, this.paneOrientation);
+
       if (this.activePaneId === paneId) {
-        const nextPaneIdx = Math.min(paneIndex, remainingPanes.length - 1);
-        this.activePaneId = remainingPanes[nextPaneIdx]?.id ?? null;
+        this.activePaneId = this.panes[Math.min(paneIndex, this.panes.length - 1)]?.id ?? null;
       }
       return;
     }
 
-    let nextActiveTabId = pane.activeTabId;
-    if (pane.activeTabId === tabId) {
-      if (remainingTabs.length === 0) {
-        nextActiveTabId = null;
-      } else {
-        nextActiveTabId = remainingTabs[Math.min(tabIndex, remainingTabs.length - 1)].id;
-      }
-    }
+    const nextActiveTabId =
+      pane.activeTabId === tabId
+        ? remainingTabs.length === 0
+          ? null
+          : remainingTabs[Math.min(tabIndex, remainingTabs.length - 1)].id
+        : pane.activeTabId;
 
     this.panes = this.panes.map((entry) =>
       entry.id === paneId ? { ...entry, tabs: remainingTabs, activeTabId: nextActiveTabId } : entry,
@@ -747,11 +681,10 @@ export class WorkspaceStore {
   moveTabToPane(fromPaneId: string, tabId: string, toPaneId: string, toIndex?: number): void {
     if (fromPaneId === toPaneId) return;
 
-    const sourceIndex = this.panes.findIndex((pane) => pane.id === fromPaneId);
+    const sourcePane = this.panes.find((pane) => pane.id === fromPaneId);
     const destPane = this.panes.find((pane) => pane.id === toPaneId);
-    if (sourceIndex === -1 || !destPane) return;
+    if (!sourcePane || !destPane) return;
 
-    const sourcePane = this.panes[sourceIndex];
     const tabIndex = sourcePane.tabs.findIndex((tab) => tab.id === tabId);
     if (tabIndex === -1) return;
 
@@ -763,28 +696,133 @@ export class WorkspaceStore {
       toIndex !== undefined ? Math.max(0, Math.min(destTabs.length, Math.trunc(toIndex))) : destTabs.length;
     destTabs.splice(insertAt, 0, movedTab);
 
-    let nextPanes = this.panes.map((pane) => {
+    const paneMap = new Map<string, EditorPaneState>();
+    for (const pane of this.panes) {
       if (pane.id === fromPaneId) {
         const nextSourceActive =
           pane.activeTabId === tabId
             ? (remainingSourceTabs[Math.min(tabIndex, remainingSourceTabs.length - 1)]?.id ?? null)
             : pane.activeTabId;
-        return { ...pane, tabs: remainingSourceTabs, activeTabId: nextSourceActive };
+        paneMap.set(pane.id, { ...pane, tabs: remainingSourceTabs, activeTabId: nextSourceActive });
+      } else if (pane.id === toPaneId) {
+        paneMap.set(pane.id, { ...pane, tabs: destTabs, activeTabId: movedTab.id });
+      } else {
+        paneMap.set(pane.id, pane);
       }
-
-      if (pane.id === toPaneId) {
-        return { ...pane, tabs: destTabs, activeTabId: movedTab.id };
-      }
-
-      return pane;
-    });
-
-    if (remainingSourceTabs.length === 0 && nextPanes.length > 1) {
-      nextPanes = nextPanes.filter((pane) => pane.id !== fromPaneId);
     }
 
-    this.panes = nextPanes;
+    let nextTree = this.layoutTree;
+    if (remainingSourceTabs.length === 0 && this.panes.length > 1) {
+      paneMap.delete(fromPaneId);
+      nextTree = removeLeafFromTree(nextTree, fromPaneId);
+    }
+
+    this.syncTreeAndPanes(nextTree, paneMap);
+    this.paneOrientation = getRootOrientation(this.layoutTree, this.paneOrientation);
     this.activePaneId = toPaneId;
+  }
+
+  dockTabToPane(fromPaneId: string, tabId: string, targetPaneId: string, direction: DropZoneDirection): void {
+    if (direction === 'center') {
+      if (fromPaneId === targetPaneId) {
+        this.selectTab(fromPaneId, tabId);
+      } else {
+        this.moveTabToPane(fromPaneId, tabId, targetPaneId);
+      }
+      return;
+    }
+
+    const sourcePane = this.panes.find((pane) => pane.id === fromPaneId);
+    const targetPane = this.panes.find((pane) => pane.id === targetPaneId);
+    if (!sourcePane || !targetPane) return;
+
+    const tabIndex = sourcePane.tabs.findIndex((tab) => tab.id === tabId);
+    if (tabIndex === -1) return;
+    if (fromPaneId === targetPaneId && sourcePane.tabs.length <= 1) return;
+
+    const willPruneSource = sourcePane.tabs.length === 1;
+    if (!willPruneSource && this.panes.length >= MAX_EDITOR_PANES) {
+      if (fromPaneId !== targetPaneId) {
+        this.moveTabToPane(fromPaneId, tabId, targetPaneId);
+      }
+      return;
+    }
+
+    const movedTab = sourcePane.tabs[tabIndex];
+    const remainingSourceTabs = sourcePane.tabs.filter((tab) => tab.id !== tabId);
+    const nextSourceActive =
+      sourcePane.activeTabId === tabId
+        ? (remainingSourceTabs[Math.min(tabIndex, remainingSourceTabs.length - 1)]?.id ?? null)
+        : sourcePane.activeTabId;
+
+    const newPane: EditorPaneState = { id: this.createId('pane'), tabs: [movedTab], activeTabId: movedTab.id };
+    const orientation: PaneOrientation = direction === 'left' || direction === 'right' ? 'horizontal' : 'vertical';
+    const position: 'before' | 'after' = direction === 'left' || direction === 'top' ? 'before' : 'after';
+
+    const baseTree = this.layoutTree ?? createLeafNode(targetPaneId);
+    let nextTree: LayoutNode | null = splitLeafInTree(
+      baseTree,
+      targetPaneId,
+      newPane.id,
+      orientation,
+      position,
+      this.createId('split'),
+    );
+
+    const paneMap = new Map(this.panes.map((pane) => [pane.id, pane]));
+    paneMap.set(newPane.id, newPane);
+
+    if (willPruneSource) {
+      paneMap.delete(fromPaneId);
+      nextTree = removeLeafFromTree(nextTree, fromPaneId);
+    } else {
+      paneMap.set(fromPaneId, { ...sourcePane, tabs: remainingSourceTabs, activeTabId: nextSourceActive });
+    }
+
+    this.syncTreeAndPanes(nextTree, paneMap);
+    this.paneOrientation = getRootOrientation(this.layoutTree, orientation);
+    this.activePaneId = newPane.id;
+  }
+
+  resizeSplit(splitId: string, ratio: number): void {
+    if (this.layoutTree === null) return;
+    const nextTree = updateSplitRatio(this.layoutTree, splitId, ratio);
+    if (nextTree !== this.layoutTree) {
+      this.layoutTree = nextTree;
+    }
+  }
+
+  equalizeLayout(): void {
+    if (this.layoutTree === null) return;
+    this.layoutTree = equalizeSplitRatios(this.layoutTree);
+  }
+
+  setSinglePaneLayout(): void {
+    if (this.panes.length <= 1) return;
+
+    const anchorPane = this.activePane ?? this.panes[0];
+    const allTabs = this.panes.flatMap((pane) => pane.tabs);
+    const activeTabStillExists = allTabs.some((tab) => tab.id === anchorPane.activeTabId);
+    const mergedPane: EditorPaneState = {
+      id: anchorPane.id,
+      tabs: allTabs,
+      activeTabId: activeTabStillExists ? anchorPane.activeTabId : (allTabs[0]?.id ?? null),
+    };
+
+    this.layoutTree = createLeafNode(mergedPane.id);
+    this.panes = [mergedPane];
+    this.activePaneId = mergedPane.id;
+  }
+
+  applyLayoutOrientation(orientation: PaneOrientation): void {
+    if (this.panes.length === 1 && this.activePane !== null) {
+      this.splitPane(this.activePane.id, orientation);
+      return;
+    }
+
+    if (this.panes.length > 1) {
+      this.setPaneOrientation(orientation);
+    }
   }
 
   updateGraphTab(paneId: string, tabId: string, patch: Partial<Omit<GraphTab, 'id' | 'kind'>>): void {
@@ -805,9 +843,7 @@ export class WorkspaceStore {
       return {
         ...pane,
         tabs: pane.tabs.map((tab) => {
-          if (tab.id !== tabId || tab.kind !== 'graph') return tab;
-          if (tab.datasetIds[0] === datasetId) return tab;
-
+          if (tab.id !== tabId || tab.kind !== 'graph' || tab.datasetIds[0] === datasetId) return tab;
           const exists = tab.datasetIds.includes(datasetId);
           const nextDatasetIds = exists
             ? tab.datasetIds.filter((id) => id !== datasetId)
@@ -852,108 +888,23 @@ export class WorkspaceStore {
   }
 
   buildSharePayload(options: BuildShareOptions = {}): ShareEncodeResult {
-    const selectedDatasets =
-      options.datasetIds && options.datasetIds.length > 0
-        ? this.datasets.filter((dataset) => options.datasetIds!.includes(dataset.id))
-        : this.datasets;
-
-    const indexById = new Map<string, number>();
-    selectedDatasets.forEach((dataset, index) => {
-      indexById.set(dataset.id, index);
-    });
-
-    const windowOnly = options.windowOnly === true;
-    const sliceStart = windowOnly ? this.windowStart : 0;
-    const sliceEndExclusive = windowOnly ? this.windowEnd + 1 : this.frameCount;
-    const startFrameOffset = windowOnly ? this.startFrameOffset + this.windowStart : this.startFrameOffset;
-
-    const encodeDatasets: ShareEncodeDatasetInput[] = selectedDatasets.map((dataset) => ({
-      name: dataset.name,
-      metric: dataset.metric,
-      qnormExp: dataset.qnormExp,
-      primary: windowOnly ? dataset.primary.subarray(sliceStart, sliceEndExclusive) : dataset.primary,
-      qnorm:
-        dataset.qnorm !== null
-          ? windowOnly
-            ? dataset.qnorm.subarray(sliceStart, sliceEndExclusive)
-            : dataset.qnorm
-          : null,
-      infNorm:
-        dataset.infNorm !== null
-          ? windowOnly
-            ? dataset.infNorm.subarray(sliceStart, sliceEndExclusive)
-            : dataset.infNorm
-          : null,
-    }));
-
-    let layout: ShareWorkspaceLayout | undefined;
-    if (options.includeLayout !== false && this.panes.length > 0) {
-      const sharePanes: ShareLayoutPane[] = [];
-
-      for (const pane of this.panes) {
-        const survivingTabs: ShareEditorTab[] = [];
-        let activeTabIndex = 0;
-
-        for (const tab of pane.tabs) {
-          if (tab.kind === 'graph') {
-            const indices = tab.datasetIds
-              .map((id) => indexById.get(id))
-              .filter((idx): idx is number => idx !== undefined);
-
-            if (indices.length > 0) {
-              if (tab.id === pane.activeTabId) {
-                activeTabIndex = survivingTabs.length;
-              }
-              survivingTabs.push({
-                kind: 'graph',
-                title: tab.title,
-                datasetIndices: indices,
-                settings: buildShareGraphSettings(tab),
-              });
-            }
-          } else {
-            const datasetIndex = indexById.get(tab.datasetId);
-            if (datasetIndex !== undefined) {
-              if (tab.id === pane.activeTabId) {
-                activeTabIndex = survivingTabs.length;
-              }
-              survivingTabs.push({
-                kind: 'analytics',
-                title: tab.title,
-                datasetIndex,
-              });
-            }
-          }
-        }
-
-        if (survivingTabs.length > 0) {
-          sharePanes.push({
-            activeTabIndex,
-            tabs: survivingTabs,
-          });
-        }
-      }
-
-      if (sharePanes.length > 0) {
-        layout = {
-          orientation: this.paneOrientation,
-          panes: sharePanes,
-        };
-      }
-    }
-
-    return encodeSharePayload({
-      precision: options.precision,
-      startFrameOffset,
+    const request = buildShareEncodeRequest({
+      datasets: this.datasets,
+      panes: this.panes,
+      layoutTree: this.layoutTree,
+      paneOrientation: this.paneOrientation,
+      frameCount: this.frameCount,
+      startFrameOffset: this.startFrameOffset,
+      windowStart: this.windowStart,
+      windowEnd: this.windowEnd,
       fps: this.fps,
-      datasets: encodeDatasets,
-      layout,
+      options,
     });
+    return encodeSharePayload(request);
   }
 
   hydrateFromEncodedShare(encoded: string): ShareDecodeResult {
     const decoded = decodeSharePayload(encoded);
-
     if (decoded.datasets.length === 0) {
       throw new Error('Shared payload contains no datasets.');
     }
@@ -971,70 +922,14 @@ export class WorkspaceStore {
       this.buildDataset(parsed, DEFAULT_OUTLIER_SIGMA, decoded.startFrameOffset, index),
     );
 
-    const hydratedPanes: EditorPaneState[] = [];
-    let nextOrientation: PaneOrientation = 'horizontal';
-
-    if (decoded.layout && decoded.layout.panes.length > 0) {
-      nextOrientation = decoded.layout.orientation;
-
-      for (const sharePane of decoded.layout.panes) {
-        const tabs: EditorTab[] = [];
-
-        for (const shareTab of sharePane.tabs) {
-          if (shareTab.kind === 'graph') {
-            const resolved = shareTab.datasetIndices
-              .map((index) => hydratedDatasets[index])
-              .filter((entry): entry is WorkspaceDataset => entry !== undefined);
-
-            if (resolved.length > 0) {
-              const settings = shareTab.settings ?? null;
-              if (settings && Number.isFinite(settings.outlierSigma) && settings.outlierSigma > 0) {
-                for (const dataset of resolved) {
-                  if (dataset.outlierSigma !== settings.outlierSigma) {
-                    const rawReport = analyzeSeries(dataset.primary, {
-                      metric: dataset.metric,
-                      qnorm: dataset.qnorm,
-                      infNorm: dataset.infNorm,
-                      qnormExp: dataset.qnormExp,
-                      outlierSigma: settings.outlierSigma,
-                    });
-                    dataset.outlierSigma = settings.outlierSigma;
-                    dataset.report = offsetReportFrames(rawReport, decoded.startFrameOffset);
-                  }
-                }
-              }
-
-              const [primary, ...overlays] = resolved;
-              const overlayIds = overlays.map((entry) => entry.id);
-              tabs.push(this.buildGraphTab(primary, overlayIds, shareTab.title, settings));
-            }
-          } else {
-            const dataset = hydratedDatasets[shareTab.datasetIndex];
-            if (dataset) {
-              tabs.push(this.buildAnalyticsTab(dataset, shareTab.title));
-            }
-          }
-        }
-
-        if (tabs.length > 0) {
-          const activeIndex = clampIndex(sharePane.activeTabIndex, tabs.length);
-          hydratedPanes.push({
-            id: this.createId('pane'),
-            tabs,
-            activeTabId: tabs[activeIndex]?.id ?? tabs[0].id,
-          });
-        }
-      }
-    }
-
-    if (hydratedPanes.length === 0) {
-      const defaultTabs = hydratedDatasets.map((dataset) => this.buildGraphTab(dataset));
-      hydratedPanes.push({
-        id: this.createId('pane'),
-        tabs: defaultTabs,
-        activeTabId: defaultTabs[0]?.id ?? null,
-      });
-    }
+    const { panes: hydratedPanes, orientation: nextOrientation } = hydrateSharePanes({
+      decodedLayout: decoded.layout,
+      datasets: hydratedDatasets,
+      startFrameOffset: decoded.startFrameOffset,
+      createPaneId: () => this.createId('pane'),
+      buildGraphTab: (dataset, extraIds, title, settings) => this.buildGraphTab(dataset, extraIds, title, settings),
+      buildAnalyticsTab: (dataset, title) => this.buildAnalyticsTab(dataset, title),
+    });
 
     this.colorCursor = hydratedDatasets.length;
     this.startFrameOffset = decoded.startFrameOffset;
@@ -1042,6 +937,11 @@ export class WorkspaceStore {
     this.datasets = hydratedDatasets;
     this.paneOrientation = nextOrientation;
     this.panes = hydratedPanes;
+    this.layoutTree = buildBalancedSplitTree(
+      hydratedPanes.map((pane) => pane.id),
+      nextOrientation,
+      () => this.createId('split'),
+    );
     this.activePaneId = hydratedPanes[0]?.id ?? null;
     this.windowStart = 0;
     this.windowEnd = Math.max(expectedFrameCount - 1, 0);
@@ -1058,9 +958,7 @@ export class WorkspaceStore {
 
   hydrateFromUrl(hash?: string, search?: string): boolean {
     const payload = extractSharePayloadFromUrl(hash, search);
-    if (payload === null) {
-      return false;
-    }
+    if (payload === null) return false;
 
     try {
       this.hydrateFromEncodedShare(payload);
