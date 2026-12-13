@@ -35,7 +35,6 @@ export interface TimelineOptionInput {
   fps: number | null;
   tokens: ChartTokens;
   frameOffset?: number;
-  useGlobalWindow?: boolean;
   visibleStart?: number;
   visibleEnd?: number;
   decimate?: DecimateFn;
@@ -43,7 +42,6 @@ export interface TimelineOptionInput {
   outliers?: OutlierPoint[];
   sceneShifts?: SceneShift[];
   outlierMode?: OutlierDisplayMode;
-  showOutliers?: boolean;
   showShifts?: boolean;
   showReferenceBands?: boolean;
   hiddenSeriesIds?: ReadonlySet<string>;
@@ -77,6 +75,7 @@ interface TooltipParam {
   seriesName?: string;
   seriesType?: string;
   color?: string;
+  axisValue?: number | string;
   value?: [number, number | null] | number;
 }
 
@@ -401,42 +400,6 @@ function buildSceneShiftMarkLine(shifts: SceneShift[], tokens: ChartTokens): Rec
   };
 }
 
-export function buildTimelineZoomOption(tokens: ChartTokens): EChartsCoreOption {
-  return {
-    dataZoom: [
-      {
-        type: 'inside',
-        xAxisIndex: 0,
-        filterMode: 'none',
-      },
-      {
-        type: 'slider',
-        xAxisIndex: 0,
-        filterMode: 'none',
-        height: 18,
-        bottom: 8,
-        left: 56,
-        right: 16,
-        showDetail: false,
-        borderColor: tokens.ruleStrong,
-        fillerColor: 'rgba(167, 139, 250, 0.14)',
-        handleStyle: {
-          color: tokens.accent,
-          borderColor: tokens.accent,
-        },
-        dataBackground: {
-          lineStyle: { color: tokens.hint, opacity: 0.4 },
-          areaStyle: { color: tokens.hint, opacity: 0.12 },
-        },
-        selectedDataBackground: {
-          lineStyle: { color: tokens.accent, opacity: 0.7 },
-          areaStyle: { color: tokens.accent, opacity: 0.2 },
-        },
-      },
-    ],
-  };
-}
-
 export function buildTimelineOption(input: TimelineOptionInput): EChartsCoreOption {
   const {
     metric,
@@ -446,15 +409,13 @@ export function buildTimelineOption(input: TimelineOptionInput): EChartsCoreOpti
     fps,
     tokens,
     frameOffset = 0,
-    useGlobalWindow = false,
     visibleStart,
     visibleEnd,
     decimate,
     decimatePruned,
     outliers = [],
     sceneShifts = [],
-    outlierMode,
-    showOutliers = false,
+    outlierMode = 'raw',
     showShifts = false,
     showReferenceBands = false,
     hiddenSeriesIds,
@@ -462,12 +423,8 @@ export function buildTimelineOption(input: TimelineOptionInput): EChartsCoreOpti
 
   const decimals = metricDecimals(metric);
   const [clampedStart, clampedEnd] = clampFrameWindow(frameCount, visibleStart, visibleEnd);
-  const axisMin = useGlobalWindow ? frameOffset + clampedStart : frameOffset;
-  const axisMax = useGlobalWindow
-    ? Math.max(frameOffset + clampedEnd, axisMin + 1)
-    : Math.max(frameOffset + frameCount - 1, frameOffset + 1);
-  const gridBottom = useGlobalWindow ? 26 : 52;
-  const effectiveOutlierMode: OutlierDisplayMode = outlierMode ?? (showOutliers ? 'markers' : 'raw');
+  const axisMin = frameOffset + clampedStart;
+  const axisMax = Math.max(frameOffset + clampedEnd, axisMin + 1);
   const axisText = { color: tokens.muted, fontFamily: DATA_FONT, fontSize: 10 };
   const dashedPointerLine = { color: tokens.muted, width: 1, type: 'dashed' as const };
   const visibleSeries = series.filter((entry) => !hiddenSeriesIds?.has(entry.id));
@@ -489,7 +446,7 @@ export function buildTimelineOption(input: TimelineOptionInput): EChartsCoreOpti
     });
   } else {
     visibleSeries.forEach((entry, index) => {
-      const prunedFrames = effectiveOutlierMode === 'prune' ? entry.prunedLocalFrames : undefined;
+      const prunedFrames = outlierMode === 'prune' ? entry.prunedLocalFrames : undefined;
       const points = buildSeriesPoints(
         entry.values,
         visibleStart,
@@ -522,7 +479,7 @@ export function buildTimelineOption(input: TimelineOptionInput): EChartsCoreOpti
     });
   }
 
-  if (effectiveOutlierMode === 'markers' && outliers.length > 0) {
+  if (outlierMode === 'markers' && outliers.length > 0) {
     const visibleOutliers = outliers.filter((point) => point.frame >= axisMin && point.frame <= axisMax);
     const badOutliers = visibleOutliers.filter((point) => point.kind === 'bad');
     const goodOutliers = visibleOutliers.filter((point) => point.kind === 'good');
@@ -572,7 +529,7 @@ export function buildTimelineOption(input: TimelineOptionInput): EChartsCoreOpti
       left: 56,
       right: 16,
       top: 14,
-      bottom: gridBottom,
+      bottom: 26,
     },
     axisPointer: {
       type: 'line',
@@ -597,11 +554,44 @@ export function buildTimelineOption(input: TimelineOptionInput): EChartsCoreOpti
         const list = Array.isArray(rawParams) ? rawParams : [rawParams];
         const lineParams = list.filter((item) => item.seriesType === 'line' && Array.isArray(item.value));
         const activeParams = lineParams.length > 0 ? lineParams : list.filter((item) => Array.isArray(item.value));
+
+        let rawFrame: number | null = null;
+        if (activeParams.length > 0) {
+          const firstValue = activeParams[0].value as [number, number | null];
+          if (Number.isFinite(firstValue[0])) {
+            rawFrame = firstValue[0];
+          }
+        } else {
+          for (const item of list) {
+            const candidate = typeof item.axisValue === 'number' ? item.axisValue : Number(item.axisValue);
+            if (Number.isFinite(candidate)) {
+              rawFrame = candidate;
+              break;
+            }
+          }
+        }
+
+        if (rawFrame === null) return '';
+
+        const frame = Math.round(rawFrame);
+        const localFrame = frame - frameOffset;
+
+        if (visibleSeries.length > 0) {
+          const rows = visibleSeries.map((entry) => {
+            const sample = localFrame >= 0 && localFrame < entry.values.length ? entry.values[localFrame] : Number.NaN;
+            return {
+              label: entry.label,
+              color: entry.color,
+              value: Number.isFinite(sample) ? sample : null,
+            };
+          });
+
+          return formatTimelineTooltip(frame, rows, metric, fps);
+        }
+
         if (activeParams.length === 0) return '';
 
-        const firstValue = activeParams[0].value as [number, number | null];
-        const frame = firstValue[0];
-        const rows = activeParams.map((item) => {
+        const fallbackRows = activeParams.map((item) => {
           const tuple = item.value as [number, number | null];
           return {
             label: item.seriesName ?? '',
@@ -610,7 +600,7 @@ export function buildTimelineOption(input: TimelineOptionInput): EChartsCoreOpti
           };
         });
 
-        return formatTimelineTooltip(frame, rows, metric, fps);
+        return formatTimelineTooltip(frame, fallbackRows, metric, fps);
       },
     },
     xAxis: {

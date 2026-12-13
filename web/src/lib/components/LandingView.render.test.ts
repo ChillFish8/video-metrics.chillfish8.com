@@ -159,7 +159,6 @@ describe('HeaderBar', () => {
 
   it('renders dataset controls, callbacks, and shareSlot in dashboard mode', () => {
     const onFpsChange = vi.fn();
-    const onToggleSyncZoom = vi.fn();
     const onToggleDrawer = vi.fn();
     const shareSlot = createRawSnippet(() => ({
       render: () => '<button data-share-trigger>Share Link</button>',
@@ -169,10 +168,8 @@ describe('HeaderBar', () => {
       mode: 'dashboard',
       datasetCount: 3,
       fps: 24,
-      syncZoom: true,
       drawerOpen: false,
       onFpsChange,
-      onToggleSyncZoom,
       onToggleDrawer,
       shareSlot,
     });
@@ -199,13 +196,11 @@ describe('HeaderBar', () => {
     const syncButton = buttons.find((button) => button.textContent?.includes('Sync Zoom'));
     const drawerButton = buttons.find((button) => button.textContent?.includes('Datasets'));
 
-    expect(syncButton?.getAttribute('aria-pressed')).toBe('true');
+    expect(syncButton).toBeUndefined();
     expect(drawerButton?.getAttribute('aria-pressed')).toBe('false');
 
-    syncButton?.click();
     drawerButton?.click();
 
-    expect(onToggleSyncZoom).toHaveBeenCalledTimes(1);
     expect(onToggleDrawer).toHaveBeenCalledTimes(1);
   });
 });

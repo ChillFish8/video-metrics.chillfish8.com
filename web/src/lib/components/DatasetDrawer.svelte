@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { Check, Pencil, Plus, Trash2, X } from '@lucide/svelte';
+  import { BarChart3, Check, LineChart, Pencil, Trash2, X } from '@lucide/svelte';
 
   import { formatScore, metricShortLabel } from '../metricScale';
   import type { WorkspaceDataset } from '../store/workspace.svelte';
@@ -16,7 +16,8 @@
     onClose,
     onRenameDataset,
     onSetMetric,
-    onAddTile,
+    onOpenGraphTab,
+    onOpenAnalyticsTab,
     onRemoveDataset,
     onClearAll,
   }: {
@@ -25,7 +26,8 @@
     onClose: () => void;
     onRenameDataset: (datasetId: string, name: string) => void;
     onSetMetric: (datasetId: string, metric: MetricKind) => void;
-    onAddTile: (datasetId: string) => void;
+    onOpenGraphTab: (datasetId: string) => void;
+    onOpenAnalyticsTab: (datasetId: string) => void;
     onRemoveDataset: (datasetId: string) => void;
     onClearAll: () => void;
   } = $props();
@@ -57,7 +59,15 @@
       editingId = null;
     }
   }
+
+  function handleWindowKeydown(event: KeyboardEvent): void {
+    if (open && editingId === null && event.key === 'Escape') {
+      onClose();
+    }
+  }
 </script>
+
+<svelte:window onkeydown={handleWindowKeydown} />
 
 {#if open}
   <div class="fixed inset-0 z-40 flex justify-end">
@@ -126,9 +136,9 @@
                     type="button"
                     aria-pressed={active}
                     onclick={() => onSetMetric(dataset.id, kind)}
-                    class="h-6 rounded px-1.5 font-mono text-[10px] font-medium transition-colors {active
-                      ? 'bg-raised text-accent'
-                      : 'text-muted hover:text-fg'}"
+                    class="h-6 rounded border px-1.5 font-mono text-[10px] font-medium transition-colors {active
+                      ? 'border-rule-strong bg-raised text-fg'
+                      : 'border-transparent text-muted hover:text-fg'}"
                   >
                     {metricShortLabel(kind)}
                   </button>
@@ -136,7 +146,12 @@
               </div>
 
               <div class="ml-auto flex items-center gap-1">
-                <Button variant="outline" size="sm" icon={Plus} onclick={() => onAddTile(dataset.id)}>Tile</Button>
+                <Button variant="outline" size="sm" icon={LineChart} onclick={() => onOpenGraphTab(dataset.id)}>
+                  Graph
+                </Button>
+                <Button variant="outline" size="sm" icon={BarChart3} onclick={() => onOpenAnalyticsTab(dataset.id)}>
+                  Analytics
+                </Button>
                 <IconButton
                   label="Remove {dataset.name}"
                   icon={Trash2}

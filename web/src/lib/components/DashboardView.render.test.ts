@@ -10,6 +10,7 @@ const chartMocks = vi.hoisted(() => {
     group: string;
     setOption: ReturnType<typeof vi.fn>;
     getOption: ReturnType<typeof vi.fn>;
+    convertFromPixel: ReturnType<typeof vi.fn>;
     dispatchAction: ReturnType<typeof vi.fn>;
     getWidth: ReturnType<typeof vi.fn>;
     getHeight: ReturnType<typeof vi.fn>;
@@ -20,7 +21,9 @@ const chartMocks = vi.hoisted(() => {
     dispose: ReturnType<typeof vi.fn>;
   }> = [];
 
-  return { instances };
+  const connect = vi.fn();
+
+  return { instances, connect };
 });
 
 vi.mock('../echarts', async (importOriginal) => {
@@ -34,10 +37,11 @@ vi.mock('../echarts', async (importOriginal) => {
         const instance = {
           group: '',
           setOption: vi.fn(),
-          getOption: vi.fn(() => ({ dataZoom: [{ start: 0, end: 100 }] })),
+          getOption: vi.fn(() => ({})),
+          convertFromPixel: vi.fn((_finder: unknown, px: number) => px),
           dispatchAction: vi.fn(),
           getWidth: vi.fn(() => 640),
-          getHeight: vi.fn(() => 280),
+          getHeight: vi.fn(() => 340),
           getDataURL: vi.fn(() => 'data:image/png;base64,iVBORw0KGgo='),
           on: vi.fn(),
           off: vi.fn(),
@@ -47,7 +51,7 @@ vi.mock('../echarts', async (importOriginal) => {
         chartMocks.instances.push(instance);
         return instance;
       }),
-      connect: vi.fn(),
+      connect: chartMocks.connect,
     },
   };
 });
@@ -67,8 +71,11 @@ vi.mock('../exportChart', async (importOriginal) => {
 });
 
 import App from '../../App.svelte';
+import { GLOBAL_CHART_SYNC_GROUP } from '../echarts';
 import { WorkspaceStore } from '../store/workspace.svelte';
-import { initWasmFromBytes } from '../wasm/client';
+import type { GraphTab } from '../types';
+import { buildShareFragment, extractSharePayloadFromUrl } from '../urlShare';
+import { decodeSharePayload, initWasmFromBytes } from '../wasm/client';
 import DashboardView from './DashboardView.svelte';
 
 const currentDir = dirname(fileURLToPath(import.meta.url));
@@ -91,6 +98,15 @@ function render<Props extends Record<string, unknown>>(ComponentType: Component<
   return target;
 }
 
+function makeNoisyRows(length: number): number[][] {
+  let seed = 0x12345678;
+  const nextRand = (): number => {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    return seed / 0xffffffff;
+  };
+  return Array.from({ length }, () => [Number((20 + nextRand() * 75).toFixed(2))]);
+}
+
 beforeAll(() => {
   if (typeof globalThis.ResizeObserver === 'undefined') {
     globalThis.ResizeObserver = MockResizeObserver as unknown as typeof ResizeObserver;
@@ -109,229 +125,244 @@ afterEach(() => {
   }
   document.body.innerHTML = '';
   chartMocks.instances.length = 0;
+  chartMocks.connect.mockClear();
   exportMocks.copyChartCardToClipboard.mockClear();
   exportMocks.downloadChartCardPng.mockClear();
   window.history.replaceState(null, '', '/');
 });
 
-describe('DashboardView', () => {
-  it('supports tab creation, renaming, switching, reordering, and closing', () => {
+describe('DashboardView integration', () => {
+  it('mounts GlobalTimelineBar, syncs charts with dashed crosshair, and updates window via inputs and reset', () => {
     const store = new WorkspaceStore();
     store.loadDemoDatasets();
 
     const container = render(DashboardView, { store, onAddFiles: vi.fn() });
 
-    const newTabButton = container.querySelector('button[aria-label="New tab"]') as HTMLButtonElement | null;
-    expect(newTabButton).not.toBeNull();
-    newTabButton?.click();
+    expect(container.querySelector('[data-global-timeline]')).not.toBeNull();
+    expect(container.querySelector('[data-compact-stats]')).not.toBeNull();
+    expect(container.querySelectorAll('[data-stat-tile]')).toHaveLength(0);
+    expect(chartMocks.connect).toHaveBeenCalledWith(GLOBAL_CHART_SYNC_GROUP);
+
+    const lastCall = chartMocks.instances[0]?.setOption.mock.calls.at(-1)?.[0] as {
+      axisPointer?: { lineStyle?: { type?: string } };
+      xAxis?: { min?: number; max?: number };
+    };
+    expect(lastCall?.axisPointer?.lineStyle?.type).toBe('dashed');
+    expect(lastCall?.xAxis?.min).toBe(0);
+    expect(lastCall?.xAxis?.max).toBe(479);
+
+    // Update global window via start/end inputs.
+    const startInput = container.querySelector('[data-window-start-input]') as HTMLInputElement;
+    const endInput = container.querySelector('[data-window-end-input]') as HTMLInputElement;
+    startInput.value = '50';
+    startInput.dispatchEvent(new Event('input', { bubbles: true }));
+    startInput.dispatchEvent(new Event('change', { bubbles: true }));
+    endInput.value = '150';
+    endInput.dispatchEvent(new Event('input', { bubbles: true }));
+    endInput.dispatchEvent(new Event('change', { bubbles: true }));
     flushSync();
 
-    expect(store.tabs).toHaveLength(2);
-    expect(store.activeTab?.title).toBe('Tab 2');
+    expect(store.windowStart).toBe(50);
+    expect(store.windowEnd).toBe(150);
 
-    // Inline rename active tab.
-    const renameButton = container.querySelector('button[aria-label="Rename tab Tab 2"]') as HTMLButtonElement | null;
-    expect(renameButton).not.toBeNull();
-    renameButton?.click();
+    const zoomedCall = chartMocks.instances[0]?.setOption.mock.calls.at(-1)?.[0] as {
+      xAxis?: { min?: number; max?: number };
+    };
+    expect(zoomedCall?.xAxis?.min).toBe(50);
+    expect(zoomedCall?.xAxis?.max).toBe(150);
+
+    // Reset global window.
+    const resetButton = container.querySelector('[data-window-reset]') as HTMLButtonElement;
+    expect(resetButton.disabled).toBe(false);
+    resetButton.click();
     flushSync();
 
-    const renameInput = container.querySelector('input[aria-label="Rename tab"]') as HTMLInputElement | null;
-    expect(renameInput).not.toBeNull();
-    if (renameInput) {
-      renameInput.value = 'Comparison';
-      renameInput.dispatchEvent(new Event('input', { bubbles: true }));
-      renameInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
-      flushSync();
-    }
-
-    expect(store.tabs[1].title).toBe('Comparison');
-
-    // Reorder active tab left via Alt+ArrowLeft.
-    const tabButtons = Array.from(container.querySelectorAll('[role="tab"]')) as HTMLButtonElement[];
-    expect(tabButtons).toHaveLength(2);
-    tabButtons[1].dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', altKey: true, bubbles: true }));
-    flushSync();
-    expect(store.tabs.map((tab) => tab.title)).toEqual(['Comparison', 'Overview']);
-
-    // Switch to Overview tab.
-    const updatedTabs = Array.from(container.querySelectorAll('[role="tab"]')) as HTMLButtonElement[];
-    updatedTabs[1].click();
-    flushSync();
-    expect(store.activeTab?.title).toBe('Overview');
-
-    // Close Overview tab.
-    const closeButton = container.querySelector('button[aria-label="Close tab Overview"]') as HTMLButtonElement | null;
-    expect(closeButton).not.toBeNull();
-    closeButton?.click();
-    flushSync();
-
-    expect(store.tabs).toHaveLength(1);
-    expect(store.tabs[0].title).toBe('Comparison');
+    expect(store.windowStart).toBe(0);
+    expect(store.windowEnd).toBe(479);
   });
 
-  it('renders metric override, Butteraugli norm toggles, overlays, analytics cadence & worst-frame zoom, and PNG export', async () => {
+  it('supports editor-pane Graph/Analytics tabs, splitting, orientation toggle, Overlays, and Chart Settings prune mode', async () => {
     const store = new WorkspaceStore();
     store.loadDemoDatasets();
 
     const container = render(DashboardView, { store, onAddFiles: vi.fn() });
-    const tiles = Array.from(container.querySelectorAll('[data-metric-tile]'));
-    expect(tiles).toHaveLength(2);
 
-    const ssimuTile = tiles[0];
-    const butterTile = tiles[1];
-
-    // Metric override on first tile: SSIMU2 -> CVVDP -> SSIMU2.
-    const cvvdpSwitch = ssimuTile.querySelector('[data-metric-switch="cvvdp"]') as HTMLButtonElement | null;
-    expect(cvvdpSwitch).not.toBeNull();
-    cvvdpSwitch?.click();
+    // Open Overlays dropdown, toggle second dataset on, close with Escape.
+    const overlaysTrigger = container.querySelector('[data-dataset-overlays-trigger]') as HTMLButtonElement;
+    overlaysTrigger.click();
     flushSync();
-    expect(store.datasets[0].metric).toBe('cvvdp');
-    expect(cvvdpSwitch?.getAttribute('aria-pressed')).toBe('true');
 
-    const ssimuSwitch = ssimuTile.querySelector('[data-metric-switch="ssimu2"]') as HTMLButtonElement | null;
-    ssimuSwitch?.click();
-    flushSync();
-    expect(store.datasets[0].metric).toBe('ssimu2');
-
-    // Butteraugli norm toggles on second tile.
-    const qnormToggle = butterTile.querySelector('[data-norm-toggle="qnorm"]') as HTMLButtonElement | null;
-    const infToggle = butterTile.querySelector('[data-norm-toggle="inf"]') as HTMLButtonElement | null;
-    expect(qnormToggle?.getAttribute('aria-pressed')).toBe('true');
-    expect(infToggle?.getAttribute('aria-pressed')).toBe('true');
-
-    qnormToggle?.click();
-    flushSync();
-    expect(qnormToggle?.getAttribute('aria-pressed')).toBe('false');
-
-    // Overlay controls popover on first tile.
-    const overlaysTrigger = ssimuTile.querySelector('[data-overlays-trigger]') as HTMLButtonElement | null;
-    overlaysTrigger?.click();
-    flushSync();
-    const overlaysPopover = ssimuTile.querySelector('[data-overlays-popover]');
+    const overlaysPopover = container.querySelector('[data-dataset-overlays-popover]');
     expect(overlaysPopover).not.toBeNull();
 
-    // Add second dataset as overlay on first tile.
-    const overlaySelect = ssimuTile.querySelector(
-      'select[aria-label="Add overlay dataset"]',
-    ) as HTMLSelectElement | null;
-    expect(overlaySelect).not.toBeNull();
-    if (overlaySelect) {
-      overlaySelect.value = store.datasets[1].id;
-      overlaySelect.dispatchEvent(new Event('change', { bubbles: true }));
-      flushSync();
-    }
-    expect(store.activeTab?.tiles[0].datasetIds).toHaveLength(2);
-
-    // Open analytics panel, verify cadence badge and worst-frame zoom interaction.
-    const analyticsToggle = ssimuTile.querySelector('[data-analytics-toggle]') as HTMLButtonElement | null;
-    expect(analyticsToggle).not.toBeNull();
-    analyticsToggle?.click();
+    const checkboxes = Array.from(overlaysPopover!.querySelectorAll('input[type="checkbox"]')) as HTMLInputElement[];
+    expect(checkboxes).toHaveLength(2);
+    checkboxes[1].click();
     flushSync();
 
-    const cadenceBadge = ssimuTile.querySelector('[data-cadence-badge]');
+    const activeGraphTab = store.panes[0].tabs[0] as GraphTab;
+    expect(activeGraphTab.datasetIds).toHaveLength(2);
+
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    flushSync();
+    expect(container.querySelector('[data-dataset-overlays-popover]')).toBeNull();
+
+    // Open Chart Settings popover, switch outlierMode to 'prune', verify no outlier scatter series, close on outside click.
+    const settingsTrigger = container.querySelector('[data-chart-settings-trigger]') as HTMLButtonElement;
+    settingsTrigger.click();
+    flushSync();
+
+    const settingsPopover = container.querySelector('[data-chart-settings-popover]');
+    expect(settingsPopover).not.toBeNull();
+
+    const pruneButton = settingsPopover!.querySelector('[data-outlier-mode="prune"]') as HTMLButtonElement;
+    pruneButton.click();
+    flushSync();
+
+    expect((store.panes[0].tabs[0] as GraphTab).outlierMode).toBe('prune');
+    const prunedOption = chartMocks.instances[0]?.setOption.mock.calls.at(-1)?.[0] as {
+      series?: { id?: string }[];
+    };
+    expect(prunedOption?.series?.some((entry) => entry.id === '__outliers_bad')).toBe(false);
+
+    document.body.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+    flushSync();
+    expect(container.querySelector('[data-chart-settings-popover]')).toBeNull();
+
+    // Split pane side-by-side and toggle orientation to stacked.
+    const splitHorizontal = container.querySelector('[data-split-horizontal]') as HTMLButtonElement;
+    splitHorizontal.click();
+    flushSync();
+
+    expect(store.panes).toHaveLength(2);
+    expect(container.querySelector('[data-pane-grid]')?.getAttribute('data-orientation')).toBe('horizontal');
+
+    const stackedBtn = container.querySelector('[data-pane-orientation="vertical"]') as HTMLButtonElement;
+    stackedBtn.click();
+    flushSync();
+    expect(store.paneOrientation).toBe('vertical');
+    expect(container.querySelector('[data-pane-grid]')?.getAttribute('data-orientation')).toBe('vertical');
+
+    // Open an Analytics tab and click a worst-frame row to zoom the global window.
+    store.openAnalyticsTab(store.datasets[0].id, store.panes[1].id);
+    flushSync();
+
+    const cadenceBadge = container.querySelector('[data-cadence-badge]');
     expect(cadenceBadge?.textContent).toContain('16f cadence');
 
-    const worstRow = ssimuTile.querySelector('[data-worst-span-row]') as HTMLButtonElement | null;
-    expect(worstRow).not.toBeNull();
-    worstRow?.click();
+    const worstRow = container.querySelector('[data-worst-span-row]') as HTMLButtonElement;
+    worstRow.click();
     flushSync();
+    expect(store.isWindowZoomed).toBe(true);
 
-    expect(chartMocks.instances[0].dispatchAction).toHaveBeenCalledWith(
-      expect.objectContaining({
-        type: 'dataZoom',
-        dataZoomIndex: 0,
-      }),
-    );
-
-    // PNG export buttons (Copy PNG + Save PNG).
-    const copyPngButton = ssimuTile.querySelector('button[aria-label="Copy PNG"]') as HTMLButtonElement | null;
-    const savePngButton = ssimuTile.querySelector('button[aria-label="Save PNG"]') as HTMLButtonElement | null;
-    expect(copyPngButton).not.toBeNull();
-    expect(savePngButton).not.toBeNull();
-
-    copyPngButton?.click();
-    savePngButton?.click();
+    // PNG export works.
+    const copyPng = container.querySelector('button[aria-label="Copy PNG"]') as HTMLButtonElement;
+    const savePng = container.querySelector('button[aria-label="Save PNG"]') as HTMLButtonElement;
+    copyPng.click();
+    savePng.click();
     await Promise.resolve();
     await tick();
-
     expect(exportMocks.copyChartCardToClipboard).toHaveBeenCalledTimes(1);
     expect(exportMocks.downloadChartCardPng).toHaveBeenCalledTimes(1);
   });
 
-  it('SharePopover enables Copy Link under 4,096 B and strictly disables it when >= 4,096 B', async () => {
+  it('SharePopover closes on outside click/Escape, blocks 8000f full share, and enables Copy Link with Only selected window', async () => {
     const writeText = vi.fn().mockResolvedValue(undefined);
     Object.defineProperty(navigator, 'clipboard', {
       configurable: true,
       value: { writeText },
     });
 
-    // Case 1: compact dataset well under 4,096 bytes.
-    const smallStore = new WorkspaceStore();
-    smallStore.ingestRawFiles([
-      {
-        filename: 'tiny-ssimu2.json',
-        raw: JSON.stringify(Array.from({ length: 120 }, (_, i) => [84.5 + Math.sin(i / 4)])),
-      },
-    ]);
+    const largeStore = new WorkspaceStore();
+    largeStore.ingestRawFiles([{ filename: 'huge-noisy-ssimu2.json', raw: JSON.stringify(makeNoisyRows(8000)) }]);
+    largeStore.setGlobalWindow(2500, 2699);
 
-    const smallContainer = render(DashboardView, { store: smallStore, onAddFiles: vi.fn() });
-    const smallTrigger = smallContainer.querySelector('[data-share-trigger]') as HTMLButtonElement | null;
-    smallTrigger?.click();
+    const container = render(DashboardView, { store: largeStore, onAddFiles: vi.fn() });
+    const trigger = container.querySelector('[data-share-trigger]') as HTMLButtonElement;
+    trigger.click();
     flushSync();
 
-    const smallGauge = smallContainer.querySelector('[data-share-size-gauge]');
-    expect(smallGauge?.textContent).toContain('/ 4096 B');
-    expect(smallContainer.querySelector('[data-share-blocked-reason]')).toBeNull();
+    // Full 8,000f payload is blocked.
+    expect(container.querySelector('[data-share-blocked-reason]')).not.toBeNull();
+    const copyButton = container.querySelector('[data-share-copy-button]') as HTMLButtonElement;
+    expect(copyButton.disabled).toBe(true);
 
-    const smallCopyButton = smallContainer.querySelector('[data-share-copy-button]') as HTMLButtonElement | null;
-    expect(smallCopyButton).not.toBeNull();
-    expect(smallCopyButton?.disabled).toBe(false);
+    // Enabling "Only selected window" brings payload < 4 KB and enables Copy Link.
+    const windowOnlyCheckbox = container.querySelector('[data-share-window-only]') as HTMLInputElement;
+    windowOnlyCheckbox.click();
+    flushSync();
 
-    smallCopyButton?.click();
+    expect(container.querySelector('[data-share-blocked-reason]')).toBeNull();
+    expect(copyButton.disabled).toBe(false);
+
+    copyButton.click();
     await Promise.resolve();
     await tick();
 
     expect(writeText).toHaveBeenCalledTimes(1);
-    expect(writeText.mock.calls[0][0]).toContain('#d=');
+    const copiedUrl = writeText.mock.calls[0][0] as string;
+    const hashPart = copiedUrl.slice(copiedUrl.indexOf('#'));
+    const encoded = extractSharePayloadFromUrl(hashPart, '');
+    expect(encoded).not.toBeNull();
+    const decoded = decodeSharePayload(encoded!);
+    expect(decoded.startFrameOffset).toBe(2500);
+    expect(decoded.datasets[0].frameCount).toBe(200);
 
-    // Case 2: high-entropy large dataset exceeding 4,096 bytes even in Compact precision.
-    const largeStore = new WorkspaceStore();
-    let seed = 0x12345678;
-    const nextRand = (): number => {
-      seed = (seed * 1664525 + 1013904223) >>> 0;
-      return seed / 0xffffffff;
-    };
-    const hugeRows = Array.from({ length: 8000 }, () => [Number((20 + nextRand() * 75).toFixed(2))]);
-    largeStore.ingestRawFiles([{ filename: 'huge-noisy-ssimu2.json', raw: JSON.stringify(hugeRows) }]);
-
-    const largeContainer = render(DashboardView, { store: largeStore, onAddFiles: vi.fn() });
-    const largeTrigger = largeContainer.querySelector('[data-share-trigger]') as HTMLButtonElement | null;
-    largeTrigger?.click();
+    // Escape closes SharePopover.
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
     flushSync();
-
-    const largeGauge = largeContainer.querySelector('[data-share-size-gauge]');
-    expect(largeGauge?.textContent).toContain('/ 4096 B');
-
-    const blockedReason = largeContainer.querySelector('[data-share-blocked-reason]');
-    expect(blockedReason).not.toBeNull();
-    expect(blockedReason?.textContent).toContain('4096');
-
-    const largeCopyButton = largeContainer.querySelector('[data-share-copy-button]') as HTMLButtonElement | null;
-    expect(largeCopyButton).not.toBeNull();
-    expect(largeCopyButton?.disabled).toBe(true);
+    expect(container.querySelector('[data-share-popover]')).toBeNull();
   });
 
-  it('transitions cleanly between LandingView and DashboardView on load and clear', async () => {
+  it('auto-loads #d= share URLs into DashboardView on mount and on hashchange without client-side copy', async () => {
+    const source = new WorkspaceStore();
+    source.loadDemoDatasets();
+    source.setFps(24);
+    source.setGlobalWindow(100, 299);
+    const share = source.buildSharePayload({ windowOnly: true });
+    expect(share.allowed).toBe(true);
+
+    window.history.replaceState(null, '', `/${buildShareFragment(share.encoded!)}`);
+
+    const store = new WorkspaceStore();
+    const container = render(App, { store });
+
+    // Wait for onMount initWasm().then(...) to resolve.
+    await Promise.resolve();
+    await tick();
+    flushSync();
+
+    expect(container.querySelector('[data-landing-view]')).toBeNull();
+    expect(container.querySelector('[data-dashboard-view]')).not.toBeNull();
+    expect(store.hasDatasets).toBe(true);
+    expect(store.startFrameOffset).toBe(100);
+    expect(store.fps).toBe(24);
+    expect(container.textContent).not.toContain('100% client-side');
+    expect(container.textContent).not.toContain('computed locally in your browser');
+
+    // Triggering hashchange with a different #d= payload re-hydrates the workspace.
+    source.setGlobalWindow(200, 250);
+    const secondShare = source.buildSharePayload({ windowOnly: true });
+    window.history.replaceState(null, '', `/${buildShareFragment(secondShare.encoded!)}`);
+    window.dispatchEvent(new HashChangeEvent('hashchange'));
+    await Promise.resolve();
+    await tick();
+    flushSync();
+
+    expect(store.startFrameOffset).toBe(200);
+    expect(store.frameCount).toBe(51);
+  });
+
+  it('transitions cleanly between LandingView and DashboardView on load, rejects mismatched drops, and clears', async () => {
     const store = new WorkspaceStore();
     const container = render(App, { store });
 
     expect(container.querySelector('[data-landing-view]')).not.toBeNull();
     expect(container.querySelector('[data-dashboard-view]')).toBeNull();
 
-    // Click "Load demo clip" to enter DashboardView.
-    const landingButtons = Array.from(container.querySelectorAll('button'));
-    const demoButton = landingButtons.find((button) => button.textContent?.includes('Load demo clip'));
-    expect(demoButton).toBeDefined();
+    const demoButton = Array.from(container.querySelectorAll('button')).find((button) =>
+      button.textContent?.includes('Load demo clip'),
+    );
     demoButton?.click();
     await Promise.resolve();
     await tick();
@@ -339,22 +370,29 @@ describe('DashboardView', () => {
 
     expect(container.querySelector('[data-landing-view]')).toBeNull();
     expect(container.querySelector('[data-dashboard-view]')).not.toBeNull();
-    expect(container.querySelectorAll('[data-metric-tile]')).toHaveLength(2);
+    expect(store.datasets).toHaveLength(2);
 
-    // Open Datasets drawer and click "Clear all" to return to LandingView.
-    const dashButtons = Array.from(container.querySelectorAll('button'));
-    const datasetsButton = dashButtons.find((button) => button.textContent?.includes('Datasets'));
-    expect(datasetsButton).toBeDefined();
+    // Mismatched append does not corrupt existing datasets or tabs.
+    const mismatchResult = store.ingestRawFiles([
+      { filename: 'bad-len.json', raw: JSON.stringify(Array.from({ length: 120 }, () => [80])) },
+    ]);
+    expect(mismatchResult.added).toHaveLength(0);
+    expect(mismatchResult.errors).toHaveLength(1);
+    expect(store.datasets).toHaveLength(2);
+
+    // Open Datasets drawer and click Clear all to return to LandingView.
+    const datasetsButton = Array.from(container.querySelectorAll('button')).find((button) =>
+      button.textContent?.includes('Datasets'),
+    );
     datasetsButton?.click();
     flushSync();
 
     const drawer = container.querySelector('[data-dataset-drawer]');
     expect(drawer).not.toBeNull();
 
-    const clearButton = Array.from(drawer?.querySelectorAll('button') ?? []).find((button) =>
+    const clearButton = Array.from(drawer!.querySelectorAll('button')).find((button) =>
       button.textContent?.includes('Clear all'),
     );
-    expect(clearButton).toBeDefined();
     clearButton?.click();
     flushSync();
 

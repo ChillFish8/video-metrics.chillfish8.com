@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { Link2, PanelRight, Plus } from '@lucide/svelte';
+  import { PanelRight, Plus } from '@lucide/svelte';
   import type { Snippet } from 'svelte';
 
   import Badge from '../ui/Badge.svelte';
@@ -18,22 +18,18 @@
     mode,
     datasetCount = 0,
     fps = null,
-    syncZoom = false,
     drawerOpen = false,
     onAddFiles,
     onFpsChange,
-    onToggleSyncZoom,
     onToggleDrawer,
     shareSlot,
   }: {
     mode: 'landing' | 'dashboard';
     datasetCount?: number;
     fps?: number | null;
-    syncZoom?: boolean;
     drawerOpen?: boolean;
     onAddFiles?: (files: FileList | File[]) => void;
     onFpsChange?: (fps: number | null) => void;
-    onToggleSyncZoom?: () => void;
     onToggleDrawer?: () => void;
     shareSlot?: Snippet;
   } = $props();
@@ -103,17 +99,6 @@
           <option value={option.value} class="bg-panel text-fg">{option.label}</option>
         {/each}
       </select>
-
-      <Button
-        variant="outline"
-        size="sm"
-        icon={Link2}
-        aria-pressed={syncZoom}
-        class={syncZoom ? 'border-accent/60 bg-accent-soft text-accent' : ''}
-        onclick={onToggleSyncZoom}
-      >
-        Sync Zoom
-      </Button>
 
       <Button
         variant="outline"

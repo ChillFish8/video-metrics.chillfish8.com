@@ -1,13 +1,5 @@
 <script lang="ts">
-  import { untrack } from 'svelte';
-
-  import {
-    buildTimelineOption,
-    buildTimelineZoomOption,
-    DECIMATE_THRESHOLD,
-    type DecimateFn,
-    type DecimatePrunedFn,
-  } from '../chartOption';
+  import { buildTimelineOption, type DecimateFn, type DecimatePrunedFn } from '../chartOption';
   import { echarts, GLOBAL_CHART_SYNC_GROUP, readChartTokens, registerChartTheme, type EChartsType } from '../echarts';
   import type { ChartSeriesInput, MetricKind, OutlierDisplayMode, OutlierPoint, SceneShift } from '../types';
 
@@ -23,7 +15,6 @@
     outliers?: OutlierPoint[];
     sceneShifts?: SceneShift[];
     outlierMode?: OutlierDisplayMode;
-    showOutliers?: boolean;
     showShifts?: boolean;
     showReferenceBands?: boolean;
     heightPx?: number;
@@ -39,14 +30,13 @@
     series,
     frameCount,
     frameOffset = 0,
-    windowStart,
+    windowStart = 0,
     windowEnd,
     invertY,
     fps,
     outliers = [],
     sceneShifts = [],
-    outlierMode,
-    showOutliers = false,
+    outlierMode = 'raw',
     showShifts = false,
     showReferenceBands = false,
     heightPx = 280,
@@ -59,78 +49,21 @@
 
   let container: HTMLDivElement | undefined = $state();
   let chart: EChartsType | undefined = $state();
-  let visibleStart = $state<number | undefined>(undefined);
-  let visibleEnd = $state<number | undefined>(undefined);
 
-  const isGlobalWindowMode = $derived(windowStart !== undefined && windowEnd !== undefined);
-
-  function extractZoomRange(instance: EChartsType, totalFrames: number): [number, number] {
-    const maxFrame = Math.max(totalFrames - 1, 1);
-    const currentOption = instance.getOption() as {
-      dataZoom?: { start?: number; end?: number; startValue?: number; endValue?: number }[];
-    };
-    const zoom = currentOption.dataZoom?.[0];
-    if (zoom == null) return [0, maxFrame];
-
-    if (typeof zoom.startValue === 'number' && typeof zoom.endValue === 'number') {
-      const start = Math.max(0, Math.min(maxFrame, Math.floor(zoom.startValue)));
-      const end = Math.max(start, Math.min(maxFrame, Math.ceil(zoom.endValue)));
-      return [start, end];
-    }
-
-    const startPct = typeof zoom.start === 'number' ? zoom.start : 0;
-    const endPct = typeof zoom.end === 'number' ? zoom.end : 100;
-    const start = Math.max(0, Math.floor((startPct / 100) * maxFrame));
-    const end = Math.max(start, Math.min(maxFrame, Math.ceil((endPct / 100) * maxFrame)));
-    return [start, end];
-  }
+  const resolvedWindowEnd = $derived(windowEnd ?? Math.max(frameCount - 1, 0));
 
   export function zoomToRange(startFrame: number, endFrame: number): void {
+    if (onWindowChange == null) return;
+
     const maxLocalFrame = Math.max(frameCount - 1, 0);
-
-    if (isGlobalWindowMode && onWindowChange != null) {
-      const clampedStart = Math.max(0, Math.min(maxLocalFrame, Math.floor(startFrame - frameOffset)));
-      const clampedEnd = Math.max(clampedStart, Math.min(maxLocalFrame, Math.ceil(endFrame - frameOffset)));
-      onWindowChange(clampedStart, clampedEnd);
-      return;
-    }
-
-    if (chart == null) return;
-
-    const maxFrame = Math.max(frameCount - 1, 1);
-    const clampedStart = Math.max(0, Math.min(maxFrame, Math.floor(startFrame)));
-    const clampedEnd = Math.max(clampedStart, Math.min(maxFrame, Math.ceil(endFrame)));
-
-    chart.dispatchAction({
-      type: 'dataZoom',
-      dataZoomIndex: 0,
-      startValue: clampedStart,
-      endValue: clampedEnd,
-    });
-
-    if (frameCount > DECIMATE_THRESHOLD) {
-      visibleStart = clampedStart;
-      visibleEnd = clampedEnd;
-    }
+    const clampedStart = Math.max(0, Math.min(maxLocalFrame, Math.floor(startFrame - frameOffset)));
+    const clampedEnd = Math.max(clampedStart, Math.min(maxLocalFrame, Math.ceil(endFrame - frameOffset)));
+    onWindowChange(clampedStart, clampedEnd);
   }
 
   export function resetZoom(): void {
-    if (isGlobalWindowMode && onWindowChange != null) {
-      onWindowChange(0, Math.max(frameCount - 1, 0));
-      return;
-    }
-
-    if (chart == null) return;
-
-    chart.dispatchAction({
-      type: 'dataZoom',
-      dataZoomIndex: 0,
-      start: 0,
-      end: 100,
-    });
-
-    visibleStart = undefined;
-    visibleEnd = undefined;
+    if (onWindowChange == null) return;
+    onWindowChange(0, Math.max(frameCount - 1, 0));
   }
 
   export function getChartInstance(): EChartsType | undefined {
@@ -142,36 +75,18 @@
     if (el == null) return;
 
     const theme = registerChartTheme();
-    const tokens = readChartTokens();
     const instance = echarts.init(el, theme, { renderer: 'canvas' });
-    const initGlobalWindowMode = untrack(() => windowStart !== undefined && windowEnd !== undefined);
-    if (!initGlobalWindowMode) {
-      instance.setOption(buildTimelineZoomOption(tokens));
-    }
     chart = instance;
 
-    let rafId: number | null = null;
-    const handleDataZoom = () => {
-      if (isGlobalWindowMode || frameCount <= DECIMATE_THRESHOLD) return;
-      if (rafId != null) cancelAnimationFrame(rafId);
-
-      rafId = requestAnimationFrame(() => {
-        rafId = null;
-        const [start, end] = extractZoomRange(instance, frameCount);
-        visibleStart = start;
-        visibleEnd = end;
-      });
-    };
-
     const handleWheel = (event: WheelEvent) => {
-      if (!isGlobalWindowMode || onWindowChange == null || frameCount <= 1) return;
+      if (onWindowChange == null || frameCount <= 1) return;
       if (event.deltaY === 0) return;
 
       event.preventDefault();
 
       const maxLocalFrame = Math.max(frameCount - 1, 0);
-      const curStart = Math.max(0, Math.min(maxLocalFrame, Math.floor(windowStart ?? 0)));
-      const curEnd = Math.max(curStart, Math.min(maxLocalFrame, Math.ceil(windowEnd ?? maxLocalFrame)));
+      const curStart = Math.max(0, Math.min(maxLocalFrame, Math.floor(windowStart)));
+      const curEnd = Math.max(curStart, Math.min(maxLocalFrame, Math.ceil(resolvedWindowEnd)));
       const curSpan = Math.max(curEnd - curStart, 1);
 
       const offsetX = event.clientX - el.getBoundingClientRect().left;
@@ -212,7 +127,6 @@
       }
     };
 
-    instance.on('datazoom', handleDataZoom);
     instance.on('click', handleClick as (params: unknown) => void);
     el.addEventListener('wheel', handleWheel, { passive: false });
 
@@ -222,10 +136,8 @@
     observer.observe(el);
 
     return () => {
-      if (rafId != null) cancelAnimationFrame(rafId);
       el.removeEventListener('wheel', handleWheel);
       observer.disconnect();
-      instance.off('datazoom', handleDataZoom);
       instance.off('click', handleClick as (params: unknown) => void);
       instance.dispose();
       chart = undefined;
@@ -235,13 +147,9 @@
   $effect(() => {
     if (chart == null) return;
 
-    const effectiveGroup = isGlobalWindowMode ? (syncGroup ?? GLOBAL_CHART_SYNC_GROUP) : syncGroup;
-    if (effectiveGroup != null && effectiveGroup.length > 0) {
-      chart.group = effectiveGroup;
-      echarts.connect(effectiveGroup);
-    } else {
-      chart.group = '';
-    }
+    const effectiveGroup = syncGroup ?? GLOBAL_CHART_SYNC_GROUP;
+    chart.group = effectiveGroup;
+    echarts.connect(effectiveGroup);
   });
 
   $effect(() => {
@@ -253,18 +161,16 @@
       series,
       frameCount,
       frameOffset,
-      useGlobalWindow: isGlobalWindowMode,
       invertY,
       fps,
       tokens,
-      visibleStart: isGlobalWindowMode ? windowStart : visibleStart,
-      visibleEnd: isGlobalWindowMode ? windowEnd : visibleEnd,
+      visibleStart: windowStart,
+      visibleEnd: resolvedWindowEnd,
       decimate,
       decimatePruned,
       outliers,
       sceneShifts,
       outlierMode,
-      showOutliers,
       showShifts,
       showReferenceBands,
     });

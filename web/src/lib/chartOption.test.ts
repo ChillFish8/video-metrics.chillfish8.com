@@ -5,7 +5,6 @@ import {
   buildPhaseOption,
   buildSeriesPoints,
   buildTimelineOption,
-  buildTimelineZoomOption,
   DECIMATE_THRESHOLD,
   formatTimelineTooltip,
   type DecimatePrunedFn,
@@ -171,7 +170,7 @@ describe('buildTimelineOption', () => {
       tokens: CHART_TOKEN_FALLBACKS,
       outliers,
       sceneShifts,
-      showOutliers: true,
+      outlierMode: 'markers',
       showShifts: true,
     });
 
@@ -214,7 +213,7 @@ describe('buildTimelineOption', () => {
     ]);
   });
 
-  it('keeps dataZoom in a separate option from buildTimelineOption', () => {
+  it('omits per-chart dataZoom and always configures compact global window with dashed crosshair', () => {
     const mainOption = buildTimelineOption({
       metric: 'ssimu2',
       series: [makeSeries('s1', 'encode', CHART_TOKEN_FALLBACKS.accent, [80, 81])],
@@ -224,15 +223,55 @@ describe('buildTimelineOption', () => {
       tokens: CHART_TOKEN_FALLBACKS,
     });
     expect(mainOption.dataZoom).toBeUndefined();
+    expect((mainOption.grid as { bottom: number }).bottom).toBe(26);
+    expect((mainOption.axisPointer as { lineStyle: { type: string } }).lineStyle.type).toBe('dashed');
+  });
 
-    const zoomOption = buildTimelineZoomOption(CHART_TOKEN_FALLBACKS);
-    const zooms = zoomOption.dataZoom as { type: string; filterMode: string; showDetail?: boolean }[];
-    expect(zooms).toHaveLength(2);
-    expect(zooms[0].type).toBe('inside');
-    expect(zooms[0].filterMode).toBe('none');
-    expect(zooms[1].type).toBe('slider');
-    expect(zooms[1].filterMode).toBe('none');
-    expect(zooms[1].showDetail).toBe(false);
+  it('shows all visible series values at the hovered frame even when decimated to different X coordinates', () => {
+    const baNorms = buildButteraugliNormSeries(
+      {
+        idPrefix: 'clip',
+        primary: Float64Array.from([0.85, 0.92, 1.04, 0.99]),
+        qnorm: Float64Array.from([1.21, 1.35, 1.48, 1.31]),
+        infNorm: Float64Array.from([2.1, 2.45, 2.75, 2.3]),
+        qnormExp: 5,
+      },
+      CHART_TOKEN_FALLBACKS,
+    );
+    const rollingBaseline: ChartSeriesInput = {
+      id: 'clip-baseline',
+      label: 'Rolling median',
+      color: CHART_TOKEN_FALLBACKS.muted,
+      values: Float64Array.from([0.9, 0.95, 1.0, 0.97]),
+      dashed: true,
+    };
+
+    const option = buildTimelineOption({
+      metric: 'butteraugli',
+      series: [...baNorms, rollingBaseline],
+      frameCount: 4,
+      frameOffset: 500,
+      invertY: true,
+      fps: 25,
+      tokens: CHART_TOKEN_FALLBACKS,
+    });
+
+    const tooltip = option.tooltip as {
+      formatter: (
+        params: { seriesName: string; seriesType: string; color: string; value: [number, number] }[],
+      ) => string;
+    };
+
+    // Simulate ECharts passing only one decimated series at frame 502 (localFrame = 2).
+    const html = tooltip.formatter([
+      { seriesName: '3-norm', seriesType: 'line', color: CHART_TOKEN_FALLBACKS.accent, value: [502, 1.04] },
+    ]);
+
+    expect(html).toContain('frame 502 · 00:20.080');
+    expect(html).toContain('3-norm: 1.040');
+    expect(html).toContain('5-norm: 1.480');
+    expect(html).toContain('inf-norm: 2.750');
+    expect(html).toContain('Rolling median: 1.000');
   });
 
   it('shifts X-axis bounds, series points, and tooltip labels by frameOffset without re-zeroing', () => {
@@ -287,7 +326,6 @@ describe('buildTimelineOption', () => {
       series: [makeSeries('s1', 'encode', CHART_TOKEN_FALLBACKS.accent, new Array(80).fill(80))],
       frameCount: 80,
       frameOffset: 500,
-      useGlobalWindow: true,
       visibleStart: 10,
       visibleEnd: 40,
       invertY: false,

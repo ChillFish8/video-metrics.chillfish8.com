@@ -1,5 +1,6 @@
 <script lang="ts">
   import { Upload } from '@lucide/svelte';
+  import { onMount } from 'svelte';
 
   import DashboardView from './lib/components/DashboardView.svelte';
   import HeaderBar from './lib/components/HeaderBar.svelte';
@@ -17,7 +18,6 @@
 
   let loading = $state(false);
   let fileDragDepth = $state(0);
-  let booted = $state(false);
 
   const showDropOverlay = $derived(store.hasDatasets && fileDragDepth > 0);
 
@@ -27,24 +27,28 @@
     return Array.from(types).includes('Files');
   }
 
-  $effect(() => {
-    if (booted) return;
-    booted = true;
-
+  onMount(() => {
     let cancelled = false;
-    void initWasm()
-      .then(() => {
-        if (cancelled) return;
-        store.hydrateFromUrl();
-      })
-      .catch((error: unknown) => {
-        if (cancelled) return;
-        const message = error instanceof Error ? error.message : String(error);
-        store.bootError = `Failed to initialize WASM engine: ${message}`;
-      });
+
+    const hydrateCurrentLocation = () => {
+      void initWasm()
+        .then(() => {
+          if (cancelled) return;
+          store.hydrateFromUrl();
+        })
+        .catch((error: unknown) => {
+          if (cancelled) return;
+          const message = error instanceof Error ? error.message : String(error);
+          store.bootError = `Failed to initialize WASM engine: ${message}`;
+        });
+    };
+
+    hydrateCurrentLocation();
+    window.addEventListener('hashchange', hydrateCurrentLocation);
 
     return () => {
       cancelled = true;
+      window.removeEventListener('hashchange', hydrateCurrentLocation);
     };
   });
 
@@ -62,7 +66,11 @@
       if (result.errors.length > 0) {
         const first = result.errors[0];
         const extra = result.errors.length > 1 ? ` (+${result.errors.length - 1} more)` : '';
-        toast.error(`${first.filename}: ${first.message}${extra}`);
+        const summary = `${first.filename}: ${first.message}${extra}`;
+        toast.error(summary);
+        if (!store.hasDatasets) {
+          store.bootError = summary;
+        }
       }
     } catch (error: unknown) {
       const message = error instanceof Error ? error.message : String(error);
@@ -154,7 +162,7 @@
         <Upload size={22} aria-hidden="true" />
       </span>
       <p class="m-0 text-base font-semibold text-fg">Drop FFVship JSON files</p>
-      <p class="m-0 text-xs text-muted">Files will be added as new tiles in the current tab.</p>
+      <p class="m-0 text-xs text-muted">Files will be added as new graph tabs in the active pane.</p>
     </div>
   </div>
 {/if}

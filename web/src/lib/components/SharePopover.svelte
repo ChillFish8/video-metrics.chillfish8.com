@@ -1,6 +1,7 @@
 <script lang="ts">
   import { Check, Copy, Link2, TriangleAlert, X } from '@lucide/svelte';
 
+  import { clickOutside } from '../clickOutside';
   import type { BuildShareOptions, WorkspaceDataset } from '../store/workspace.svelte';
   import { toast } from '../toast.svelte';
   import type { ShareEncodeResult, SharePrecision } from '../types';
@@ -20,19 +21,34 @@
 
   let {
     datasets,
+    frameCount,
+    frameOffset = 0,
+    windowStart = 0,
+    windowEnd,
+    isWindowZoomed = false,
     buildShare,
   }: {
     datasets: WorkspaceDataset[];
+    frameCount: number;
+    frameOffset?: number;
+    windowStart?: number;
+    windowEnd?: number;
+    isWindowZoomed?: boolean;
     buildShare: (options: BuildShareOptions) => ShareEncodeResult;
   } = $props();
 
   let open = $state(false);
   let precisionChoice = $state<PrecisionChoice>('auto');
   let includeLayout = $state(true);
+  let windowOnly = $state(false);
   let excludedIds = $state<string[]>([]);
   let copied = $state(false);
   let copyTimer: ReturnType<typeof setTimeout> | null = null;
 
+  const resolvedWindowEnd = $derived(windowEnd ?? Math.max(frameCount - 1, 0));
+  const selectedWindowFrames = $derived(Math.max(resolvedWindowEnd - windowStart + 1, 0));
+  const displayWindowStart = $derived(frameOffset + windowStart);
+  const displayWindowEnd = $derived(frameOffset + resolvedWindowEnd);
   const selectedDatasetIds = $derived(datasets.map((dataset) => dataset.id).filter((id) => !excludedIds.includes(id)));
 
   const encodePreview = $derived.by((): { result: ShareEncodeResult | null; error: string | null } => {
@@ -45,6 +61,7 @@
         precision: precisionChoice === 'auto' ? undefined : precisionChoice,
         datasetIds: selectedDatasetIds,
         includeLayout,
+        windowOnly,
       });
       return { result, error: null };
     } catch (error: unknown) {
@@ -110,7 +127,7 @@
   });
 </script>
 
-<div class="relative">
+<div class="relative" use:clickOutside={{ enabled: open, onClose: () => (open = false) }}>
   <Button
     variant="primary"
     size="sm"
@@ -166,20 +183,31 @@
         <div class="flex max-h-32 flex-col gap-1 overflow-y-auto rounded-md border border-rule bg-panel p-2">
           {#each datasets as dataset (dataset.id)}
             {@const checked = !excludedIds.includes(dataset.id)}
+            {@const encodedFrames = windowOnly ? selectedWindowFrames : dataset.frameCount}
             <label class="flex cursor-pointer items-center justify-between gap-2 py-0.5 text-fg">
               <span class="flex min-w-0 items-center gap-2">
                 <input type="checkbox" {checked} onchange={() => toggleDataset(dataset.id)} class="accent-accent" />
                 <span class="size-2 shrink-0 rounded-full" style:background-color={dataset.color}></span>
                 <span class="truncate font-mono text-[11px]">{dataset.name}</span>
               </span>
-              <span class="shrink-0 font-data text-[11px] text-hint">{dataset.frameCount}f</span>
+              <span class="shrink-0 font-data text-[11px] text-hint">{encodedFrames}f</span>
             </label>
           {/each}
         </div>
       </div>
 
       <label class="flex cursor-pointer items-center justify-between gap-2 text-fg">
-        <span class="text-muted">Include tab &amp; tile layout</span>
+        <span class="flex min-w-0 flex-col gap-0.5">
+          <span class="text-muted">Only selected window</span>
+          <span class="font-data text-[10px] text-hint">
+            frames {displayWindowStart}..{displayWindowEnd} ({selectedWindowFrames}f){isWindowZoomed ? '' : ' · full'}
+          </span>
+        </span>
+        <input type="checkbox" data-share-window-only bind:checked={windowOnly} class="accent-accent" />
+      </label>
+
+      <label class="flex cursor-pointer items-center justify-between gap-2 text-fg">
+        <span class="text-muted">Include pane &amp; tab layout</span>
         <input type="checkbox" bind:checked={includeLayout} class="accent-accent" />
       </label>
 
@@ -231,7 +259,8 @@
             <div class="flex flex-col gap-1">
               <span>{shareResult.reason ?? 'Payload exceeds the 4,096-byte URL fragment limit.'}</span>
               <span class="text-[11px] text-muted">
-                Frames are never dropped. Switch to Compact precision or deselect datasets to stay under 4 KB.
+                Frames are never dropped. Enable 'Only selected window', switch to Compact precision, or deselect
+                datasets to stay under 4 KB.
               </span>
             </div>
           </div>

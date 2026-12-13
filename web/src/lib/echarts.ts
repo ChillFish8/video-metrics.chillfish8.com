@@ -3,8 +3,6 @@ import type { EChartsCoreOption, EChartsType } from 'echarts/core';
 import { BarChart, LineChart, ScatterChart } from 'echarts/charts';
 import {
   AxisPointerComponent,
-  DataZoomInsideComponent,
-  DataZoomSliderComponent,
   GridComponent,
   MarkAreaComponent,
   MarkLineComponent,
@@ -19,8 +17,6 @@ echarts.use([
   BarChart,
   GridComponent,
   AxisPointerComponent,
-  DataZoomInsideComponent,
-  DataZoomSliderComponent,
   MarkAreaComponent,
   MarkLineComponent,
   TooltipComponent,
