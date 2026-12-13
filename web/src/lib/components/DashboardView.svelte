@@ -1,6 +1,7 @@
 <script lang="ts">
   import { X } from '@lucide/svelte';
 
+  import { graphInteraction } from '../graphInteraction.svelte';
   import { computeMinLayoutHeight, countVerticalRows, isUniformOrientation, SPLIT_GUTTER_PX } from '../layoutTree';
   import type { SavedSessionMetadata } from '../storage/sessionsDb';
   import { MAX_EDITOR_PANES, workspace, type WorkspaceStore } from '../store/workspace.svelte';
@@ -10,6 +11,8 @@
   import DatasetDrawer from './DatasetDrawer.svelte';
   import GlobalTimelineBar from './GlobalTimelineBar.svelte';
   import HeaderBar from './HeaderBar.svelte';
+  import HelpPopover from './HelpPopover.svelte';
+  import HighlightsPopover from './HighlightsPopover.svelte';
   import SessionsPopover from './SessionsPopover.svelte';
   import SharePopover from './SharePopover.svelte';
   import SplitPaneTree from './SplitPaneTree.svelte';
@@ -54,6 +57,10 @@
       ? verticalRowCount * MIN_MANUAL_ROW_HEIGHT + (verticalRowCount - 1) * SPLIT_GUTTER_PX
       : MIN_MANUAL_ROW_HEIGHT,
   );
+
+  $effect(() => {
+    return graphInteraction.bindStore(store);
+  });
 
   $effect(() => {
     const currentRows = verticalRowCount;
@@ -234,6 +241,22 @@
 
 <svelte:window ondragend={() => (bottomDropActive = false)} />
 
+{#snippet highlightsTrigger()}
+  <HighlightsPopover
+    highlightRanges={store.highlightRanges}
+    datasets={store.datasets}
+    fps={store.fps}
+    onZoomToRange={(range) => store.zoomToHighlightRange(range)}
+    onUpdateRange={(index, patch) => store.updateHighlightRange(index, patch)}
+    onRemoveRange={(index) => store.removeHighlightRange(index)}
+    onClearAll={() => store.clearHighlightRanges()}
+  />
+{/snippet}
+
+{#snippet helpTrigger()}
+  <HelpPopover />
+{/snippet}
+
 {#snippet sessionsTrigger()}
   <SessionsPopover
     sessions={savedSessions}
@@ -280,8 +303,10 @@
     onLayoutVertical={() => store.applyLayoutOrientation('vertical')}
     onLayoutEqualize={() => store.equalizeLayout()}
     onReset={() => store.clearAll()}
+    highlightsSlot={highlightsTrigger}
     sessionsSlot={sessionsTrigger}
     shareSlot={shareTrigger}
+    helpSlot={helpTrigger}
   />
 
   <GlobalTimelineBar
@@ -290,6 +315,7 @@
     windowStart={store.windowStart}
     windowEnd={store.windowEnd}
     fps={store.fps}
+    highlightRanges={store.highlightRanges}
     onWindowChange={(startLocal, endLocal) => store.setGlobalWindow(startLocal, endLocal)}
     onResetWindow={() => store.resetGlobalWindow()}
   />

@@ -30,6 +30,37 @@ export const OVERLAY_PALETTE = [
   '#e8b04b',
 ] as const;
 
+export interface HighlightColorPreset {
+  name: string;
+  hex: string;
+}
+
+export const HIGHLIGHT_PALETTE: readonly HighlightColorPreset[] = [
+  { name: 'Amber', hex: '#fbbf24' },
+  { name: 'Violet', hex: '#a78bfa' },
+  { name: 'Blue', hex: '#60a5fa' },
+  { name: 'Emerald', hex: '#34d399' },
+  { name: 'Rose', hex: '#fb7185' },
+  { name: 'Cyan', hex: '#22d3ee' },
+] as const;
+
+export function defaultHighlightColor(index: number): string {
+  const safeIndex = Math.abs(Math.trunc(index)) % HIGHLIGHT_PALETTE.length;
+  return HIGHLIGHT_PALETTE[safeIndex].hex;
+}
+
+export function hexToRgba(hex: string, alpha: number): string {
+  const cleaned = hex.trim().replace(/^#/, '');
+  if (!/^[0-9a-fA-F]{6}$/.test(cleaned)) {
+    return `rgba(251, 191, 36, ${alpha})`;
+  }
+
+  const red = Number.parseInt(cleaned.slice(0, 2), 16);
+  const green = Number.parseInt(cleaned.slice(2, 4), 16);
+  const blue = Number.parseInt(cleaned.slice(4, 6), 16);
+  return `rgba(${red}, ${green}, ${blue}, ${alpha})`;
+}
+
 export const BUTTERAUGLI_NORM_COLORS = {
   threeNorm: 'accent',
   qnorm: 'info',
@@ -283,4 +314,43 @@ export function formatDurationShort(seconds: number): string {
   const minText = String(remMin).padStart(2, '0');
   const secText = String(remSec).padStart(2, '0');
   return `${hours}h ${minText}m ${secText}s`;
+}
+
+const FPS_FLOAT_PATTERN = /^(\d+(?:\.\d+)?)\s*(?:fps)?$/i;
+const FPS_FRACTION_PATTERN = /^(\d+(?:\.\d+)?)\s*\/\s*(\d+(?:\.\d+)?)\s*(?:fps)?$/i;
+
+/** Parses a positive frame rate from a float (`23.976`, `60`) or rational fraction (`24000/1001`). */
+export function parseFpsInput(raw: string): number | null {
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) return null;
+
+  const fractionMatch = FPS_FRACTION_PATTERN.exec(trimmed);
+  if (fractionMatch !== null) {
+    const numerator = Number.parseFloat(fractionMatch[1]);
+    const denominator = Number.parseFloat(fractionMatch[2]);
+    if (!Number.isFinite(numerator) || !Number.isFinite(denominator) || numerator <= 0 || denominator <= 0) {
+      return null;
+    }
+
+    const value = numerator / denominator;
+    return Number.isFinite(value) && value > 0 ? value : null;
+  }
+
+  const floatMatch = FPS_FLOAT_PATTERN.exec(trimmed);
+  if (floatMatch !== null) {
+    const value = Number.parseFloat(floatMatch[1]);
+    return Number.isFinite(value) && value > 0 ? value : null;
+  }
+
+  return null;
+}
+
+/** Formats an FPS number compactly for UI labels (e.g. `23.976 fps`, `60 fps`). */
+export function formatFpsLabel(fps: number | null): string {
+  if (fps === null || !Number.isFinite(fps) || fps <= 0) {
+    return 'FPS: Off';
+  }
+
+  const rounded = Number(fps.toFixed(3));
+  return `${rounded} fps`;
 }

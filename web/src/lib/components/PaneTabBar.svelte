@@ -414,14 +414,13 @@
         data-add-tab-trigger
         aria-label="Add tab"
         aria-expanded={addMenuOpen}
-        title="Open graph or analytics tab"
+        title="Add tab"
         onclick={() => (addMenuOpen = !addMenuOpen)}
-        class="inline-flex h-7 items-center gap-1 rounded-md border px-2 text-xs font-medium transition-colors {addMenuOpen
+        class="inline-flex size-7 items-center justify-center rounded-md border text-xs font-medium transition-colors {addMenuOpen
           ? 'border-rule-strong bg-raised text-fg'
           : 'border-transparent text-muted hover:bg-white/[0.06] hover:text-fg'}"
       >
         <Plus size={13} aria-hidden="true" />
-        <span class="hidden sm:inline">Tab</span>
       </button>
 
       {#if addMenuOpen}

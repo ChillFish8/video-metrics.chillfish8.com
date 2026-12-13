@@ -1,7 +1,22 @@
 import type { EChartsCoreOption } from './echarts';
 import { DATA_FONT, getDatasetColorFamily, type ChartTokens, type DatasetColorFamily } from './echarts';
-import { formatDelta, formatFrameLabel, formatValue, metricDecimals, metricMeta } from './metricScale';
-import type { ChartSeriesInput, MetricKind, OutlierDisplayMode, OutlierPoint, SceneShift } from './types';
+import {
+  defaultHighlightColor,
+  formatDelta,
+  formatFrameLabel,
+  formatValue,
+  hexToRgba,
+  metricDecimals,
+  metricMeta,
+} from './metricScale';
+import type {
+  ChartSeriesInput,
+  HighlightRange,
+  MetricKind,
+  OutlierDisplayMode,
+  OutlierPoint,
+  SceneShift,
+} from './types';
 
 export const DECIMATE_THRESHOLD = 4000;
 
@@ -40,7 +55,9 @@ export interface TimelineOptionInput {
   showShifts?: boolean;
   showReferenceBands?: boolean;
   hiddenSeriesIds?: ReadonlySet<string>;
-  highlightRange?: { start: number; end: number } | null;
+  highlightRange?: HighlightRange | null;
+  highlightRanges?: readonly HighlightRange[];
+  activeDatasetIds?: readonly string[];
 }
 
 export interface PhaseOptionInput {
@@ -431,13 +448,31 @@ function buildReferenceBandMarkAreaPairs(metric: MetricKind): Record<string, unk
   ]);
 }
 
+function extractDatasetIdsFromSeries(series: readonly ChartSeriesInput[]): Set<string> {
+  const ids = new Set<string>();
+  for (const entry of series) {
+    ids.add(entry.id);
+    const stripped = entry.id.replace(/-(?:3norm|qnorm|inf|baseline)$/, '');
+    ids.add(stripped);
+  }
+  return ids;
+}
+
+function highlightAppliesToChart(range: HighlightRange, chartDatasetIds: ReadonlySet<string>): boolean {
+  if (range.datasetIds == null || range.datasetIds.length === 0) {
+    return true;
+  }
+
+  return range.datasetIds.some((id) => chartDatasetIds.has(id));
+}
+
 function buildHighlightMarkAreaPair(
-  highlightRange: { start: number; end: number },
+  highlightRange: HighlightRange,
+  colorIndex: number,
   frameOffset: number,
   frameCount: number,
   axisMin: number,
   axisMax: number,
-  tokens: ChartTokens,
 ): Record<string, unknown>[] | null {
   if (frameCount <= 0) return null;
   if (!Number.isFinite(highlightRange.start) || !Number.isFinite(highlightRange.end)) return null;
@@ -462,21 +497,23 @@ function buildHighlightMarkAreaPair(
   const visibleHighlightEnd = Math.min(axisMax, clampedDomainEnd);
   const labelText =
     clampedDomainStart === clampedDomainEnd ? `F${clampedDomainStart}` : `F${clampedDomainStart}–F${clampedDomainEnd}`;
+  const strokeColor = highlightRange.color?.trim() || defaultHighlightColor(colorIndex);
+  const fillColor = hexToRgba(strokeColor, 0.14);
 
   return [
     {
       name: labelText,
       xAxis: visibleHighlightStart,
       itemStyle: {
-        color: 'rgba(251, 191, 36, 0.14)',
-        borderColor: tokens.warn,
+        color: fillColor,
+        borderColor: strokeColor,
         borderWidth: 1,
         borderType: 'dashed',
       },
       label: {
         show: true,
         position: 'insideTop',
-        color: tokens.warn,
+        color: strokeColor,
         fontFamily: DATA_FONT,
         fontSize: 9,
         distance: 4,
@@ -491,7 +528,8 @@ function buildHighlightMarkAreaPair(
 function buildTimelineMarkArea(
   metric: MetricKind,
   showReferenceBands: boolean,
-  highlightRange: { start: number; end: number } | null | undefined,
+  highlightRanges: readonly HighlightRange[],
+  chartDatasetIds: ReadonlySet<string>,
   frameOffset: number,
   frameCount: number,
   axisMin: number,
@@ -504,8 +542,13 @@ function buildTimelineMarkArea(
     data.push(...buildReferenceBandMarkAreaPairs(metric));
   }
 
-  if (highlightRange != null) {
-    const highlightPair = buildHighlightMarkAreaPair(highlightRange, frameOffset, frameCount, axisMin, axisMax, tokens);
+  for (let index = 0; index < highlightRanges.length; index++) {
+    const range = highlightRanges[index];
+    if (!highlightAppliesToChart(range, chartDatasetIds)) {
+      continue;
+    }
+
+    const highlightPair = buildHighlightMarkAreaPair(range, index, frameOffset, frameCount, axisMin, axisMax);
     if (highlightPair != null) {
       data.push(highlightPair);
     }
@@ -574,6 +617,8 @@ export function buildTimelineOption(input: TimelineOptionInput): EChartsCoreOpti
     showReferenceBands = false,
     hiddenSeriesIds,
     highlightRange,
+    highlightRanges,
+    activeDatasetIds,
   } = input;
 
   const decimals = metricDecimals(metric);
@@ -584,12 +629,21 @@ export function buildTimelineOption(input: TimelineOptionInput): EChartsCoreOpti
   const dashedPointerLine = { color: tokens.muted, width: 1, type: 'dashed' as const };
   const visibleSeries = series.filter((entry) => !hiddenSeriesIds?.has(entry.id));
 
+  const effectiveHighlights: readonly HighlightRange[] =
+    highlightRanges != null && highlightRanges.length > 0
+      ? highlightRanges
+      : highlightRange != null
+        ? [highlightRange]
+        : [];
+  const chartDatasetIds = activeDatasetIds != null ? new Set(activeDatasetIds) : extractDatasetIdsFromSeries(series);
+
   const visibleShifts = sceneShifts.filter((shift) => shift.frame >= axisMin && shift.frame <= axisMax);
   const markLine = showShifts && visibleShifts.length > 0 ? buildSceneShiftMarkLine(visibleShifts, tokens) : undefined;
   const markArea = buildTimelineMarkArea(
     metric,
     showReferenceBands,
-    highlightRange,
+    effectiveHighlights,
+    chartDatasetIds,
     frameOffset,
     frameCount,
     axisMin,
@@ -696,6 +750,7 @@ export function buildTimelineOption(input: TimelineOptionInput): EChartsCoreOpti
     },
     tooltip: {
       trigger: 'axis',
+      transitionDuration: 0,
       axisPointer: {
         type: 'line',
         lineStyle: dashedPointerLine,
@@ -836,6 +891,7 @@ export function buildPhaseOption(input: PhaseOptionInput): EChartsCoreOption {
     },
     tooltip: {
       trigger: 'axis',
+      transitionDuration: 0,
       axisPointer: { type: 'shadow' },
       confine: true,
       backgroundColor: tokens.surface,

@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { Highlighter, X, ZoomIn } from '@lucide/svelte';
+
   import { buildTimelineOption, TIMELINE_GRID, type DecimateFn, type DecimatePrunedFn } from '../chartOption';
   import { echarts, GLOBAL_CHART_SYNC_GROUP, readChartTokens, registerChartTheme, type EChartsType } from '../echarts';
   import { graphInteraction, type GraphDragMode } from '../graphInteraction.svelte';
@@ -30,6 +32,8 @@
   interface BrushDragSession {
     pointerId: number;
     mode: GraphDragMode;
+    additiveHighlight: boolean;
+    startDisplayFrame: number;
     startX: number;
     currentX: number;
     plotLeft: number;
@@ -159,10 +163,6 @@
     if (event.button !== 0 || event.altKey) return;
     if (frameCount <= 1) return;
 
-    const mode: GraphDragMode =
-      event.ctrlKey || event.metaKey || graphInteraction.dragMode === 'highlight' ? 'highlight' : 'zoom';
-    if (mode === 'zoom' && onWindowChange == null) return;
-
     const rect = getPlotRect();
     if (rect == null) return;
 
@@ -184,10 +184,24 @@
     const maxLocalFrame = Math.max(frameCount - 1, 0);
     const curStart = Math.max(0, Math.min(maxLocalFrame, Math.floor(windowStart)));
     const curEnd = Math.max(curStart, Math.min(maxLocalFrame, Math.ceil(resolvedWindowEnd)));
+    const clickedDisplayFrame = pixelToDisplayFrame(offsetX, plotLeft, plotRight, curStart, curEnd);
+
+    if (event.shiftKey) {
+      event.preventDefault();
+      graphInteraction.applyShiftClick(clickedDisplayFrame, event.ctrlKey || event.metaKey);
+      suppressNextClick = true;
+      return;
+    }
+
+    const additiveHighlight = event.ctrlKey || event.metaKey;
+    const mode: GraphDragMode = additiveHighlight || graphInteraction.dragMode === 'highlight' ? 'highlight' : 'zoom';
+    if (mode === 'zoom' && onWindowChange == null) return;
 
     brushDrag = {
       pointerId: event.pointerId ?? 0,
       mode,
+      additiveHighlight,
+      startDisplayFrame: clickedDisplayFrame,
       startX: offsetX,
       currentX: offsetX,
       plotLeft,
@@ -266,10 +280,15 @@
 
     if (session.active && overlay != null) {
       if (session.mode === 'highlight') {
-        graphInteraction.setHighlightRange({
+        const range = {
           start: overlay.startDisplayFrame,
           end: overlay.endDisplayFrame,
-        });
+        };
+        if (session.additiveHighlight) {
+          graphInteraction.addHighlightRange(range);
+        } else {
+          graphInteraction.setHighlightRange(range);
+        }
       } else if (onWindowChange != null) {
         const maxLocal = Math.max(frameCount - 1, 0);
         const nextStartLocal = Math.max(0, Math.min(maxLocal, overlay.startDisplayFrame - frameOffset));
@@ -279,6 +298,8 @@
           onWindowChange(nextStartLocal, nextEndLocal);
         }
       }
+    } else {
+      graphInteraction.setAnchorFrame(session.startDisplayFrame);
     }
 
     brushDrag = null;
@@ -442,7 +463,7 @@
       outlierMode,
       showShifts,
       showReferenceBands,
-      highlightRange: graphInteraction.highlightRange,
+      highlightRanges: graphInteraction.highlightRanges,
     });
 
     chart.setOption(option, { replaceMerge: ['series'] });
@@ -480,37 +501,47 @@
       type="button"
       data-chart-tool="zoom"
       aria-pressed={graphInteraction.dragMode === 'zoom'}
-      title="Drag to zoom (hold Ctrl to highlight)"
+      title="Drag to zoom (Ctrl+drag to add highlight, Shift+click from anchor)"
       onclick={() => graphInteraction.setDragMode('zoom')}
-      class="rounded px-1.5 py-0.5 text-[10px] font-medium transition-colors {graphInteraction.dragMode === 'zoom'
+      class="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium transition-colors {graphInteraction.dragMode ===
+      'zoom'
         ? 'bg-accent-soft text-accent-strong'
         : 'text-muted hover:bg-raised/80 hover:text-fg'}"
     >
-      Zoom
+      <ZoomIn size={11} aria-hidden="true" />
+      <span>Zoom</span>
     </button>
     <button
       type="button"
       data-chart-tool="highlight"
       aria-pressed={graphInteraction.dragMode === 'highlight'}
-      title="Drag to highlight across all charts"
+      title="Drag to highlight (Ctrl+drag to add section, Shift+click from anchor)"
       onclick={() => graphInteraction.setDragMode('highlight')}
-      class="rounded px-1.5 py-0.5 text-[10px] font-medium transition-colors {graphInteraction.dragMode === 'highlight'
+      class="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium transition-colors {graphInteraction.dragMode ===
+      'highlight'
         ? 'bg-warn/18 text-warn'
         : 'text-muted hover:bg-raised/80 hover:text-fg'}"
     >
-      Highlight
+      <Highlighter size={11} aria-hidden="true" />
+      <span>Highlight</span>
     </button>
-    {#if graphInteraction.highlightRange !== null}
+    {#if graphInteraction.highlightRanges.length > 0}
+      {@const highlightCount = graphInteraction.highlightRanges.length}
+      {@const firstHighlight = graphInteraction.highlightRanges[0]}
       <button
         type="button"
         data-chart-tool="clear-highlight"
-        aria-label="Clear highlight"
-        title="Clear highlight F{graphInteraction.highlightRange.start}–F{graphInteraction.highlightRange.end}"
-        onclick={() => graphInteraction.clearHighlightRange()}
+        aria-label={highlightCount === 1 ? 'Clear highlight' : `Clear all ${highlightCount} highlights`}
+        title={highlightCount === 1
+          ? `Clear highlight F${firstHighlight.start}–F${firstHighlight.end}`
+          : `Clear all ${highlightCount} highlights`}
+        onclick={() => graphInteraction.clearHighlightRanges()}
         class="ml-0.5 flex items-center gap-1 border-l border-rule pl-1.5 pr-1 py-0.5 font-data text-[10px] text-warn transition-colors hover:text-fg"
       >
-        <span>F{graphInteraction.highlightRange.start}–F{graphInteraction.highlightRange.end}</span>
-        <span aria-hidden="true">×</span>
+        <span>
+          {highlightCount === 1 ? `F${firstHighlight.start}–F${firstHighlight.end}` : `${highlightCount} highlights`}
+        </span>
+        <X size={11} aria-hidden="true" />
       </button>
     {/if}
   </div>

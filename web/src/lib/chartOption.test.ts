@@ -629,10 +629,46 @@ describe('buildTimelineOption', () => {
     const outsideSeries = outsideOption.series as { markArea?: unknown }[];
     expect(outsideSeries[0].markArea).toBeUndefined();
   });
+
+  it('renders multiple highlightRanges in their assigned colors, filters local datasetIds, and sets tooltip transitionDuration to 0', () => {
+    const option = buildTimelineOption({
+      metric: 'ssimu2',
+      series: [makeSeries('ds-1', 'Encode A', CHART_TOKEN_FALLBACKS.accent, new Array(200).fill(82))],
+      frameCount: 200,
+      frameOffset: 0,
+      invertY: false,
+      fps: null,
+      tokens: CHART_TOKEN_FALLBACKS,
+      highlightRanges: [
+        { id: 'hl-1', start: 10, end: 30, color: '#fbbf24', datasetIds: null },
+        { id: 'hl-2', start: 50, end: 70, color: '#60a5fa', datasetIds: ['ds-1'] },
+        { id: 'hl-3', start: 90, end: 110, color: '#34d399', datasetIds: ['ds-2'] },
+      ],
+    });
+
+    expect((option.tooltip as { transitionDuration?: number }).transitionDuration).toBe(0);
+
+    const seriesList = option.series as {
+      markArea?: {
+        data: [
+          { xAxis?: number; name?: string; itemStyle?: { borderColor?: string; color?: string } },
+          { xAxis?: number },
+        ][];
+      };
+    }[];
+    const pairs = seriesList[0].markArea?.data ?? [];
+    expect(pairs).toHaveLength(2);
+    expect(pairs[0][0].xAxis).toBe(10);
+    expect(pairs[0][1].xAxis).toBe(30);
+    expect(pairs[0][0].itemStyle?.borderColor).toBe('#fbbf24');
+    expect(pairs[1][0].xAxis).toBe(50);
+    expect(pairs[1][1].xAxis).toBe(70);
+    expect(pairs[1][0].itemStyle?.borderColor).toBe('#60a5fa');
+  });
 });
 
 describe('buildPhaseOption', () => {
-  it('highlights worstPhase in danger and bestPhase in ok', () => {
+  it('highlights worstPhase in danger and bestPhase in ok and disables tooltip transition lag', () => {
     const option = buildPhaseOption({
       phaseProfile: [-1.2, 0.1, 0.9, 0.2],
       worstPhase: 0,
@@ -641,6 +677,7 @@ describe('buildPhaseOption', () => {
       tokens: CHART_TOKEN_FALLBACKS,
     });
 
+    expect((option.tooltip as { transitionDuration?: number }).transitionDuration).toBe(0);
     const series = option.series as { data: { itemStyle: { color: string } }[] }[];
     expect(series[0].data[0].itemStyle.color).toBe(CHART_TOKEN_FALLBACKS.danger);
     expect(series[0].data[1].itemStyle.color).toBe(CHART_TOKEN_FALLBACKS.accent);

@@ -76,6 +76,32 @@ describe('clickOutside', () => {
     action.destroy();
   });
 
+  it('does not call onClose when clicking a detached child whose composedPath no longer contains node', () => {
+    const wrapper = document.createElement('div');
+    const detachedIcon = document.createElement('span');
+    wrapper.append(detachedIcon);
+    document.body.append(wrapper);
+
+    const onClose = vi.fn();
+    const action = clickOutside(wrapper, { enabled: true, onClose });
+
+    detachedIcon.remove();
+
+    const detachedMousedown = new MouseEvent('mousedown', { bubbles: true });
+    Object.defineProperty(detachedMousedown, 'target', { value: detachedIcon });
+    vi.spyOn(detachedMousedown, 'composedPath').mockReturnValue([detachedIcon]);
+    document.dispatchEvent(detachedMousedown);
+
+    const detachedClick = new MouseEvent('click', { bubbles: true });
+    Object.defineProperty(detachedClick, 'target', { value: detachedIcon });
+    vi.spyOn(detachedClick, 'composedPath').mockReturnValue([detachedIcon]);
+    document.dispatchEvent(detachedClick);
+
+    expect(onClose).not.toHaveBeenCalled();
+
+    action.destroy();
+  });
+
   it('does not call onClose when clicking an element returned by ignore()', () => {
     const popover = document.createElement('div');
     const externalTrigger = document.createElement('button');

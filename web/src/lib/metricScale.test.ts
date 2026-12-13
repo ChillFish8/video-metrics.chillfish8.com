@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest';
 
-import { formatDurationShort, parseTimecodeToSeconds, parseWindowInput } from './metricScale';
+import {
+  formatDurationShort,
+  formatFpsLabel,
+  parseFpsInput,
+  parseTimecodeToSeconds,
+  parseWindowInput,
+} from './metricScale';
 
 describe('parseTimecodeToSeconds', () => {
   it('parses MM:SS, HH:MM:SS, suffixed seconds, and plain seconds', () => {
@@ -84,5 +90,38 @@ describe('formatDurationShort', () => {
     expect(formatDurationShort(3723)).toBe('1h 02m 03s');
     expect(formatDurationShort(-1)).toBe('0.00s');
     expect(formatDurationShort(Number.NaN)).toBe('0.00s');
+  });
+});
+
+describe('parseFpsInput', () => {
+  it('parses integer, float, and rational num/den frame rates', () => {
+    expect(parseFpsInput('24')).toBe(24);
+    expect(parseFpsInput('60')).toBe(60);
+    expect(parseFpsInput('23.976')).toBeCloseTo(23.976, 6);
+    expect(parseFpsInput('59.94')).toBeCloseTo(59.94, 6);
+    expect(parseFpsInput('  29.97 fps  ')).toBeCloseTo(29.97, 6);
+    expect(parseFpsInput('24000/1001')).toBeCloseTo(24000 / 1001, 6);
+    expect(parseFpsInput('30000 / 1001')).toBeCloseTo(30000 / 1001, 6);
+    expect(parseFpsInput('60000/1001 fps')).toBeCloseTo(60000 / 1001, 6);
+  });
+
+  it('rejects empty, zero, negative, divide-by-zero, and malformed values', () => {
+    expect(parseFpsInput('')).toBeNull();
+    expect(parseFpsInput('   ')).toBeNull();
+    expect(parseFpsInput('0')).toBeNull();
+    expect(parseFpsInput('-24')).toBeNull();
+    expect(parseFpsInput('24000/0')).toBeNull();
+    expect(parseFpsInput('0/1001')).toBeNull();
+    expect(parseFpsInput('24/1/2')).toBeNull();
+    expect(parseFpsInput('abc')).toBeNull();
+    expect(parseFpsInput('/1001')).toBeNull();
+    expect(parseFpsInput('24000/')).toBeNull();
+  });
+
+  it('formats FPS labels compactly', () => {
+    expect(formatFpsLabel(null)).toBe('FPS: Off');
+    expect(formatFpsLabel(60)).toBe('60 fps');
+    expect(formatFpsLabel(24000 / 1001)).toBe('23.976 fps');
+    expect(formatFpsLabel(59.94)).toBe('59.94 fps');
   });
 });

@@ -42,11 +42,15 @@ import { serializeWorkspaceSnapshot, type SavedSessionSnapshot } from '../storag
 import { clearShareHashFromHistory, extractSharePayloadFromUrl } from '../urlShare';
 import { analyzeSeries, decodeSharePayload, encodeSharePayload, parseFfvshipJson } from '../wasm/client';
 import {
+  appendHighlightRange,
   buildShareEncodeRequest,
+  buildStackedInitialLayout,
   hydrateRestoredWorkspace,
   hydrateSharePanes,
   normalizeHighlightRanges,
   offsetReportFrames,
+  patchHighlightRange,
+  pruneDatasetFromWorkspaceState,
   type BuildShareOptions,
   type RestorableDatasetEntry,
 } from './workspaceShare';
@@ -341,13 +345,24 @@ export class WorkspaceStore {
         this.startFrameOffset = 0;
         this.windowStart = 0;
         this.windowEnd = Math.max(added[0].frameCount - 1, 0);
+        const stacked = buildStackedInitialLayout(
+          added,
+          MAX_EDITOR_PANES,
+          () => this.createId('pane'),
+          () => this.createId('split'),
+          (dataset) => this.buildGraphTab(dataset),
+        );
+        this.panes = stacked.panes;
+        this.layoutTree = stacked.layoutTree;
+        this.paneOrientation = stacked.orientation;
+        this.activePaneId = stacked.activePaneId;
+      } else {
+        const targetPane = this.ensureActivePane();
+        const newTabs = added.map((dataset) => this.buildGraphTab(dataset));
+        this.panes = this.panes.map((pane) =>
+          pane.id === targetPane.id ? { ...pane, tabs: [...pane.tabs, ...newTabs], activeTabId: newTabs[0].id } : pane,
+        );
       }
-
-      const targetPane = this.ensureActivePane();
-      const newTabs = added.map((dataset) => this.buildGraphTab(dataset));
-      this.panes = this.panes.map((pane) =>
-        pane.id === targetPane.id ? { ...pane, tabs: [...pane.tabs, ...newTabs], activeTabId: newTabs[0].id } : pane,
-      );
       this.bootError = null;
     }
 
@@ -423,59 +438,21 @@ export class WorkspaceStore {
       return;
     }
 
-    const updatedPanes: EditorPaneState[] = this.panes.map((pane) => {
-      const nextTabs: EditorTab[] = [];
-      for (const tab of pane.tabs) {
-        if (tab.kind === 'analytics') {
-          if (tab.datasetId !== datasetId) nextTabs.push(tab);
-          continue;
-        }
-
-        const nextDatasetIds = tab.datasetIds.filter((id) => id !== datasetId);
-        if (nextDatasetIds.length > 0) {
-          nextTabs.push({ ...tab, datasetIds: nextDatasetIds });
-        }
-      }
-
-      const activeStillExists = nextTabs.some((tab) => tab.id === pane.activeTabId);
-      return {
-        ...pane,
-        tabs: nextTabs,
-        activeTabId: activeStillExists ? pane.activeTabId : (nextTabs[0]?.id ?? null),
-      };
+    const pruned = pruneDatasetFromWorkspaceState({
+      datasetId,
+      panes: this.panes,
+      layoutTree: this.layoutTree,
+      activePaneId: this.activePaneId,
+      paneOrientation: this.paneOrientation,
+      highlightRanges: this.highlightRanges,
+      createSplitId: () => this.createId('split'),
     });
 
-    const nonEmptyPanes = updatedPanes.filter((pane) => pane.tabs.length > 0);
-    if (nonEmptyPanes.length > 0) {
-      const paneMap = new Map(updatedPanes.map((pane) => [pane.id, pane]));
-      let nextTree = this.layoutTree;
-      for (const pane of updatedPanes) {
-        if (pane.tabs.length === 0) {
-          nextTree = removeLeafFromTree(nextTree, pane.id);
-          paneMap.delete(pane.id);
-        }
-      }
-
-      if (nextTree === null) {
-        nextTree = buildBalancedSplitTree(
-          nonEmptyPanes.map((pane) => pane.id),
-          this.paneOrientation,
-          () => this.createId('split'),
-        );
-      }
-
-      this.syncTreeAndPanes(nextTree, paneMap);
-      this.paneOrientation = getRootOrientation(this.layoutTree, this.paneOrientation);
-    } else if (updatedPanes.length > 0) {
-      const retained = updatedPanes.find((pane) => pane.id === this.activePaneId) ?? updatedPanes[0];
-      this.layoutTree = createLeafNode(retained.id);
-      this.panes = [retained];
-      this.activePaneId = retained.id;
-    }
-
-    if (!this.panes.some((pane) => pane.id === this.activePaneId)) {
-      this.activePaneId = this.panes[0]?.id ?? null;
-    }
+    this.panes = pruned.panes;
+    this.layoutTree = pruned.layoutTree;
+    this.activePaneId = pruned.activePaneId;
+    this.paneOrientation = pruned.paneOrientation;
+    this.highlightRanges = pruned.highlightRanges;
   }
 
   clearAll(): void {
@@ -497,6 +474,24 @@ export class WorkspaceStore {
 
   setHighlightRanges(ranges: HighlightRange[]): void {
     this.highlightRanges = normalizeHighlightRanges(ranges);
+  }
+
+  addHighlightRange(range: HighlightRange): HighlightRange | null {
+    const result = appendHighlightRange(this.highlightRanges, range, () => this.createId('hl'));
+    this.highlightRanges = result.ranges;
+    return result.added;
+  }
+
+  updateHighlightRange(index: number, patch: Partial<Omit<HighlightRange, 'id'>>): void {
+    this.highlightRanges = patchHighlightRange(this.highlightRanges, index, patch);
+  }
+
+  removeHighlightRange(index: number): void {
+    this.highlightRanges = this.highlightRanges.filter((_, idx) => idx !== index);
+  }
+
+  zoomToHighlightRange(range: HighlightRange): void {
+    this.setGlobalWindow(range.start - this.startFrameOffset, range.end - this.startFrameOffset);
   }
 
   clearHighlightRanges(): void {

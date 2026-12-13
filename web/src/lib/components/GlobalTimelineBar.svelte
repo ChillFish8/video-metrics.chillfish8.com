@@ -1,11 +1,14 @@
 <script lang="ts">
   import {
+    defaultHighlightColor,
     formatDurationShort,
     formatFrameLabel,
     formatTimecode,
+    hexToRgba,
     parseWindowInput,
     type TimelineInputMode,
   } from '../metricScale';
+  import type { HighlightRange } from '../types';
   import Button from '../ui/Button.svelte';
 
   interface Props {
@@ -14,6 +17,7 @@
     windowStart: number;
     windowEnd: number;
     fps?: number | null;
+    highlightRanges?: readonly HighlightRange[];
     onWindowChange: (startLocal: number, endLocal: number) => void;
     onResetWindow: () => void;
   }
@@ -24,6 +28,7 @@
     windowStart,
     windowEnd,
     fps = null,
+    highlightRanges = [],
     onWindowChange,
     onResetWindow,
   }: Props = $props();
@@ -46,6 +51,63 @@
   const leftPct = $derived(maxLocalFrame > 0 ? (clampedStart / maxLocalFrame) * 100 : 0);
   const rightPct = $derived(maxLocalFrame > 0 ? (clampedEnd / maxLocalFrame) * 100 : 100);
   const startThumbOnTop = $derived(clampedStart >= maxLocalFrame || (clampedStart >= clampedEnd && clampedStart > 0));
+
+  const timelineTicks = $derived.by(() => {
+    const fractions = [0, 0.25, 0.5, 0.75, 1];
+    return fractions.map((fraction) => {
+      const displayFrame = Math.round(displayMin + fraction * maxLocalFrame);
+      const timeLabel = hasFps && fps != null ? formatTimecode(displayFrame / fps) : null;
+      return {
+        fraction,
+        pct: fraction * 100,
+        frameLabel: String(displayFrame),
+        timeLabel,
+      };
+    });
+  });
+
+  const highlightBands = $derived.by(() => {
+    if (frameCount <= 0 || highlightRanges.length === 0) {
+      return [];
+    }
+
+    const bands: Array<{
+      key: string;
+      index: number;
+      leftPct: number;
+      widthPct: number;
+      fillColor: string;
+      borderColor: string;
+      title: string;
+    }> = [];
+
+    for (let index = 0; index < highlightRanges.length; index++) {
+      const range = highlightRanges[index];
+      if (!Number.isFinite(range.start) || !Number.isFinite(range.end)) continue;
+
+      const rawStart = Math.round(Math.min(range.start, range.end));
+      const rawEnd = Math.round(Math.max(range.start, range.end));
+      if (rawEnd < displayMin || rawStart > displayMax) continue;
+
+      const bandStart = Math.max(displayMin, rawStart);
+      const bandEnd = Math.min(displayMax, rawEnd);
+      const bandLeftPct = maxLocalFrame > 0 ? ((bandStart - displayMin) / maxLocalFrame) * 100 : 0;
+      const bandRightPct = maxLocalFrame > 0 ? ((bandEnd - displayMin) / maxLocalFrame) * 100 : 100;
+      const color = range.color?.trim() || defaultHighlightColor(index);
+
+      bands.push({
+        key: range.id ?? `hl-${index}-${bandStart}-${bandEnd}`,
+        index,
+        leftPct: bandLeftPct,
+        widthPct: Math.max(bandRightPct - bandLeftPct, 0.5),
+        fillColor: hexToRgba(color, 0.28),
+        borderColor: hexToRgba(color, 0.8),
+        title: `Highlight F${bandStart}–F${bandEnd}`,
+      });
+    }
+
+    return bands;
+  });
 
   const timecodeReadout = $derived.by(() => {
     if (!hasFps || fps == null) return null;
@@ -364,62 +426,101 @@
     />
   </div>
 
-  <div
-    bind:this={trackEl}
-    data-timeline-slider
-    data-timeline-well
-    class="timeline-slider relative flex h-6 min-w-44 flex-1 items-center rounded-[4px] border border-rule-strong bg-well select-none"
-  >
-    <div class="pointer-events-none absolute inset-y-1 left-1/4 w-px bg-white/[0.06]"></div>
-    <div class="pointer-events-none absolute inset-y-1 left-1/2 w-px bg-white/[0.06]"></div>
-    <div class="pointer-events-none absolute inset-y-1 left-3/4 w-px bg-white/[0.06]"></div>
-
-    <span class="pointer-events-none absolute left-1.5 font-data text-[9px] text-hint/70">
-      {formatBoundValue(displayMin)}
-    </span>
-    <span class="pointer-events-none absolute right-1.5 font-data text-[9px] text-hint/70">
-      {formatBoundValue(displayMax)}
-    </span>
+  <div class="flex min-w-44 flex-1 flex-col gap-0.5 select-none">
+    {#if hasFps}
+      <div data-timeline-ticks-top class="relative h-3 w-full font-data text-[9px] leading-none text-hint/80">
+        {#each timelineTicks as tick (tick.fraction)}
+          <span
+            class="pointer-events-none absolute top-0 whitespace-nowrap {tick.fraction === 0
+              ? 'left-0'
+              : tick.fraction === 1
+                ? 'right-0'
+                : '-translate-x-1/2'}"
+            style:left={tick.fraction > 0 && tick.fraction < 1 ? `${tick.pct}%` : undefined}
+          >
+            {tick.frameLabel}
+          </span>
+        {/each}
+      </div>
+    {/if}
 
     <div
-      data-timeline-active-bar
-      role="presentation"
-      class="absolute inset-y-0 border-x border-y border-x-accent/70 border-y-accent/45 bg-accent/[0.14] transition-colors hover:bg-accent/[0.22] {isFullRange
-        ? 'cursor-default'
-        : 'cursor-grab active:cursor-grabbing'}"
-      style:left="{leftPct}%"
-      style:width="{Math.max(rightPct - leftPct, 0)}%"
-      onpointerdown={handleBarPointerDown}
-      onpointermove={handleBarPointerMove}
-      onpointerup={handleBarPointerEnd}
-      onpointercancel={handleBarPointerEnd}
-    ></div>
+      bind:this={trackEl}
+      data-timeline-slider
+      data-timeline-well
+      class="timeline-slider relative flex h-6 w-full items-center rounded-[4px] border border-rule-strong bg-well select-none"
+    >
+      <div class="pointer-events-none absolute inset-y-1 left-1/4 w-px bg-white/[0.06]"></div>
+      <div class="pointer-events-none absolute inset-y-1 left-1/2 w-px bg-white/[0.06]"></div>
+      <div class="pointer-events-none absolute inset-y-1 left-3/4 w-px bg-white/[0.06]"></div>
 
-    <input
-      type="range"
-      aria-label="Start frame slider"
-      aria-valuetext={formatFrameLabel(displayStart, fps)}
-      min={0}
-      max={maxLocalFrame}
-      step={1}
-      value={clampedStart}
-      oninput={handleStartRangeInput}
-      class="timeline-range"
-      style:z-index={startThumbOnTop ? 4 : 2}
-    />
+      {#each highlightBands as band (band.key)}
+        <div
+          data-timeline-highlight-band={band.index}
+          title={band.title}
+          class="pointer-events-none absolute inset-y-0 border-x"
+          style:left="{band.leftPct}%"
+          style:width="{band.widthPct}%"
+          style:background-color={band.fillColor}
+          style:border-color={band.borderColor}
+        ></div>
+      {/each}
 
-    <input
-      type="range"
-      aria-label="End frame slider"
-      aria-valuetext={formatFrameLabel(displayEnd, fps)}
-      min={0}
-      max={maxLocalFrame}
-      step={1}
-      value={clampedEnd}
-      oninput={handleEndRangeInput}
-      class="timeline-range"
-      style:z-index={startThumbOnTop ? 2 : 3}
-    />
+      <div
+        data-timeline-active-bar
+        role="presentation"
+        class="absolute inset-y-0 border-x border-y border-x-accent/70 border-y-accent/45 bg-accent/[0.14] transition-colors hover:bg-accent/[0.22] {isFullRange
+          ? 'cursor-default'
+          : 'cursor-grab active:cursor-grabbing'}"
+        style:left="{leftPct}%"
+        style:width="{Math.max(rightPct - leftPct, 0)}%"
+        onpointerdown={handleBarPointerDown}
+        onpointermove={handleBarPointerMove}
+        onpointerup={handleBarPointerEnd}
+        onpointercancel={handleBarPointerEnd}
+      ></div>
+
+      <input
+        type="range"
+        aria-label="Start frame slider"
+        aria-valuetext={formatFrameLabel(displayStart, fps)}
+        min={0}
+        max={maxLocalFrame}
+        step={1}
+        value={clampedStart}
+        oninput={handleStartRangeInput}
+        class="timeline-range"
+        style:z-index={startThumbOnTop ? 4 : 2}
+      />
+
+      <input
+        type="range"
+        aria-label="End frame slider"
+        aria-valuetext={formatFrameLabel(displayEnd, fps)}
+        min={0}
+        max={maxLocalFrame}
+        step={1}
+        value={clampedEnd}
+        oninput={handleEndRangeInput}
+        class="timeline-range"
+        style:z-index={startThumbOnTop ? 2 : 3}
+      />
+    </div>
+
+    <div data-timeline-ticks-bottom class="relative h-3 w-full font-data text-[9px] leading-none text-hint/80">
+      {#each timelineTicks as tick (tick.fraction)}
+        <span
+          class="pointer-events-none absolute top-0 whitespace-nowrap {tick.fraction === 0
+            ? 'left-0'
+            : tick.fraction === 1
+              ? 'right-0'
+              : '-translate-x-1/2'}"
+          style:left={tick.fraction > 0 && tick.fraction < 1 ? `${tick.pct}%` : undefined}
+        >
+          {hasFps && tick.timeLabel !== null ? tick.timeLabel : tick.frameLabel}
+        </span>
+      {/each}
+    </div>
   </div>
 
   <div class="flex shrink-0 items-center gap-2.5">

@@ -294,4 +294,49 @@ describe('GlobalTimelineBar', () => {
     expect(onWindowChange).not.toHaveBeenCalled();
     expect(startInput.value).toBe('510');
   });
+
+  it('renders highlight bands on the track and places ticks outside the bar (bottom frames without FPS, top frames + bottom timestamps with FPS)', () => {
+    const noFpsContainer = render(GlobalTimelineBar, {
+      frameCount: 200,
+      frameOffset: 500,
+      windowStart: 0,
+      windowEnd: 199,
+      fps: null,
+      highlightRanges: [
+        { id: 'hl-1', start: 520, end: 560, color: '#fbbf24' },
+        { id: 'hl-2', start: 600, end: 640, color: '#60a5fa' },
+      ],
+      onWindowChange: vi.fn(),
+      onResetWindow: vi.fn(),
+    });
+
+    const bands = noFpsContainer.querySelectorAll('[data-timeline-highlight-band]');
+    expect(bands).toHaveLength(2);
+    expect(noFpsContainer.querySelector('[data-timeline-ticks-top]')).toBeNull();
+    const bottomTicksNoFps = noFpsContainer.querySelector('[data-timeline-ticks-bottom]');
+    expect(bottomTicksNoFps?.textContent).toContain('500');
+    expect(bottomTicksNoFps?.textContent).toContain('699');
+    // Track well itself has no tick text inside
+    const wellNoFps = noFpsContainer.querySelector('[data-timeline-well]');
+    expect(wellNoFps?.textContent?.trim()).toBe('');
+
+    const fpsContainer = render(GlobalTimelineBar, {
+      frameCount: 200,
+      frameOffset: 500,
+      windowStart: 0,
+      windowEnd: 199,
+      fps: 24,
+      highlightRanges: [{ id: 'hl-1', start: 520, end: 560, color: '#34d399' }],
+      onWindowChange: vi.fn(),
+      onResetWindow: vi.fn(),
+    });
+
+    const topTicks = fpsContainer.querySelector('[data-timeline-ticks-top]');
+    const bottomTicks = fpsContainer.querySelector('[data-timeline-ticks-bottom]');
+    expect(topTicks?.textContent).toContain('500');
+    expect(topTicks?.textContent).toContain('699');
+    expect(bottomTicks?.textContent).toContain(formatTimecode(500 / 24));
+    expect(bottomTicks?.textContent).toContain(formatTimecode(699 / 24));
+    expect(fpsContainer.querySelector('[data-timeline-well]')?.textContent?.trim()).toBe('');
+  });
 });

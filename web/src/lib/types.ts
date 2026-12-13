@@ -4,8 +4,11 @@ export type ShareBundleQuality = 'lossless' | SharePrecision;
 export type AnomalySignalKind = 'frame' | 'jod_delta';
 
 export interface HighlightRange {
+  id?: string;
   start: number;
   end: number;
+  color?: string;
+  datasetIds?: string[] | null;
 }
 export type ShiftUnit = 'score' | 'jod_per_frame';
 export type OutlierDisplayMode = 'markers' | 'raw' | 'prune';

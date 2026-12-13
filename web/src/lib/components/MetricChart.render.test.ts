@@ -102,6 +102,7 @@ function createPointerEvent(
     pointerId?: number;
     ctrlKey?: boolean;
     metaKey?: boolean;
+    shiftKey?: boolean;
   },
 ): Event {
   const event = new MouseEvent(type, {
@@ -112,6 +113,7 @@ function createPointerEvent(
     button: init.button ?? 0,
     ctrlKey: init.ctrlKey ?? false,
     metaKey: init.metaKey ?? false,
+    shiftKey: init.shiftKey ?? false,
   });
   Object.defineProperty(event, 'pointerId', {
     value: init.pointerId ?? 1,
@@ -440,7 +442,7 @@ describe('MetricChart highlight mode and floating tool pill', () => {
     flushSync();
 
     expect(onWindowChange).not.toHaveBeenCalled();
-    expect(graphInteraction.highlightRange).toEqual({ start: 550, end: 649 });
+    expect(graphInteraction.highlightRange).toMatchObject({ start: 550, end: 649 });
   });
 
   it('switches drag mode via the floating Highlight tool button, syncs across graphs, and clears via Clear button', () => {
@@ -491,7 +493,7 @@ describe('MetricChart highlight mode and floating tool pill', () => {
 
     expect(onWindowChangeA).not.toHaveBeenCalled();
     expect(onWindowChangeB).not.toHaveBeenCalled();
-    expect(graphInteraction.highlightRange).toEqual({ start: 550, end: 649 });
+    expect(graphInteraction.highlightRange).toMatchObject({ start: 550, end: 649 });
 
     // Both charts receive the synchronized markArea
     expect(mockState.lastOptions[0]?.series?.[0]?.markArea?.data?.[0]?.[0]?.xAxis).toBe(550);
@@ -540,5 +542,82 @@ describe('MetricChart highlight mode and floating tool pill', () => {
 
     expect(onWindowChange).not.toHaveBeenCalled();
     expect(graphInteraction.highlightRange).toBeNull();
+  });
+
+  it('supports Ctrl+drag additive multi-highlights, Shift+click file-selection ranges, and icons on tool pill', () => {
+    const onWindowChange = vi.fn();
+    const { wrapper } = renderChart({
+      metric: 'ssimu2',
+      series: makeSeries(200),
+      frameCount: 200,
+      frameOffset: 500,
+      windowStart: 0,
+      windowEnd: 199,
+      invertY: false,
+      fps: null,
+      heightPx: CHART_HEIGHT,
+      onWindowChange,
+    });
+
+    // Floating tool pill buttons render Lucide SVG icons
+    expect(wrapper.querySelector('[data-chart-tool="zoom"] svg')).not.toBeNull();
+    expect(wrapper.querySelector('[data-chart-tool="highlight"] svg')).not.toBeNull();
+
+    const plotLeft = TIMELINE_GRID.left;
+    const plotWidth = CHART_WIDTH - TIMELINE_GRID.left - TIMELINE_GRID.right;
+
+    // 1. Ctrl+drag creates first highlight [520..560] and sets anchorFrame = 560
+    wrapper.dispatchEvent(
+      createPointerEvent('pointerdown', { clientX: plotLeft + plotWidth * 0.1, clientY: 120, ctrlKey: true }),
+    );
+    wrapper.dispatchEvent(
+      createPointerEvent('pointermove', { clientX: plotLeft + plotWidth * 0.3, clientY: 120, ctrlKey: true }),
+    );
+    wrapper.dispatchEvent(
+      createPointerEvent('pointerup', { clientX: plotLeft + plotWidth * 0.3, clientY: 120, ctrlKey: true }),
+    );
+    flushSync();
+
+    expect(graphInteraction.highlightRanges).toHaveLength(1);
+    const firstRange = graphInteraction.highlightRanges[0];
+    expect(graphInteraction.anchorFrame).toBe(firstRange.end);
+
+    // 2. Second Ctrl+drag adds a separate highlight section without removing the first
+    wrapper.dispatchEvent(
+      createPointerEvent('pointerdown', { clientX: plotLeft + plotWidth * 0.6, clientY: 120, ctrlKey: true }),
+    );
+    wrapper.dispatchEvent(
+      createPointerEvent('pointermove', { clientX: plotLeft + plotWidth * 0.8, clientY: 120, ctrlKey: true }),
+    );
+    wrapper.dispatchEvent(
+      createPointerEvent('pointerup', { clientX: plotLeft + plotWidth * 0.8, clientY: 120, ctrlKey: true }),
+    );
+    flushSync();
+
+    expect(graphInteraction.highlightRanges).toHaveLength(2);
+    expect(mockState.lastOptions[0]?.series?.[0]?.markArea?.data).toHaveLength(2);
+    const clearBtn = wrapper.querySelector('[data-chart-tool="clear-highlight"]') as HTMLButtonElement;
+    expect(clearBtn?.textContent).toContain('2 highlights');
+    expect(clearBtn?.querySelector('svg')).not.toBeNull();
+
+    // 3. Ctrl+Shift+click adds a range from last anchorFrame to clicked frame
+    wrapper.dispatchEvent(
+      createPointerEvent('pointerdown', {
+        clientX: plotLeft + plotWidth * 0.9,
+        clientY: 120,
+        ctrlKey: true,
+        shiftKey: true,
+      }),
+    );
+    flushSync();
+    expect(graphInteraction.highlightRanges).toHaveLength(3);
+
+    // 4. Plain Shift+click replaces highlights with [anchor, clicked]
+    wrapper.dispatchEvent(
+      createPointerEvent('pointerdown', { clientX: plotLeft + plotWidth * 0.5, clientY: 120, shiftKey: true }),
+    );
+    flushSync();
+    expect(graphInteraction.highlightRanges).toHaveLength(1);
+    expect(onWindowChange).not.toHaveBeenCalled();
   });
 });

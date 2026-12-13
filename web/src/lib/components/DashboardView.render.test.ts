@@ -458,6 +458,7 @@ describe('DashboardView integration', () => {
   it('places layout helper controls inside HeaderBar with no main toolbar and supports single/horizontal/vertical/equalize and nested split gutter drag', () => {
     const store = new WorkspaceStore();
     store.loadDemoDatasets();
+    store.setSinglePaneLayout();
 
     const container = render(DashboardView, { store, onAddFiles: vi.fn() });
 
@@ -558,6 +559,7 @@ describe('DashboardView integration', () => {
   it('renders an always-present bottom drop zone in a scrollable main container, highlights on tab dragover, and stacks a new bottom row on drop', () => {
     const store = new WorkspaceStore();
     store.loadDemoDatasets();
+    store.setSinglePaneLayout();
 
     const container = render(DashboardView, { store, onAddFiles: vi.fn() });
 
@@ -663,5 +665,113 @@ describe('DashboardView integration', () => {
     flushSync();
     expect(store.hasDatasets).toBe(false);
     expect(store.panes).toHaveLength(0);
+  });
+
+  it('supports default stacked initial graphs, icon-only + button, custom FPS dropdown, Highlights popover, and Help popover', () => {
+    const store = new WorkspaceStore();
+    store.loadDemoDatasets();
+    store.addHighlightRange({ start: 20, end: 80 });
+    store.addHighlightRange({ start: 120, end: 200 });
+
+    const container = render(DashboardView, { store, onAddFiles: vi.fn() });
+
+    // Default stacked initial load: 2 demo datasets -> 2 vertically stacked panes
+    expect(store.panes).toHaveLength(2);
+    expect(store.paneOrientation).toBe('vertical');
+
+    // PaneTabBar "+" button has aria-label="Add tab" and no "Tab" text
+    const addTabTrigger = container.querySelector<HTMLButtonElement>('[data-add-tab-trigger]')!;
+    expect(addTabTrigger).not.toBeNull();
+    expect(addTabTrigger.getAttribute('aria-label')).toBe('Add tab');
+    expect(addTabTrigger.textContent?.trim()).toBe('');
+
+    // HeaderBar custom FPS dropdown supports rational num/den fractions and stays open on inside interaction
+    const fpsTrigger = container.querySelector<HTMLButtonElement>('[data-fps-trigger]')!;
+    fpsTrigger.click();
+    flushSync();
+
+    const fpsPopover = container.querySelector('[data-fps-popover]')!;
+    expect(fpsPopover).not.toBeNull();
+    const customFpsInput = fpsPopover.querySelector<HTMLInputElement>('[data-fps-custom-input]')!;
+    customFpsInput.value = '24000/1001';
+    customFpsInput.dispatchEvent(new Event('input', { bubbles: true }));
+    fpsPopover.querySelector<HTMLButtonElement>('[data-fps-custom-apply]')!.click();
+    flushSync();
+
+    expect(store.fps).toBeCloseTo(24000 / 1001, 6);
+    expect(fpsTrigger.textContent).toContain('23.976 fps');
+    // Popover stays open after clicking Apply inside it
+    expect(container.querySelector('[data-fps-popover]')).not.toBeNull();
+
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    flushSync();
+    expect(container.querySelector('[data-fps-popover]')).toBeNull();
+
+    // HighlightsPopover shows live count badge, color picker, Global/Local scope, click-to-zoom, delete, Clear all
+    const highlightsTrigger = container.querySelector<HTMLButtonElement>('[data-highlights-trigger]')!;
+    expect(highlightsTrigger.textContent).toContain('Highlights');
+    expect(highlightsTrigger.querySelector('[data-highlights-count]')?.textContent).toBe('(2)');
+
+    highlightsTrigger.click();
+    flushSync();
+
+    const highlightsPopover = container.querySelector('[data-highlights-popover]')!;
+    expect(highlightsPopover).not.toBeNull();
+    expect(highlightsPopover.querySelectorAll('[data-highlight-item]')).toHaveLength(2);
+
+    // Pick Cyan color on highlight 0 -> stays open
+    const cyanBtn = highlightsPopover.querySelector<HTMLButtonElement>(
+      '[data-highlight-colors="0"] [data-highlight-color="cyan"]',
+    )!;
+    cyanBtn.click();
+    flushSync();
+    expect(store.highlightRanges[0].color).toBe('#22d3ee');
+    expect(container.querySelector('[data-highlights-popover]')).not.toBeNull();
+
+    // Toggle Local scope on highlight 0 and toggle dataset checkbox -> stays open
+    const localBtn = highlightsPopover.querySelector<HTMLButtonElement>(
+      '[data-highlight-scope="0"] [data-scope-option="local"]',
+    )!;
+    localBtn.click();
+    flushSync();
+    expect(store.highlightRanges[0].datasetIds).toEqual([store.datasets[0].id]);
+    expect(container.querySelector('[data-highlights-popover]')).not.toBeNull();
+
+    // Click to zoom on highlight 1
+    highlightsPopover.querySelector<HTMLButtonElement>('[data-highlight-zoom="1"]')!.click();
+    flushSync();
+    expect(store.windowStart).toBe(120);
+    expect(store.windowEnd).toBe(200);
+
+    // Delete highlight 0 -> count drops to 1
+    highlightsPopover.querySelector<HTMLButtonElement>('[data-highlight-delete="0"]')!.click();
+    flushSync();
+    expect(store.highlightRanges).toHaveLength(1);
+    expect(highlightsTrigger.querySelector('[data-highlights-count]')?.textContent).toBe('(1)');
+
+    // Clear all -> count drops to 0
+    highlightsPopover.querySelector<HTMLButtonElement>('[data-highlights-clear-all]')!.click();
+    flushSync();
+    expect(store.highlightRanges).toHaveLength(0);
+
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    flushSync();
+    expect(container.querySelector('[data-highlights-popover]')).toBeNull();
+
+    // HelpPopover opens with cheat sheet sections and closes on Escape
+    const helpTrigger = container.querySelector<HTMLButtonElement>('[data-help-trigger]')!;
+    helpTrigger.click();
+    flushSync();
+
+    const helpPopover = container.querySelector('[data-help-popover]')!;
+    expect(helpPopover).not.toBeNull();
+    expect(helpPopover.textContent).toContain('Zoom & Hover');
+    expect(helpPopover.textContent).toContain('Multi-Section Highlights');
+    expect(helpPopover.textContent).toContain('Tab Docking & Bottom Stack');
+    expect(helpPopover.textContent).toContain('Share & Saved Sessions');
+
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    flushSync();
+    expect(container.querySelector('[data-help-popover]')).toBeNull();
   });
 });

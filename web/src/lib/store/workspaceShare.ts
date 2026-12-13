@@ -1,5 +1,12 @@
 import { getDatasetColorFamily } from '../echarts';
-import { buildBalancedSplitTree, collectLeafPaneIds, createLeafNode, getRootOrientation } from '../layoutTree';
+import {
+  buildBalancedSplitTree,
+  collectLeafPaneIds,
+  createLeafNode,
+  getRootOrientation,
+  removeLeafFromTree,
+} from '../layoutTree';
+import { defaultHighlightColor } from '../metricScale';
 import { cloneLayoutTree, clonePanes, maxSnapshotIdSuffix, toFloat64Array } from '../storage/sessionsDb';
 import type {
   AnalyticsReport,
@@ -149,13 +156,216 @@ export function normalizeHighlightRanges(
       end = Math.min(end, clipGlobalEnd);
     }
 
-    normalized.push({ start, end });
+    const entry: HighlightRange = { start, end };
+    if (typeof range.id === 'string' && range.id.trim().length > 0) {
+      entry.id = range.id.trim();
+    }
+    if (typeof range.color === 'string' && range.color.trim().length > 0) {
+      entry.color = range.color.trim();
+    }
+    if (Array.isArray(range.datasetIds)) {
+      entry.datasetIds = range.datasetIds.filter((id): id is string => typeof id === 'string' && id.length > 0);
+    } else if (range.datasetIds === null) {
+      entry.datasetIds = null;
+    }
+
+    normalized.push(entry);
     if (normalized.length >= MAX_HIGHLIGHT_RANGES) {
       break;
     }
   }
 
   return normalized;
+}
+
+export function appendHighlightRange(
+  existing: readonly HighlightRange[],
+  range: HighlightRange,
+  createId: () => string,
+): { ranges: HighlightRange[]; added: HighlightRange | null } {
+  if (existing.length >= MAX_HIGHLIGHT_RANGES) {
+    return { ranges: [...existing], added: null };
+  }
+
+  if (!Number.isFinite(range.start) || !Number.isFinite(range.end)) {
+    return { ranges: [...existing], added: null };
+  }
+
+  const start = Math.max(0, Math.trunc(Math.min(range.start, range.end)));
+  const end = Math.max(start, Math.trunc(Math.max(range.start, range.end)));
+  const added: HighlightRange = {
+    id: range.id?.trim() || createId(),
+    start,
+    end,
+    color: range.color?.trim() || defaultHighlightColor(existing.length),
+    ...(range.datasetIds !== undefined ? { datasetIds: range.datasetIds ? [...range.datasetIds] : null } : {}),
+  };
+
+  return { ranges: [...existing, added], added };
+}
+
+export function patchHighlightRange(
+  existing: readonly HighlightRange[],
+  index: number,
+  patch: Partial<Omit<HighlightRange, 'id'>>,
+): HighlightRange[] {
+  if (index < 0 || index >= existing.length) {
+    return [...existing];
+  }
+
+  return existing.map((entry, idx) => {
+    if (idx !== index) {
+      return entry;
+    }
+
+    const rawStart = patch.start ?? entry.start;
+    const rawEnd = patch.end ?? entry.end;
+    const start = Math.max(0, Math.trunc(Math.min(rawStart, rawEnd)));
+    const end = Math.max(start, Math.trunc(Math.max(rawStart, rawEnd)));
+
+    return {
+      ...entry,
+      ...patch,
+      start,
+      end,
+    };
+  });
+}
+
+export function buildStackedInitialLayout(
+  datasets: readonly WorkspaceDataset[],
+  maxPanes: number,
+  createPaneId: () => string,
+  createSplitId: () => string,
+  buildGraphTab: (dataset: WorkspaceDataset) => GraphTab,
+): { panes: EditorPaneState[]; layoutTree: LayoutNode; orientation: PaneOrientation; activePaneId: string } {
+  const paneLimit = Math.max(1, Math.min(maxPanes, datasets.length));
+  const panes: EditorPaneState[] = [];
+
+  for (let i = 0; i < paneLimit; i++) {
+    const tab = buildGraphTab(datasets[i]);
+    panes.push({
+      id: createPaneId(),
+      tabs: [tab],
+      activeTabId: tab.id,
+    });
+  }
+
+  for (let i = paneLimit; i < datasets.length; i++) {
+    const lastPane = panes[panes.length - 1];
+    lastPane.tabs.push(buildGraphTab(datasets[i]));
+  }
+
+  const orientation: PaneOrientation = panes.length > 1 ? 'vertical' : 'horizontal';
+  const layoutTree =
+    panes.length === 1
+      ? createLeafNode(panes[0].id)
+      : (buildBalancedSplitTree(
+          panes.map((pane) => pane.id),
+          orientation,
+          createSplitId,
+        ) ?? createLeafNode(panes[0].id));
+
+  return {
+    panes,
+    layoutTree,
+    orientation,
+    activePaneId: panes[0].id,
+  };
+}
+
+export function pruneDatasetFromWorkspaceState(input: {
+  datasetId: string;
+  panes: readonly EditorPaneState[];
+  layoutTree: LayoutNode | null;
+  activePaneId: string | null;
+  paneOrientation: PaneOrientation;
+  highlightRanges: readonly HighlightRange[];
+  createSplitId: () => string;
+}): {
+  panes: EditorPaneState[];
+  layoutTree: LayoutNode | null;
+  activePaneId: string | null;
+  paneOrientation: PaneOrientation;
+  highlightRanges: HighlightRange[];
+} {
+  const { datasetId, activePaneId, createSplitId } = input;
+  const updatedPanes: EditorPaneState[] = input.panes.map((pane) => {
+    const nextTabs: EditorTab[] = [];
+    for (const tab of pane.tabs) {
+      if (tab.kind === 'analytics') {
+        if (tab.datasetId !== datasetId) nextTabs.push(tab);
+        continue;
+      }
+
+      const nextDatasetIds = tab.datasetIds.filter((id) => id !== datasetId);
+      if (nextDatasetIds.length > 0) {
+        nextTabs.push({ ...tab, datasetIds: nextDatasetIds });
+      }
+    }
+
+    const activeStillExists = nextTabs.some((tab) => tab.id === pane.activeTabId);
+    return {
+      ...pane,
+      tabs: nextTabs,
+      activeTabId: activeStillExists ? pane.activeTabId : (nextTabs[0]?.id ?? null),
+    };
+  });
+
+  let nextPanes: EditorPaneState[] = [...input.panes];
+  let nextTree = input.layoutTree;
+  let nextOrientation = input.paneOrientation;
+  let nextActivePaneId = activePaneId;
+
+  const nonEmptyPanes = updatedPanes.filter((pane) => pane.tabs.length > 0);
+  if (nonEmptyPanes.length > 0) {
+    const paneMap = new Map(updatedPanes.map((pane) => [pane.id, pane]));
+    for (const pane of updatedPanes) {
+      if (pane.tabs.length === 0) {
+        nextTree = removeLeafFromTree(nextTree, pane.id);
+        paneMap.delete(pane.id);
+      }
+    }
+
+    if (nextTree === null) {
+      nextTree = buildBalancedSplitTree(
+        nonEmptyPanes.map((pane) => pane.id),
+        input.paneOrientation,
+        createSplitId,
+      );
+    }
+
+    nextPanes = collectLeafPaneIds(nextTree)
+      .map((id) => paneMap.get(id))
+      .filter((pane): pane is EditorPaneState => pane !== undefined);
+    nextOrientation = getRootOrientation(nextTree, input.paneOrientation);
+  } else if (updatedPanes.length > 0) {
+    const retained = updatedPanes.find((pane) => pane.id === activePaneId) ?? updatedPanes[0];
+    nextTree = createLeafNode(retained.id);
+    nextPanes = [retained];
+    nextActivePaneId = retained.id;
+  }
+
+  if (!nextPanes.some((pane) => pane.id === nextActivePaneId)) {
+    nextActivePaneId = nextPanes[0]?.id ?? null;
+  }
+
+  const nextHighlights = input.highlightRanges.map((range) => {
+    if (!Array.isArray(range.datasetIds)) {
+      return range;
+    }
+
+    const remaining = range.datasetIds.filter((id) => id !== datasetId);
+    return { ...range, datasetIds: remaining.length > 0 ? remaining : null };
+  });
+
+  return {
+    panes: nextPanes,
+    layoutTree: nextTree,
+    activePaneId: nextActivePaneId,
+    paneOrientation: nextOrientation,
+    highlightRanges: nextHighlights,
+  };
 }
 
 export function buildShareEncodeRequest(input: BuildShareRequestInput): ShareEncodeRequest {

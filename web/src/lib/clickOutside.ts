@@ -59,8 +59,13 @@ export function clickOutside(
     return false;
   }
 
+  function isDetachedTarget(event: MouseEvent): boolean {
+    const target = event.target instanceof Node ? event.target : null;
+    return target !== null && !target.isConnected;
+  }
+
   function handleMousedown(event: MouseEvent): void {
-    if (isInside(event)) {
+    if (isDetachedTarget(event) || isInside(event)) {
       closedOnMousedown = false;
       return;
     }
@@ -75,7 +80,7 @@ export function clickOutside(
       return;
     }
 
-    if (isInside(event)) {
+    if (isDetachedTarget(event) || isInside(event)) {
       return;
     }
 

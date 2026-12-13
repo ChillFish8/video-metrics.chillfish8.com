@@ -58,11 +58,13 @@ describe('WorkspaceStore', () => {
     expect(store.frameCount).toBe(480);
     expect(store.windowStart).toBe(0);
     expect(store.windowEnd).toBe(479);
-    expect(store.panes).toHaveLength(1);
-    expect(store.panes[0].tabs).toHaveLength(2);
+    expect(store.panes).toHaveLength(2);
+    expect(store.paneOrientation).toBe('vertical');
+    expect(store.panes[0].tabs).toHaveLength(1);
+    expect(store.panes[1].tabs).toHaveLength(1);
 
     const firstTab = store.panes[0].tabs[0] as GraphTab;
-    const secondTab = store.panes[0].tabs[1] as GraphTab;
+    const secondTab = store.panes[1].tabs[0] as GraphTab;
     expect(firstTab.kind).toBe('graph');
     expect(firstTab.invertY).toBe(false);
     expect(secondTab.invertY).toBe(true);
@@ -76,12 +78,13 @@ describe('WorkspaceStore', () => {
     expect(appendResult.errors).toHaveLength(1);
     expect(appendResult.errors[0].message).toContain('Frame count mismatch');
     expect(store.datasets).toHaveLength(2);
-    expect(store.panes[0].tabs).toHaveLength(2);
+    expect(store.panes).toHaveLength(2);
   });
 
   it('supports Graph and Analytics tabs, splitting, moving with empty-pane pruning, reordering, and dataset deletion', () => {
     const store = new WorkspaceStore();
     store.loadDemoDatasets();
+    store.setSinglePaneLayout();
 
     const [ds0, ds1] = store.datasets;
     const pane1 = store.panes[0];
@@ -249,6 +252,7 @@ describe('WorkspaceStore', () => {
     // 2. Full metadata round-trip: fps, metric overrides, qnormExp, ShareGraphSettings, multi-pane layout.
     const source = new WorkspaceStore();
     source.loadDemoDatasets();
+    source.setSinglePaneLayout();
     source.setFps(23.976);
 
     const [ds0, ds1] = source.datasets;
@@ -321,6 +325,7 @@ describe('WorkspaceStore', () => {
   it('supports dockTabToPane across all 5 directions, nested splits, auto-prune, and MAX_EDITOR_PANES', () => {
     const store = new WorkspaceStore();
     store.loadDemoDatasets();
+    store.setSinglePaneLayout();
 
     const pane1Id = store.panes[0].id;
     const [tab0, tab1] = store.panes[0].tabs;
@@ -394,6 +399,7 @@ describe('WorkspaceStore', () => {
   it('retains one empty launcher leaf when removeDataset empties all panes while another dataset remains', () => {
     const store = new WorkspaceStore();
     store.loadDemoDatasets();
+    store.setSinglePaneLayout();
     const [ds0, ds1] = store.datasets;
 
     // Remove ds1's tab so both panes only hold tabs for ds0.
@@ -466,6 +472,7 @@ describe('WorkspaceStore', () => {
   it('supports dockTabToBottom for multi-row stacking, single-tab source prune, sole-pane no-op, and MAX_EDITOR_PANES cap', () => {
     const store = new WorkspaceStore();
     store.loadDemoDatasets();
+    store.setSinglePaneLayout();
 
     const pane1Id = store.panes[0].id;
     const [tab0, tab1] = store.panes[0].tabs;
@@ -625,5 +632,40 @@ describe('WorkspaceStore', () => {
 
     target.clearAll();
     expect(target.highlightRanges).toEqual([]);
+  });
+
+  it('caps default stacked initial panes at MAX_EDITOR_PANES and supports multi-highlight mutations & dataset pruning', () => {
+    const store = new WorkspaceStore();
+    const files = Array.from({ length: 10 }, (_, index) => ({
+      filename: `clip-${index + 1}.json`,
+      raw: makeSeriesJson(100, 80 + index),
+    }));
+
+    store.ingestRawFiles(files);
+    expect(store.datasets).toHaveLength(10);
+    expect(store.panes).toHaveLength(MAX_EDITOR_PANES);
+    expect(store.paneOrientation).toBe('vertical');
+    expect(store.panes[MAX_EDITOR_PANES - 1].tabs).toHaveLength(3);
+
+    const added1 = store.addHighlightRange({ start: 10, end: 25 });
+    const added2 = store.addHighlightRange({ start: 40, end: 60, datasetIds: [store.datasets[0].id] });
+    expect(added1?.id).toBeDefined();
+    expect(added2?.color).toBeDefined();
+    expect(store.highlightRanges).toHaveLength(2);
+
+    store.updateHighlightRange(0, { color: '#22d3ee' });
+    expect(store.highlightRanges[0].color).toBe('#22d3ee');
+
+    store.zoomToHighlightRange(store.highlightRanges[1]);
+    expect(store.windowStart).toBe(40);
+    expect(store.windowEnd).toBe(60);
+
+    // Removing the only dataset referenced by a local highlight resets its scope to global (null).
+    store.removeDataset(store.datasets[0].id);
+    expect(store.highlightRanges[1].datasetIds).toBeNull();
+
+    store.removeHighlightRange(0);
+    expect(store.highlightRanges).toHaveLength(1);
+    expect(store.highlightRanges[0].start).toBe(40);
   });
 });
