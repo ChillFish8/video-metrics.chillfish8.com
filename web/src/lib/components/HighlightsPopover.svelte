@@ -77,8 +77,9 @@
     inputEl?.blur();
   }
 
-  function handleDocumentClick(): void {
-    if (!open) {
+  function handlePopoverClick(event: MouseEvent): void {
+    const target = event.target as HTMLElement | null;
+    if (target?.closest('[data-highlights-clear-all], [data-highlight-delete]')) {
       return;
     }
 
@@ -207,11 +208,11 @@
     clearTransientState();
     onClearAll();
     graphInteraction.clearHighlightRanges();
+    graphInteraction.clearSelectedHighlight();
   }
 </script>
 
 <svelte:window onkeydowncapture={handleWindowKeydownCapture} />
-<svelte:document onclick={handleDocumentClick} />
 
 <div class="relative" use:clickOutside={{ enabled: open, onClose: closePopover }}>
   <button
@@ -233,8 +234,10 @@
   </button>
 
   {#if open}
+    <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
     <div
       data-highlights-popover
+      onclick={handlePopoverClick}
       class="absolute top-full right-0 z-40 mt-1.5 w-[36rem] max-w-[calc(100vw-2rem)] rounded-lg border border-rule-strong bg-raised p-3 text-xs shadow-xl"
     >
       <div class="mb-2.5 flex items-center justify-between gap-2">

@@ -175,16 +175,24 @@
     {/if}
 
     {#if dataset.metric === 'butteraugli' && dataset.qnorm !== null}
-      <select
-        aria-label="Butteraugli Q-norm exponent"
-        value={String(dataset.qnormExp || 5)}
-        onchange={handleQnormChange}
-        class="h-7 rounded-md border border-rule-strong bg-page px-1.5 font-mono text-xs text-fg focus-visible:outline-2 focus-visible:outline-accent"
-      >
-        {#each QNORM_EXPONENTS as exp (exp)}
-          <option value={String(exp)} class="bg-panel text-fg">Q{exp}</option>
-        {/each}
-      </select>
+      <Tooltip text="Power-mean exponent used to pool the Q-norm summary score across frames" side="bottom">
+        <label
+          data-qnorm-pool-control
+          class="inline-flex h-7 items-center gap-1 rounded-md border border-rule-strong bg-page px-1.5 text-[11px] text-muted"
+        >
+          <span>Q-pool</span>
+          <select
+            aria-label="Butteraugli Q-norm pooling exponent"
+            value={String(dataset.qnormExp || 5)}
+            onchange={handleQnormChange}
+            class="bg-transparent font-mono text-xs text-fg focus-visible:outline-none"
+          >
+            {#each QNORM_EXPONENTS as exp (exp)}
+              <option value={String(exp)} class="bg-panel text-fg">Q{exp}</option>
+            {/each}
+          </select>
+        </label>
+      </Tooltip>
     {/if}
 
     <div data-outlier-sensitivity-group class="inline-flex items-center gap-2 border-l border-rule pl-3">

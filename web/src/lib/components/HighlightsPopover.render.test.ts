@@ -377,4 +377,70 @@ describe('HighlightsPopover', () => {
       container.querySelector<HTMLButtonElement>('[data-highlight-delete="0"]')!.getAttribute('aria-label'),
     ).not.toBe('Confirm delete highlight');
   });
+
+  it('keeps Clear all and Delete armed after document click listeners run and disarms on clicks inside the popover', () => {
+    const onClearAll = vi.fn();
+    const onRemoveRange = vi.fn();
+    const documentClickSpy = vi.fn();
+    document.addEventListener('click', documentClickSpy, true);
+
+    try {
+      graphInteraction.selectHighlight('hl-1');
+      graphInteraction.setAnchorFrame(240);
+
+      const container = render(HighlightsPopover, {
+        highlightRanges: makeRanges(),
+        datasets: makeDatasets(),
+        fps: null,
+        onZoomToRange: vi.fn(),
+        onUpdateRange: vi.fn(),
+        onRemoveRange,
+        onClearAll,
+      });
+
+      container.querySelector<HTMLButtonElement>('[data-highlights-trigger]')?.click();
+      flushSync();
+      documentClickSpy.mockClear();
+
+      const clearAllBtn = container.querySelector<HTMLButtonElement>('[data-highlights-clear-all]')!;
+      const deleteBtn = container.querySelector<HTMLButtonElement>('[data-highlight-delete="0"]')!;
+      const popover = container.querySelector<HTMLElement>('[data-highlights-popover]')!;
+
+      // 1st click on Clear all stays armed even when document click listeners run
+      clearAllBtn.click();
+      flushSync();
+      expect(documentClickSpy).toHaveBeenCalledTimes(1);
+      expect(onClearAll).not.toHaveBeenCalled();
+      expect(clearAllBtn.textContent?.trim()).toBe('Confirm clear?');
+
+      // Clicking another element inside the popover disarms Clear all
+      popover.querySelector('span')!.click();
+      flushSync();
+      expect(clearAllBtn.textContent?.trim()).toBe('Clear all');
+
+      // Re-arm Clear all and confirm on 2nd click
+      clearAllBtn.click();
+      flushSync();
+      expect(clearAllBtn.textContent?.trim()).toBe('Confirm clear?');
+
+      clearAllBtn.click();
+      flushSync();
+      expect(onClearAll).toHaveBeenCalledTimes(1);
+      expect(graphInteraction.selectedHighlightId).toBeNull();
+      expect(graphInteraction.anchorFrame).toBeNull();
+
+      // 1st click on Delete stays armed after document click listeners run, 2nd click deletes
+      deleteBtn.click();
+      flushSync();
+      expect(onRemoveRange).not.toHaveBeenCalled();
+      expect(deleteBtn.textContent?.trim()).toBe('Confirm');
+
+      deleteBtn.click();
+      flushSync();
+      expect(onRemoveRange).toHaveBeenCalledTimes(1);
+      expect(onRemoveRange).toHaveBeenCalledWith(0);
+    } finally {
+      document.removeEventListener('click', documentClickSpy, true);
+    }
+  });
 });

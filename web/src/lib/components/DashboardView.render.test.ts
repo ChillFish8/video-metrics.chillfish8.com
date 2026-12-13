@@ -1093,4 +1093,29 @@ describe('DashboardView integration', () => {
     expect(store.panes.reduce((sum, pane) => sum + pane.tabs.length, 0)).toBe(totalTabsBefore);
     expect(container.querySelector(`[data-editor-pane="${pane0Id}"]`)?.getAttribute('data-pane-flashed')).toBe('true');
   });
+
+  it('unfocuses the active pane when clicking outside any editor pane and preserves the timeline sparkline', () => {
+    const store = new WorkspaceStore();
+    store.loadDemoDatasets();
+
+    const container = render(DashboardView, { store, onAddFiles: vi.fn() });
+
+    const pane0Id = store.panes[0].id;
+    const pane1Id = store.panes[1].id;
+    const pane0El = container.querySelector<HTMLElement>(`[data-editor-pane="${pane0Id}"]`)!;
+    const pane1El = container.querySelector<HTMLElement>(`[data-editor-pane="${pane1Id}"]`)!;
+    expect(store.activePaneId).toBe(pane0Id);
+    expect(pane0El.getAttribute('data-active-pane')).toBe('true');
+
+    // Pointer down on the header outside any [data-editor-pane] clears active pane focus
+    const header = container.querySelector('header')!;
+    header.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+    flushSync();
+
+    expect(store.activePaneId).toBeNull();
+    expect(pane0El.getAttribute('data-active-pane')).toBe('false');
+    expect(pane1El.getAttribute('data-active-pane')).toBe('false');
+    expect(container.querySelector('[data-global-timeline]')).not.toBeNull();
+    expect(container.querySelector('[data-timeline-sparkline]')).not.toBeNull();
+  });
 });

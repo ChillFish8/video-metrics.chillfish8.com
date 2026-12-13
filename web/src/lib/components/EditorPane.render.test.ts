@@ -816,13 +816,34 @@ describe('EditorPane', () => {
     await Promise.resolve();
     expect(exportMocks.copyChartCardToClipboard).toHaveBeenCalledTimes(1);
 
-    // Settings popover toggles outlierMode and Butteraugli extra norms, and closes on outside click.
+    // Direct Butteraugli norm toggle pills on the GraphTabView bar toggle 3-norm / Q-norm / inf-norm.
+    const threePill = container.querySelector<HTMLButtonElement>('[data-norm-pill="three"]')!;
+    const qnormPill = container.querySelector<HTMLButtonElement>('[data-norm-pill="qnorm"]')!;
+    const infPill = container.querySelector<HTMLButtonElement>('[data-norm-pill="inf"]')!;
+    expect(threePill.getAttribute('aria-pressed')).toBe('true');
+    expect(qnormPill.getAttribute('aria-pressed')).toBe('false');
+    expect(infPill.getAttribute('aria-pressed')).toBe('false');
+    qnormPill.click();
+    expect(onUpdateGraphTab).toHaveBeenCalledWith('tab-g', { showQnorm: true });
+    infPill.click();
+    expect(onUpdateGraphTab).toHaveBeenCalledWith('tab-g', { showInfNorm: true });
+
+    // Settings popover toggles outlierMode, Low..Extreme sensitivity slider, and Butteraugli extra norms, and closes on outside click.
     settingsBtn.click();
     flushSync();
     const settingsPopover = tabBar.querySelector('[data-chart-settings-popover]')!;
     expect(settingsPopover).not.toBeNull();
     settingsPopover.querySelector<HTMLButtonElement>('[data-outlier-mode="prune"]')?.click();
     expect(onUpdateGraphTab).toHaveBeenCalledWith('tab-g', { outlierMode: 'prune' });
+
+    const sensitivitySlider = settingsPopover.querySelector<HTMLInputElement>('[data-outlier-sensitivity-slider]')!;
+    expect(sensitivitySlider).not.toBeNull();
+    expect(settingsPopover.querySelector('[data-outlier-sensitivity-label]')?.textContent?.trim()).toBe('Medium');
+    expect(settingsPopover.querySelector('[data-outlier-sensitivity-help]')?.getAttribute('title')).toBeNull();
+    expect(settingsPopover.textContent).not.toContain('3.5σ');
+    sensitivitySlider.value = '3';
+    sensitivitySlider.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
 
     const qnormCheckbox = settingsPopover.querySelector<HTMLInputElement>('[data-norm-toggle="qnorm"]')!;
     const infCheckbox = settingsPopover.querySelector<HTMLInputElement>('[data-norm-toggle="inf"]')!;

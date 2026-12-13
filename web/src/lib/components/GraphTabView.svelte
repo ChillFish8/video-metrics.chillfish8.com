@@ -291,17 +291,58 @@
           <Badge tone="neutral" title="Metric was inferred from value distribution">auto</Badge>
         {/if}
 
-        {#if primaryDataset.metric === 'butteraugli' && primaryDataset.qnorm !== null}
-          <select
-            aria-label="Butteraugli Q-norm exponent"
-            value={String(primaryDataset.qnormExp || 5)}
-            onchange={handleQnormChange}
-            class="h-7 rounded-md border border-rule-strong bg-page px-1.5 font-mono text-xs text-fg focus-visible:outline-2 focus-visible:outline-accent"
+        {#if primaryDataset.metric === 'butteraugli' && onUpdateTab}
+          {@const primaryColorFamily = getDatasetColorFamily(0)}
+          <div
+            role="group"
+            aria-label="Butteraugli norms"
+            class="inline-flex items-center gap-0.5 rounded-md border border-rule bg-page p-0.5"
           >
-            {#each QNORM_EXPONENTS as exp (exp)}
-              <option value={String(exp)} class="bg-panel text-fg">Q{exp}</option>
-            {/each}
-          </select>
+            <button
+              type="button"
+              data-norm-pill="three"
+              aria-pressed={tab.showThreeNorm}
+              onclick={() => onUpdateTab({ showThreeNorm: !tab.showThreeNorm })}
+              class="inline-flex h-6 items-center gap-1 rounded border px-1.5 font-mono text-[11px] font-medium transition-colors {tab.showThreeNorm
+                ? 'border-rule-strong bg-raised text-fg'
+                : 'border-transparent text-muted opacity-65 hover:text-fg hover:opacity-100'}"
+            >
+              <span class="size-1.5 shrink-0 rounded-full" style:background-color={primaryColorFamily.primary}></span>
+              <span>3-norm</span>
+            </button>
+
+            {#if primaryDataset.qnorm !== null}
+              <button
+                type="button"
+                data-norm-pill="qnorm"
+                aria-pressed={tab.showQnorm}
+                onclick={() => onUpdateTab({ showQnorm: !tab.showQnorm })}
+                class="inline-flex h-6 items-center gap-1 rounded border px-1.5 font-mono text-[11px] font-medium transition-colors {tab.showQnorm
+                  ? 'border-rule-strong bg-raised text-fg'
+                  : 'border-transparent text-muted opacity-65 hover:text-fg hover:opacity-100'}"
+              >
+                <span class="size-1.5 shrink-0 rounded-full" style:background-color={primaryColorFamily.secondary}
+                ></span>
+                <span>Q-norm</span>
+              </button>
+            {/if}
+
+            {#if primaryDataset.infNorm !== null}
+              <button
+                type="button"
+                data-norm-pill="inf"
+                aria-pressed={tab.showInfNorm}
+                onclick={() => onUpdateTab({ showInfNorm: !tab.showInfNorm })}
+                class="inline-flex h-6 items-center gap-1 rounded border px-1.5 font-mono text-[11px] font-medium transition-colors {tab.showInfNorm
+                  ? 'border-rule-strong bg-raised text-fg'
+                  : 'border-transparent text-muted opacity-65 hover:text-fg hover:opacity-100'}"
+              >
+                <span class="size-1.5 shrink-0 rounded-full" style:background-color={primaryColorFamily.tertiary}
+                ></span>
+                <span>inf-norm</span>
+              </button>
+            {/if}
+          </div>
         {/if}
       </div>
 
@@ -314,13 +355,6 @@
             {formatScore(summary.pooledScore, primaryDataset.metric)}{meta.unit ? ` ${meta.unit}` : ''}
           </span>
         </span>
-
-        {#if primaryDataset.metric === 'butteraugli' && summary.qnormPooled !== null}
-          <span class="inline-flex items-baseline gap-1">
-            <span class="text-hint">Q{primaryDataset.qnormExp || 5}-norm</span>
-            <span class="text-fg">{formatScore(summary.qnormPooled, primaryDataset.metric)}</span>
-          </span>
-        {/if}
 
         {#if primaryDataset.metric === 'butteraugli' && summary.infMax !== null}
           <span class="inline-flex items-baseline gap-1">
@@ -345,7 +379,11 @@
         <span class="inline-flex items-baseline gap-1">
           <span class="text-hint">range</span>
           <span class="text-fg">
-            {formatScore(summary.min, primaryDataset.metric)}..{formatScore(summary.max, primaryDataset.metric)}
+            {formatScore(summary.min, primaryDataset.metric)}<span
+              class="mx-1 font-sans text-[10px] font-medium tracking-wider text-hint uppercase"
+            >
+              to
+            </span>{formatScore(summary.max, primaryDataset.metric)}
           </span>
         </span>
 
@@ -378,6 +416,30 @@
                 </button>
               </span>
             {/each}
+          </div>
+        {/if}
+        {#if primaryDataset.metric === 'butteraugli' && primaryDataset.qnorm !== null}
+          <div data-qnorm-pool-control class="ml-auto inline-flex items-center gap-1.5 border-l border-rule pl-3">
+            <Tooltip text="Power-mean exponent used to pool the Q-norm summary score across frames" side="bottom">
+              <label
+                class="inline-flex h-6 items-center gap-1 rounded border border-rule-strong bg-page px-1.5 font-sans text-[11px] text-muted"
+              >
+                <span>Pool Q</span>
+                <select
+                  aria-label="Butteraugli Q-norm pooling exponent"
+                  value={String(primaryDataset.qnormExp || 5)}
+                  onchange={handleQnormChange}
+                  class="bg-transparent font-mono text-[11px] text-fg focus-visible:outline-none"
+                >
+                  {#each QNORM_EXPONENTS as exp (exp)}
+                    <option value={String(exp)} class="bg-panel text-fg">{exp}</option>
+                  {/each}
+                </select>
+              </label>
+            </Tooltip>
+            {#if summary.qnormPooled !== null}
+              <span class="font-medium text-fg">{formatScore(summary.qnormPooled, primaryDataset.metric)}</span>
+            {/if}
           </div>
         {/if}
         {#if !hideInlineActions && onUpdateTab && onSetOutlierSigma}

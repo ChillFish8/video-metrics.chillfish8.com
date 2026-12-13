@@ -72,6 +72,7 @@
     const children = collectVerticalChildren(root);
     return children.length > 0 ? getLayoutNodeRowKey(children[children.length - 1]) : null;
   });
+  const hugGridHeight = $derived(manualGridHeight !== null || lastVerticalRowKey !== null);
   const minManualGridHeight = $derived(
     verticalRowCount > 0
       ? verticalRowCount * MIN_ROW_HEIGHT_PX + (verticalRowCount - 1) * SPLIT_GUTTER_PX
@@ -450,6 +451,12 @@
       manualGridHeight = clampManualGridHeight(baseHeight + step);
     }
   }
+  function handleDashboardPointerDown(event: PointerEvent): void {
+    const target = event.target as HTMLElement | null;
+    if (target && !target.closest('[data-editor-pane]')) {
+      store.unfocusPane();
+    }
+  }
 </script>
 
 <svelte:window ondragend={clearEdgeDropHighlights} onkeydown={handleGlobalKeydown} />
@@ -511,7 +518,12 @@
   <IconButton label="Dismiss shared snapshot banner" icon={X} size="sm" onclick={() => store.dismissSharedBanner()} />
 {/snippet}
 
-<div data-dashboard-view class="flex h-dvh flex-col overflow-hidden bg-page text-fg">
+<!-- svelte-ignore a11y_no_static_element_interactions -->
+<div
+  data-dashboard-view
+  onpointerdown={handleDashboardPointerDown}
+  class="flex h-dvh flex-col overflow-hidden bg-page text-fg"
+>
   <HeaderBar
     mode="dashboard"
     datasetCount={store.datasets.length}
@@ -558,7 +570,7 @@
       </div>
     {/if}
 
-    <div class="relative flex min-w-0 flex-1 flex-col">
+    <div class="relative flex min-w-0 flex-col {hugGridHeight ? 'shrink-0' : 'flex-1'}">
       {#if showSideDropZones}
         <div
           role="presentation"
@@ -609,14 +621,14 @@
           : minGridHeight > 0
             ? `${minGridHeight}px`
             : undefined}
-        class="flex min-w-0 flex-col {lastVerticalRowKey === null && manualGridHeight !== null ? 'shrink-0' : 'flex-1'}"
+        class="flex min-w-0 flex-col {hugGridHeight ? 'shrink-0' : 'flex-1'}"
       >
         {#if store.layoutTree !== null}
           <SplitPaneTree
             node={store.layoutTree}
             {panesById}
             paneCount={store.panes.length}
-            activePaneId={store.activePane?.id ?? null}
+            activePaneId={store.activePaneId}
             flashedPaneId={store.flashedPaneId}
             {otherPanesFor}
             datasets={store.datasets}

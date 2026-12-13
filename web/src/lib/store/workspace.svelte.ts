@@ -578,10 +578,19 @@ export class WorkspaceStore {
     this.setGlobalWindow(localFrame - safeRadius, localFrame + safeRadius);
   }
 
-  focusPane(paneId: string): void {
+  focusPane(paneId: string | null): void {
+    if (paneId === null) {
+      this.activePaneId = null;
+      return;
+    }
+
     if (this.panes.some((pane) => pane.id === paneId)) {
       this.activePaneId = paneId;
     }
+  }
+
+  unfocusPane(): void {
+    this.activePaneId = null;
   }
 
   setPaneOrientation(orientation: PaneOrientation): void {

@@ -626,8 +626,8 @@ describe('buildTimelineOption', () => {
       tokens: CHART_TOKEN_FALLBACKS,
       highlightRange: { start: 10, end: 80 },
     });
-    const outsideSeries = outsideOption.series as { markArea?: unknown }[];
-    expect(outsideSeries[0].markArea).toBeUndefined();
+    const outsideSeries = outsideOption.series as { markArea?: { data: unknown[] } }[];
+    expect(outsideSeries[0].markArea).toEqual({ silent: true, data: [] });
   });
 
   it('renders multiple highlightRanges in their assigned colors, filters local datasetIds, and sets tooltip transitionDuration to 0', () => {
@@ -773,8 +773,8 @@ describe('buildTimelineOption', () => {
       tokens: CHART_TOKEN_FALLBACKS,
       focusedFrame: 525,
     });
-    const outOfRangeSeries = outOfRange.series as { id: string; markLine?: unknown }[];
-    expect(outOfRangeSeries[0].markLine).toBeUndefined();
+    const outOfRangeSeries = outOfRange.series as { id: string; markLine?: { data: unknown[] } }[];
+    expect(outOfRangeSeries[0].markLine).toEqual({ silent: true, symbol: ['none', 'none'], data: [] });
     expect(outOfRangeSeries.find((entry) => entry.id === '__focused_frame')).toBeUndefined();
   });
 
@@ -824,6 +824,53 @@ describe('buildTimelineOption', () => {
     for (const line of denseLines) {
       expect(line.xAxis % 4).toBe(2);
     }
+  });
+
+  it('explicitly emits empty markArea and markLine on primary and placeholder series when overlays are cleared', () => {
+    const option = buildTimelineOption({
+      metric: 'ssimu2',
+      series: [makeSeries('ds-1', 'Encode A', CHART_TOKEN_FALLBACKS.accent, [80, 81, 82])],
+      frameCount: 3,
+      invertY: false,
+      fps: null,
+      tokens: CHART_TOKEN_FALLBACKS,
+      highlightRanges: [],
+      phaseOverlays: [],
+      sceneShifts: [],
+      showShifts: true,
+      focusedFrame: null,
+    });
+
+    const seriesList = option.series as {
+      id: string;
+      markArea?: { silent: boolean; data: unknown[] };
+      markLine?: { silent: boolean; symbol: string[]; data: unknown[] };
+    }[];
+    expect(seriesList[0].markArea).toEqual({ silent: true, data: [] });
+    expect(seriesList[0].markLine).toEqual({ silent: true, symbol: ['none', 'none'], data: [] });
+
+    const emptyOption = buildTimelineOption({
+      metric: 'ssimu2',
+      series: [],
+      frameCount: 3,
+      invertY: false,
+      fps: null,
+      tokens: CHART_TOKEN_FALLBACKS,
+      highlightRanges: [],
+      phaseOverlays: [],
+      sceneShifts: [],
+      showShifts: true,
+      focusedFrame: null,
+    });
+
+    const emptySeriesList = emptyOption.series as {
+      id: string;
+      markArea?: { silent: boolean; data: unknown[] };
+      markLine?: { silent: boolean; symbol: string[]; data: unknown[] };
+    }[];
+    expect(emptySeriesList[0].id).toBe('__empty_anchor');
+    expect(emptySeriesList[0].markArea).toEqual({ silent: true, data: [] });
+    expect(emptySeriesList[0].markLine).toEqual({ silent: true, symbol: ['none', 'none'], data: [] });
   });
 });
 

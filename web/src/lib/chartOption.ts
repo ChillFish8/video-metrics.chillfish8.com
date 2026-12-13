@@ -832,8 +832,8 @@ export function buildTimelineOption(input: TimelineOptionInput): EChartsCoreOpti
       id: '__empty_anchor',
       data: [],
       silent: true,
-      ...(markLine != null ? { markLine } : {}),
-      ...(markArea != null ? { markArea } : {}),
+      markLine: markLine ?? { silent: true, symbol: ['none', 'none'], data: [] },
+      markArea: markArea ?? { silent: true, data: [] },
     });
   } else {
     visibleSeries.forEach((entry, index) => {
@@ -864,8 +864,8 @@ export function buildTimelineOption(input: TimelineOptionInput): EChartsCoreOpti
         },
         itemStyle: { color: entry.color },
         emphasis: { focus: 'none' },
-        ...(index === 0 && markLine != null ? { markLine } : {}),
-        ...(index === 0 && markArea != null ? { markArea } : {}),
+        ...(index === 0 ? { markLine: markLine ?? { silent: true, symbol: ['none', 'none'], data: [] } } : {}),
+        ...(index === 0 ? { markArea: markArea ?? { silent: true, data: [] } } : {}),
       });
     });
   }
