@@ -254,6 +254,7 @@
     windowEnd={store.windowEnd}
     isWindowZoomed={store.isWindowZoomed}
     buildShare={(options) => store.buildSharePayload(options)}
+    buildBundle={(options) => store.buildShareBundle(options)}
   />
 {/snippet}
 

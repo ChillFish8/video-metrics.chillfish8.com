@@ -382,11 +382,29 @@ pub struct ShareEncodeResult {
     pub reason: Option<String>,
 }
 
+#[derive(Debug, Copy, Clone, Eq, PartialEq)]
+pub struct HighlightRange {
+    pub start: usize,
+    pub end: usize,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ShareViewState {
+    pub start_frame_offset: usize,
+    pub fps: Option<f64>,
+    pub window_start: Option<usize>,
+    pub window_end: Option<usize>,
+    pub highlight_ranges: Vec<HighlightRange>,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct DecodedShareData {
     pub precision: SharePrecision,
     pub start_frame_offset: usize,
     pub fps: Option<f64>,
+    pub window_start: Option<usize>,
+    pub window_end: Option<usize>,
+    pub highlight_ranges: Vec<HighlightRange>,
     pub datasets: Vec<ParsedDatasetData>,
     pub layout: Option<ShareWorkspaceLayout>,
 }

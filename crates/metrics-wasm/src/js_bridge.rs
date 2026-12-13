@@ -6,6 +6,7 @@ use crate::types::{
     AnalyticsReportData,
     CadenceResult,
     DecodedShareData,
+    HighlightRange,
     MetricErrorBounds,
     MetricKind,
     OutlierDisplayMode,
@@ -19,6 +20,7 @@ use crate::types::{
     ShareLayoutPane,
     SharePaneOrientation,
     SharePrecision,
+    ShareViewState,
     ShareWorkspaceLayout,
     SummaryStats,
     WorstSpan,
@@ -35,8 +37,7 @@ pub struct ShareEncodeDatasetMeta {
 
 pub struct ShareEncodeMeta {
     pub precision: Option<SharePrecision>,
-    pub start_frame_offset: usize,
-    pub fps: Option<f64>,
+    pub view: ShareViewState,
     pub datasets: Vec<ShareEncodeDatasetMeta>,
     pub layout: Option<ShareWorkspaceLayout>,
 }
@@ -491,6 +492,17 @@ pub fn decoded_share_to_js(decoded: &DecodedShareData) -> Result<JsValue, JsValu
     set_str(&object, "precision", decoded.precision.as_str())?;
     set_usize(&object, "startFrameOffset", decoded.start_frame_offset)?;
     set_opt_f64(&object, "fps", decoded.fps)?;
+    set_opt_usize(&object, "windowStart", decoded.window_start)?;
+    set_opt_usize(&object, "windowEnd", decoded.window_end)?;
+
+    let js_highlights = Array::new();
+    for range in &decoded.highlight_ranges {
+        let entry = new_object();
+        set_usize(&entry, "start", range.start)?;
+        set_usize(&entry, "end", range.end)?;
+        js_highlights.push(&entry);
+    }
+    set_prop(&object, "highlightRanges", &js_highlights.into())?;
 
     let layout_js = match &decoded.layout {
         Some(layout) => workspace_layout_to_js(layout)?,
@@ -596,6 +608,28 @@ fn parse_workspace_layout(value: &JsValue) -> Result<ShareWorkspaceLayout, JsVal
     Ok(ShareWorkspaceLayout { orientation, panes })
 }
 
+fn parse_highlight_ranges(meta: &JsValue) -> Result<Vec<HighlightRange>, JsValue> {
+    let value = get_prop(meta, "highlightRanges")?;
+    if is_missing(&value) {
+        return Ok(Vec::new());
+    }
+
+    let array = value
+        .dyn_into::<Array>()
+        .map_err(|_| JsValue::from_str("field 'highlightRanges' must be an array"))?;
+    let count = array.length();
+    let mut ranges = Vec::with_capacity(count as usize);
+
+    for index in 0..count {
+        let entry = array.get(index);
+        let start = get_req_usize(&entry, "start")?;
+        let end = get_req_usize(&entry, "end")?;
+        ranges.push(HighlightRange { start, end });
+    }
+
+    Ok(ranges)
+}
+
 pub fn parse_share_encode_meta(meta: &JsValue) -> Result<ShareEncodeMeta, JsValue> {
     if !meta.is_object() || meta.is_null() {
         return Err(JsValue::from_str("share encode metadata must be an object"));
@@ -611,6 +645,9 @@ pub fn parse_share_encode_meta(meta: &JsValue) -> Result<ShareEncodeMeta, JsValu
 
     let start_frame_offset = get_opt_usize(meta, "startFrameOffset")?.unwrap_or(0);
     let fps = get_opt_f64(meta, "fps")?;
+    let window_start = get_opt_usize(meta, "windowStart")?;
+    let window_end = get_opt_usize(meta, "windowEnd")?;
+    let highlight_ranges = parse_highlight_ranges(meta)?;
 
     let datasets_array = get_req_array(meta, "datasets")?;
     let dataset_count = datasets_array.length();
@@ -645,8 +682,13 @@ pub fn parse_share_encode_meta(meta: &JsValue) -> Result<ShareEncodeMeta, JsValu
 
     Ok(ShareEncodeMeta {
         precision,
-        start_frame_offset,
-        fps,
+        view: ShareViewState {
+            start_frame_offset,
+            fps,
+            window_start,
+            window_end,
+            highlight_ranges,
+        },
         datasets,
         layout,
     })

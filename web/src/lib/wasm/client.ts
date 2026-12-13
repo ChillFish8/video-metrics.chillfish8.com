@@ -83,7 +83,10 @@ export function decimateViewportPruned(
   }
 }
 
-export function encodeSharePayload(request: ShareEncodeRequest): ShareEncodeResult {
+function buildShareMetaPayload(request: ShareEncodeRequest): {
+  meta: Record<string, unknown>;
+  seriesArrays: Float64Array[];
+} {
   const seriesArrays: Float64Array[] = [];
 
   const datasets = request.datasets.map((dataset) => {
@@ -116,9 +119,18 @@ export function encodeSharePayload(request: ShareEncodeRequest): ShareEncodeResu
     precision: request.precision ?? null,
     startFrameOffset: request.startFrameOffset ?? 0,
     fps: request.fps ?? null,
+    windowStart: request.windowStart ?? null,
+    windowEnd: request.windowEnd ?? null,
+    highlightRanges: request.highlightRanges ?? [],
     datasets,
     layout: request.layout ?? null,
   };
+
+  return { meta, seriesArrays };
+}
+
+export function encodeSharePayload(request: ShareEncodeRequest): ShareEncodeResult {
+  const { meta, seriesArrays } = buildShareMetaPayload(request);
 
   try {
     return getWasm().encode_share_payload(meta, seriesArrays) as ShareEncodeResult;
@@ -130,6 +142,40 @@ export function encodeSharePayload(request: ShareEncodeRequest): ShareEncodeResu
 export function decodeSharePayload(encoded: string): ShareDecodeResult {
   try {
     return getWasm().decode_share_payload(encoded) as ShareDecodeResult;
+  } catch (error: unknown) {
+    throw normalizeError(error);
+  }
+}
+
+export function encodeBundlePayload(request: ShareEncodeRequest): ShareEncodeResult {
+  const { meta, seriesArrays } = buildShareMetaPayload(request);
+
+  try {
+    return getWasm().encode_bundle_payload(meta, seriesArrays) as ShareEncodeResult;
+  } catch (error: unknown) {
+    throw normalizeError(error);
+  }
+}
+
+export function decodeBundlePayload(encoded: string): ShareDecodeResult {
+  try {
+    return getWasm().decode_bundle_payload(encoded) as ShareDecodeResult;
+  } catch (error: unknown) {
+    throw normalizeError(error);
+  }
+}
+
+export function deflateBytes(bytes: Uint8Array): Uint8Array {
+  try {
+    return getWasm().deflate_bytes(bytes);
+  } catch (error: unknown) {
+    throw normalizeError(error);
+  }
+}
+
+export function inflateBytes(bytes: Uint8Array): Uint8Array {
+  try {
+    return getWasm().inflate_bytes(bytes);
   } catch (error: unknown) {
     throw normalizeError(error);
   }

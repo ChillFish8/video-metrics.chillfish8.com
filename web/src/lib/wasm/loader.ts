@@ -1,8 +1,12 @@
 import init, {
   analyze_series,
   decimate_viewport,
+  decode_bundle_payload,
   decode_share_payload,
+  deflate_bytes,
+  encode_bundle_payload,
   encode_share_payload,
+  inflate_bytes,
   initSync,
   parse_ffvship_json,
   type SyncInitInput,
@@ -15,6 +19,10 @@ export interface WasmBindings {
   decimate_viewport: typeof decimate_viewport;
   encode_share_payload: typeof encode_share_payload;
   decode_share_payload: typeof decode_share_payload;
+  encode_bundle_payload: typeof encode_bundle_payload;
+  decode_bundle_payload: typeof decode_bundle_payload;
+  deflate_bytes: typeof deflate_bytes;
+  inflate_bytes: typeof inflate_bytes;
 }
 
 const BINDINGS: WasmBindings = {
@@ -23,6 +31,10 @@ const BINDINGS: WasmBindings = {
   decimate_viewport,
   encode_share_payload,
   decode_share_payload,
+  encode_bundle_payload,
+  decode_bundle_payload,
+  deflate_bytes,
+  inflate_bytes,
 };
 
 let ready = false;

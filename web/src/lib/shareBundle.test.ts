@@ -1,0 +1,230 @@
+import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { beforeAll, describe, expect, it } from 'vitest';
+
+import { isShareBundleJson, parseShareBundle, SHARE_BUNDLE_FORMAT, SHARE_BUNDLE_VERSION } from './shareBundle';
+import { WorkspaceStore } from './store/workspace.svelte';
+import type { GraphTab, LayoutSplitNode } from './types';
+import { initWasmFromBytes } from './wasm/client';
+
+const currentDir = dirname(fileURLToPath(import.meta.url));
+const wasmPath = resolve(currentDir, 'wasm/pkg/metrics_wasm_bg.wasm');
+
+function makeNoisyRows(length: number): number[][] {
+  let seed = 0x12345678;
+  const nextRand = (): number => {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    return seed / 0xffffffff;
+  };
+  return Array.from({ length }, () => [Number((20 + nextRand() * 75).toFixed(4))]);
+}
+
+function assertBitExactFloat64(actual: Float64Array, expected: Float64Array): void {
+  expect(actual.length).toBe(expected.length);
+  const actualBits = new BigUint64Array(actual.buffer, actual.byteOffset, actual.length);
+  const expectedBits = new BigUint64Array(expected.buffer, expected.byteOffset, expected.length);
+  for (let i = 0; i < actual.length; i += 1) {
+    expect(actualBits[i]).toBe(expectedBits[i]);
+  }
+}
+
+beforeAll(() => {
+  const bytes = readFileSync(wasmPath);
+  initWasmFromBytes(bytes);
+});
+
+describe('shareBundle export and import', () => {
+  it('round-trips a lossless bundle with bit-exact Float64Array values, recursive layout, window, and highlights', () => {
+    const source = new WorkspaceStore();
+    source.loadDemoDatasets();
+
+    // Inject special IEEE-754 edge values into primary series to verify bit-exactness.
+    source.datasets[0].primary[0] = -0;
+    source.datasets[0].primary[1] = Number.NaN;
+    source.datasets[0].primary[2] = 84.12345678901234;
+    source.datasets[0].primary[3] = Number.MIN_VALUE;
+
+    source.setFps(23.976);
+    source.setGlobalWindow(60, 240);
+    source.setHighlightRanges([
+      { start: 80, end: 110 },
+      { start: 190, end: 225 },
+    ]);
+
+    const firstPaneId = source.panes[0].id;
+    const firstTab = source.panes[0].tabs[0] as GraphTab;
+    source.updateGraphTab(firstPaneId, firstTab.id, {
+      invertY: true,
+      showRollingBaseline: true,
+      outlierMode: 'prune',
+      showReferenceBands: true,
+    });
+    const splitPane = source.splitPane(firstPaneId, 'horizontal')!;
+    const analyticsTab = source.openAnalyticsTab(source.datasets[1].id, splitPane.id)!;
+    source.dockTabToPane(splitPane.id, analyticsTab.id, splitPane.id, 'bottom');
+    const rootSplitId = (source.layoutTree as LayoutSplitNode).id;
+    source.resizeSplit(rootSplitId, 0.65);
+
+    const built = source.buildShareBundle({ quality: 'lossless' });
+    expect(built.quality).toBe('lossless');
+    expect(built.datasetCount).toBe(2);
+    expect(built.frameCount).toBe(480);
+    expect(built.maxErrorByMetric).toBeNull();
+    expect(built.suggestedFilename).toContain('lossless');
+    expect(isShareBundleJson(built.json)).toBe(true);
+
+    const target = new WorkspaceStore();
+    const ingestResult = target.ingestRawFiles([{ filename: built.suggestedFilename, raw: built.json }]);
+
+    expect(ingestResult.errors).toHaveLength(0);
+    expect(ingestResult.added).toHaveLength(2);
+    expect(target.fps).toBe(23.976);
+    expect(target.windowStart).toBe(60);
+    expect(target.windowEnd).toBe(240);
+    expect(target.highlightRanges).toEqual([
+      { start: 80, end: 110 },
+      { start: 190, end: 225 },
+    ]);
+    expect(target.panes).toHaveLength(source.panes.length);
+    expect((target.layoutTree as LayoutSplitNode).ratio).toBeCloseTo(0.65, 5);
+    expect(target.sharedBanner?.precision).toBe('lossless');
+
+    assertBitExactFloat64(target.datasets[0].primary, source.datasets[0].primary);
+    assertBitExactFloat64(target.datasets[1].primary, source.datasets[1].primary);
+    expect(target.datasets[1].qnorm).not.toBeNull();
+    expect(target.datasets[1].infNorm).not.toBeNull();
+    assertBitExactFloat64(target.datasets[1].qnorm!, source.datasets[1].qnorm!);
+    assertBitExactFloat64(target.datasets[1].infNorm!, source.datasets[1].infNorm!);
+
+    const restoredTab = target.panes
+      .flatMap((pane) => pane.tabs)
+      .find((tab): tab is GraphTab => tab.kind === 'graph' && tab.id === firstTab.id);
+    expect(restoredTab).toBeDefined();
+    expect(restoredTab!.invertY).toBe(true);
+    expect(restoredTab!.showRollingBaseline).toBe(true);
+    expect(restoredTab!.outlierMode).toBe('prune');
+    expect(restoredTab!.showReferenceBands).toBe(true);
+  });
+
+  it('round-trips high, balanced, and compact compressed bundles without a 4 KB cap', () => {
+    const source = new WorkspaceStore();
+    source.ingestRawFiles([{ filename: 'huge-noisy-ssimu2.json', raw: JSON.stringify(makeNoisyRows(8000)) }]);
+    source.setFps(60);
+    source.setGlobalWindow(1000, 3500);
+    source.setHighlightRanges([
+      { start: 1200, end: 1400 },
+      { start: 2800, end: 3100 },
+    ]);
+
+    // Confirm URL share is blocked at 4 KB, while compressed bundles succeed cleanly.
+    const urlShare = source.buildSharePayload();
+    expect(urlShare.allowed).toBe(false);
+
+    for (const quality of ['high', 'balanced', 'compact'] as const) {
+      const built = source.buildShareBundle({ quality });
+      expect(built.quality).toBe(quality);
+      expect(built.byteLength).toBeGreaterThan(4096);
+      expect(built.maxErrorByMetric).not.toBeNull();
+
+      const target = new WorkspaceStore();
+      const result = target.ingestRawFiles([{ filename: built.suggestedFilename, raw: built.json }]);
+      expect(result.errors).toHaveLength(0);
+      expect(target.datasets).toHaveLength(1);
+      expect(target.datasets[0].frameCount).toBe(8000);
+      expect(target.fps).toBe(60);
+      expect(target.windowStart).toBe(1000);
+      expect(target.windowEnd).toBe(3500);
+      expect(target.highlightRanges).toEqual([
+        { start: 1200, end: 1400 },
+        { start: 2800, end: 3100 },
+      ]);
+      expect(target.sharedBanner?.precision).toBe(quality);
+
+      const maxErr = built.maxErrorByMetric!.ssimu2 + 1e-6;
+      for (let i = 0; i < 8000; i += 100) {
+        expect(Math.abs(target.datasets[0].primary[i] - source.datasets[0].primary[i])).toBeLessThanOrEqual(maxErr);
+      }
+    }
+  });
+
+  it('slices frames, shifts startFrameOffset, and clips highlightRanges when windowOnly is enabled', () => {
+    const source = new WorkspaceStore();
+    source.loadDemoDatasets();
+    source.setGlobalWindow(100, 199);
+    source.setHighlightRanges([
+      { start: 20, end: 50 }, // before window -> dropped
+      { start: 90, end: 120 }, // overlaps start -> clipped to 100..120
+      { start: 150, end: 170 }, // inside -> kept
+      { start: 185, end: 240 }, // overlaps end -> clipped to 185..199
+    ]);
+
+    const losslessBuilt = source.buildShareBundle({ quality: 'lossless', windowOnly: true });
+    const parsedLossless = parseShareBundle(losslessBuilt.json);
+    expect(parsedLossless.startFrameOffset).toBe(100);
+    expect(parsedLossless.windowStart).toBe(0);
+    expect(parsedLossless.windowEnd).toBe(99);
+    expect(parsedLossless.datasets[0].frameCount).toBe(100);
+    expect(parsedLossless.highlightRanges).toEqual([
+      { start: 100, end: 120 },
+      { start: 150, end: 170 },
+      { start: 185, end: 199 },
+    ]);
+
+    const compressedBuilt = source.buildShareBundle({ quality: 'balanced', windowOnly: true });
+    const parsedCompressed = parseShareBundle(compressedBuilt.json);
+    expect(parsedCompressed.startFrameOffset).toBe(100);
+    expect(parsedCompressed.datasets[0].frameCount).toBe(100);
+    expect(parsedCompressed.highlightRanges).toEqual([
+      { start: 100, end: 120 },
+      { start: 150, end: 170 },
+      { start: 185, end: 199 },
+    ]);
+  });
+
+  it('rejects malformed and invalid bundles without corrupting existing workspace state', () => {
+    expect(isShareBundleJson('[[80.1],[81.2]]')).toBe(false);
+    expect(() => parseShareBundle('not json')).toThrow(/Invalid JSON/);
+    expect(() => parseShareBundle(JSON.stringify({ format: 'other', version: 1 }))).toThrow(/Unrecognized/);
+    expect(() =>
+      parseShareBundle(JSON.stringify({ format: SHARE_BUNDLE_FORMAT, version: 99, quality: 'lossless' })),
+    ).toThrow(/Unsupported/);
+    expect(() =>
+      parseShareBundle(
+        JSON.stringify({ format: SHARE_BUNDLE_FORMAT, version: SHARE_BUNDLE_VERSION, quality: 'ultra' }),
+      ),
+    ).toThrow(/Invalid workspace bundle quality/);
+    expect(() =>
+      parseShareBundle(
+        JSON.stringify({
+          format: SHARE_BUNDLE_FORMAT,
+          version: SHARE_BUNDLE_VERSION,
+          quality: 'lossless',
+          datasets: [
+            {
+              id: 'ds-1',
+              name: 'corrupt',
+              metric: 'ssimu2',
+              frameCount: 4,
+              primaryData: '!!!invalid-base64!!!',
+            },
+          ],
+        }),
+      ),
+    ).toThrow(/Invalid base64url/);
+
+    const store = new WorkspaceStore();
+    store.loadDemoDatasets();
+    const badBundle = JSON.stringify({
+      format: SHARE_BUNDLE_FORMAT,
+      version: SHARE_BUNDLE_VERSION,
+      quality: 'high',
+      compressedCodecPayload: 'not-a-valid-codec-payload',
+    });
+
+    const result = store.ingestRawFiles([{ filename: 'broken.metrics-bundle.json', raw: badBundle }]);
+    expect(result.added).toHaveLength(0);
+    expect(result.errors).toHaveLength(1);
+    expect(store.datasets).toHaveLength(2);
+  });
+});

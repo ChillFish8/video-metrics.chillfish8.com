@@ -9,8 +9,12 @@ import {
   analyzeSeries,
   decimateViewport,
   decimateViewportPruned,
+  decodeBundlePayload,
   decodeSharePayload,
+  deflateBytes,
+  encodeBundlePayload,
   encodeSharePayload,
+  inflateBytes,
   initWasmFromBytes,
   isWasmReady,
   parseFfvshipJson,
@@ -351,5 +355,70 @@ describe('WASM client end-to-end', () => {
     expect(buildShareUrl('xyz', 'https://video-metrics.chillfish8.com/?d=old#other')).toBe(
       'https://video-metrics.chillfish8.com/#d=xyz',
     );
+  });
+
+  it('round-trips zoom window and multi-section highlightRanges in URL codec v2 and uncapped bundle codec', () => {
+    const [ssimu2Sample] = generateSampleDatasets();
+    const ssimu2 = parseFfvshipJson(ssimu2Sample.raw, ssimu2Sample.filename);
+
+    const highlights = [
+      { start: 1040, end: 1120 },
+      { start: 1250, end: 1310 },
+    ];
+
+    const urlEncoded = encodeSharePayload({
+      precision: 'high',
+      startFrameOffset: 1000,
+      fps: 24,
+      windowStart: 30,
+      windowEnd: 320,
+      highlightRanges: highlights,
+      datasets: [
+        {
+          name: ssimu2.name,
+          metric: ssimu2.metric,
+          qnormExp: ssimu2.qnormExp,
+          primary: ssimu2.primary,
+          qnorm: ssimu2.qnorm,
+          infNorm: ssimu2.infNorm,
+        },
+      ],
+    });
+
+    expect(urlEncoded.allowed).toBe(true);
+    const urlDecoded = decodeSharePayload(urlEncoded.encoded!);
+    expect(urlDecoded.windowStart).toBe(30);
+    expect(urlDecoded.windowEnd).toBe(320);
+    expect(urlDecoded.highlightRanges).toEqual(highlights);
+
+    // Uncapped bundle codec succeeds on 8,000 noisy frames and raw deflate/inflate is bit-exact.
+    const length = 8000;
+    const noisy = new Float64Array(length);
+    let state = 0x12345678;
+    for (let i = 0; i < length; i += 1) {
+      state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+      noisy[i] = (state / 0x100000000) * 100;
+    }
+
+    const bundleEncoded = encodeBundlePayload({
+      precision: 'high',
+      windowStart: 500,
+      windowEnd: 2500,
+      highlightRanges: [{ start: 600, end: 900 }],
+      datasets: [{ name: 'noisy-8k', metric: 'ssimu2', qnormExp: 0, primary: noisy, qnorm: null, infNorm: null }],
+    });
+    expect(bundleEncoded.allowed).toBe(true);
+    expect(bundleEncoded.encodedBytes).toBeGreaterThan(4096);
+
+    const bundleDecoded = decodeBundlePayload(bundleEncoded.encoded!);
+    expect(bundleDecoded.datasets[0].frameCount).toBe(8000);
+    expect(bundleDecoded.windowStart).toBe(500);
+    expect(bundleDecoded.windowEnd).toBe(2500);
+    expect(bundleDecoded.highlightRanges).toEqual([{ start: 600, end: 900 }]);
+
+    const rawBytes = new Uint8Array(noisy.buffer, noisy.byteOffset, noisy.byteLength);
+    const deflated = deflateBytes(rawBytes);
+    const inflated = inflateBytes(deflated);
+    expect(inflated).toEqual(rawBytes);
   });
 });

@@ -59,6 +59,7 @@ vi.mock('../echarts', async (importOriginal) => {
 const exportMocks = vi.hoisted(() => ({
   copyChartCardToClipboard: vi.fn().mockResolvedValue({ ok: true as const }),
   downloadChartCardPng: vi.fn().mockResolvedValue('demo-ssimu2.png'),
+  downloadShareBundle: vi.fn((_json: string, filename: string) => filename),
 }));
 
 vi.mock('../exportChart', async (importOriginal) => {
@@ -67,6 +68,14 @@ vi.mock('../exportChart', async (importOriginal) => {
     ...actual,
     copyChartCardToClipboard: exportMocks.copyChartCardToClipboard,
     downloadChartCardPng: exportMocks.downloadChartCardPng,
+  };
+});
+
+vi.mock('../shareBundle', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../shareBundle')>();
+  return {
+    ...actual,
+    downloadShareBundle: exportMocks.downloadShareBundle,
   };
 });
 
@@ -130,6 +139,7 @@ afterEach(() => {
   chartMocks.connect.mockClear();
   exportMocks.copyChartCardToClipboard.mockClear();
   exportMocks.downloadChartCardPng.mockClear();
+  exportMocks.downloadShareBundle.mockClear();
   tabDrag.end();
   window.history.replaceState(null, '', '/');
 });
@@ -296,23 +306,45 @@ describe('DashboardView integration', () => {
 
     const container = render(DashboardView, { store: largeStore, onAddFiles: vi.fn() });
     const trigger = container.querySelector('[data-share-trigger]') as HTMLButtonElement;
+    expect(trigger.textContent?.trim()).toBe('Share');
     trigger.click();
     flushSync();
 
-    // Full 8,000f payload is blocked.
+    // Full 8,000f payload is blocked in Link mode.
     expect(container.querySelector('[data-share-blocked-reason]')).not.toBeNull();
     const copyButton = container.querySelector('[data-share-copy-button]') as HTMLButtonElement;
     expect(copyButton.disabled).toBe(true);
 
-    // Enabling "Only selected window" brings payload < 4 KB and enables Copy Link.
+    // Switching to File mode allows uncapped JSON bundle export with Lossless selected by default.
+    const fileModeTab = container.querySelector('[data-share-mode="file"]') as HTMLButtonElement;
+    fileModeTab.click();
+    flushSync();
+
+    const losslessButton = container.querySelector('[data-bundle-quality="lossless"]') as HTMLButtonElement;
+    expect(losslessButton).not.toBeNull();
+    expect(losslessButton.getAttribute('aria-pressed')).toBe('true');
+    expect(container.querySelector('[data-bundle-size-readout]')).not.toBeNull();
+
+    const saveFileButton = container.querySelector('[data-share-save-file-button]') as HTMLButtonElement;
+    expect(saveFileButton.disabled).toBe(false);
+    saveFileButton.click();
+    flushSync();
+    expect(exportMocks.downloadShareBundle).toHaveBeenCalledTimes(1);
+
+    // Switch back to Link mode and verify "Only selected window" brings payload < 4 KB and enables Copy Link.
+    const linkModeTab = container.querySelector('[data-share-mode="link"]') as HTMLButtonElement;
+    linkModeTab.click();
+    flushSync();
+
     const windowOnlyCheckbox = container.querySelector('[data-share-window-only]') as HTMLInputElement;
     windowOnlyCheckbox.click();
     flushSync();
 
+    const activeCopyButton = container.querySelector('[data-share-copy-button]') as HTMLButtonElement;
     expect(container.querySelector('[data-share-blocked-reason]')).toBeNull();
-    expect(copyButton.disabled).toBe(false);
+    expect(activeCopyButton.disabled).toBe(false);
 
-    copyButton.click();
+    activeCopyButton.click();
     await Promise.resolve();
     await tick();
 
@@ -368,6 +400,12 @@ describe('DashboardView integration', () => {
 
     expect(store.startFrameOffset).toBe(200);
     expect(store.frameCount).toBe(51);
+
+    // Clearing the workspace via clearAll removes the #d= share fragment from browser history.
+    store.clearAll();
+    flushSync();
+    expect(window.location.hash).toBe('');
+    expect(window.location.search).toBe('');
   });
 
   it('transitions cleanly between LandingView and DashboardView on load, rejects mismatched drops, and clears', async () => {

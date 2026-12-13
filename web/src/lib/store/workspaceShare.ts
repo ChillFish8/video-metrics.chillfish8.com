@@ -1,11 +1,15 @@
-import { collectLeafPaneIds, getRootOrientation } from '../layoutTree';
+import { getDatasetColorFamily } from '../echarts';
+import { buildBalancedSplitTree, collectLeafPaneIds, createLeafNode, getRootOrientation } from '../layoutTree';
+import { cloneLayoutTree, clonePanes, maxSnapshotIdSuffix, toFloat64Array } from '../storage/sessionsDb';
 import type {
   AnalyticsReport,
   AnalyticsTab,
   EditorPaneState,
   EditorTab,
   GraphTab,
+  HighlightRange,
   LayoutNode,
+  MetricKind,
   PaneOrientation,
   ShareEditorTab,
   ShareEncodeDatasetInput,
@@ -35,6 +39,7 @@ export interface BuildShareRequestInput {
   windowStart: number;
   windowEnd: number;
   fps: number | null;
+  highlightRanges?: HighlightRange[];
   options: BuildShareOptions;
 }
 
@@ -116,9 +121,56 @@ function resolveOrderedPanes(panes: EditorPaneState[], layoutTree: LayoutNode | 
   return ordered.length > 0 ? ordered : panes;
 }
 
+const MAX_HIGHLIGHT_RANGES = 32;
+
+export function normalizeHighlightRanges(
+  ranges: readonly HighlightRange[] | undefined,
+  clipGlobalStart?: number,
+  clipGlobalEnd?: number,
+): HighlightRange[] {
+  if (!ranges || ranges.length === 0) {
+    return [];
+  }
+
+  const normalized: HighlightRange[] = [];
+  for (const range of ranges) {
+    if (!Number.isFinite(range.start) || !Number.isFinite(range.end)) {
+      continue;
+    }
+
+    let start = Math.max(0, Math.trunc(Math.min(range.start, range.end)));
+    let end = Math.max(start, Math.trunc(Math.max(range.start, range.end)));
+
+    if (clipGlobalStart !== undefined && clipGlobalEnd !== undefined) {
+      if (end < clipGlobalStart || start > clipGlobalEnd) {
+        continue;
+      }
+      start = Math.max(start, clipGlobalStart);
+      end = Math.min(end, clipGlobalEnd);
+    }
+
+    normalized.push({ start, end });
+    if (normalized.length >= MAX_HIGHLIGHT_RANGES) {
+      break;
+    }
+  }
+
+  return normalized;
+}
+
 export function buildShareEncodeRequest(input: BuildShareRequestInput): ShareEncodeRequest {
-  const { datasets, panes, layoutTree, paneOrientation, frameCount, startFrameOffset, windowStart, windowEnd, fps } =
-    input;
+  const {
+    datasets,
+    panes,
+    layoutTree,
+    paneOrientation,
+    frameCount,
+    startFrameOffset,
+    windowStart,
+    windowEnd,
+    fps,
+    highlightRanges,
+  } = input;
   const { options } = input;
 
   const selectedDatasets =
@@ -135,6 +187,10 @@ export function buildShareEncodeRequest(input: BuildShareRequestInput): ShareEnc
   const sliceStart = windowOnly ? windowStart : 0;
   const sliceEndExclusive = windowOnly ? windowEnd + 1 : frameCount;
   const nextStartFrameOffset = windowOnly ? startFrameOffset + windowStart : startFrameOffset;
+  const isZoomed = !windowOnly && frameCount > 0 && (windowStart > 0 || windowEnd < frameCount - 1);
+  const clipStart = windowOnly ? nextStartFrameOffset : undefined;
+  const clipEnd = windowOnly ? startFrameOffset + windowEnd : undefined;
+  const resolvedHighlights = normalizeHighlightRanges(highlightRanges, clipStart, clipEnd);
 
   const encodeDatasets: ShareEncodeDatasetInput[] = selectedDatasets.map((dataset) => ({
     name: dataset.name,
@@ -217,6 +273,9 @@ export function buildShareEncodeRequest(input: BuildShareRequestInput): ShareEnc
     precision: options.precision,
     startFrameOffset: nextStartFrameOffset,
     fps,
+    windowStart: isZoomed ? windowStart : null,
+    windowEnd: isZoomed ? windowEnd : null,
+    highlightRanges: resolvedHighlights,
     datasets: encodeDatasets,
     layout,
   };
@@ -292,5 +351,198 @@ export function hydrateSharePanes(input: HydrateSharePanesInput): HydrateSharePa
   return {
     panes: hydratedPanes,
     orientation,
+  };
+}
+
+export interface RestorableDatasetEntry {
+  id: string;
+  name: string;
+  metric: MetricKind;
+  metricInferred: boolean;
+  frameCount: number;
+  qnormExp: number;
+  outlierSigma: number;
+  primary: Float32Array | Float64Array;
+  qnorm: Float32Array | Float64Array | null;
+  infNorm: Float32Array | Float64Array | null;
+}
+
+export interface HydrateSnapshotInput {
+  datasets: RestorableDatasetEntry[];
+  layoutTree: LayoutNode | null;
+  panes: EditorPaneState[];
+  activePaneId: string | null;
+  paneOrientation: PaneOrientation;
+  startFrameOffset: number;
+  windowStart: number;
+  windowEnd: number;
+  fps: number | null;
+  highlightRanges: HighlightRange[];
+  fallbackLayout: ShareWorkspaceLayout | null;
+  label: string;
+  defaultOutlierSigma: number;
+  createPaneId: () => string;
+  createSplitId: () => string;
+  buildGraphTab: (
+    dataset: WorkspaceDataset,
+    extraDatasetIds?: string[],
+    title?: string,
+    settings?: ShareGraphSettings | null,
+  ) => GraphTab;
+  buildAnalyticsTab: (dataset: WorkspaceDataset, title?: string) => AnalyticsTab;
+}
+
+export interface HydrateSnapshotResult {
+  datasets: WorkspaceDataset[];
+  panes: EditorPaneState[];
+  layoutTree: LayoutNode | null;
+  activePaneId: string | null;
+  paneOrientation: PaneOrientation;
+  startFrameOffset: number;
+  fps: number | null;
+  highlightRanges: HighlightRange[];
+  expectedFrameCount: number;
+  maxIdSuffix: number;
+}
+
+export function hydrateRestoredWorkspace(input: HydrateSnapshotInput): HydrateSnapshotResult {
+  if (input.datasets.length === 0) {
+    throw new Error(`${input.label} contains no datasets.`);
+  }
+
+  const expectedFrameCount = input.datasets[0].frameCount;
+  for (const entry of input.datasets) {
+    if (entry.frameCount !== expectedFrameCount) {
+      throw new Error(
+        `${input.label} has mismatched frame counts: expected ${expectedFrameCount}, got ${entry.frameCount}.`,
+      );
+    }
+  }
+
+  const frameOffset = Number.isFinite(input.startFrameOffset) ? Math.max(0, Math.trunc(input.startFrameOffset)) : 0;
+
+  const restoredDatasets: WorkspaceDataset[] = input.datasets.map((entry, index) => {
+    const primary = entry.primary instanceof Float64Array ? entry.primary : toFloat64Array(entry.primary);
+    const qnorm =
+      entry.qnorm === null ? null : entry.qnorm instanceof Float64Array ? entry.qnorm : toFloat64Array(entry.qnorm);
+    const infNorm =
+      entry.infNorm === null
+        ? null
+        : entry.infNorm instanceof Float64Array
+          ? entry.infNorm
+          : toFloat64Array(entry.infNorm);
+    const outlierSigma =
+      Number.isFinite(entry.outlierSigma) && entry.outlierSigma > 0 ? entry.outlierSigma : input.defaultOutlierSigma;
+    const rawReport = analyzeSeries(primary, {
+      metric: entry.metric,
+      qnorm,
+      infNorm,
+      qnormExp: entry.qnormExp,
+      outlierSigma,
+    });
+    const report = offsetReportFrames(rawReport, frameOffset);
+    const columnCount = 1 + (qnorm !== null ? 1 : 0) + (infNorm !== null ? 1 : 0);
+
+    return {
+      id: entry.id,
+      name: entry.name,
+      metric: entry.metric,
+      metricInferred: entry.metricInferred,
+      frameCount: primary.length,
+      columnCount,
+      primary,
+      qnorm,
+      infNorm,
+      qnormExp: entry.qnormExp,
+      color: getDatasetColorFamily(index).primary,
+      report,
+      outlierSigma,
+    };
+  });
+
+  const maxIdSuffix = maxSnapshotIdSuffix({
+    version: 1,
+    datasets: restoredDatasets.map((entry) => ({
+      id: entry.id,
+      name: entry.name,
+      filename: entry.name,
+      metric: entry.metric,
+      metricInferred: entry.metricInferred,
+      qnormExp: entry.qnormExp,
+      frameCount: entry.frameCount,
+      nonFiniteCount: 0,
+      outlierSigma: entry.outlierSigma,
+      primary: new Float32Array(0),
+      qnorm: null,
+      infNorm: null,
+    })),
+    layoutTree: input.layoutTree,
+    panes: input.panes,
+    activePaneId: input.activePaneId,
+    paneOrientation: input.paneOrientation,
+    startFrameOffset: frameOffset,
+    windowStart: input.windowStart,
+    windowEnd: input.windowEnd,
+    fps: input.fps,
+  });
+
+  let paneOrientation = input.paneOrientation;
+  let panes: EditorPaneState[];
+  let layoutTree: LayoutNode | null;
+  let activePaneId: string | null;
+
+  const clonedPanes = clonePanes(input.panes);
+  if (clonedPanes.length > 0) {
+    const paneMap = new Map(clonedPanes.map((pane) => [pane.id, pane]));
+    layoutTree =
+      cloneLayoutTree(input.layoutTree) ??
+      buildBalancedSplitTree(
+        clonedPanes.map((pane) => pane.id),
+        input.paneOrientation,
+        input.createSplitId,
+      );
+    panes = collectLeafPaneIds(layoutTree)
+      .map((id) => paneMap.get(id))
+      .filter((pane): pane is EditorPaneState => pane !== undefined);
+    activePaneId =
+      input.activePaneId !== null && panes.some((pane) => pane.id === input.activePaneId)
+        ? input.activePaneId
+        : (panes[0]?.id ?? null);
+  } else if (input.fallbackLayout && input.fallbackLayout.panes.length > 0) {
+    const hydrated = hydrateSharePanes({
+      decodedLayout: input.fallbackLayout,
+      datasets: restoredDatasets,
+      startFrameOffset: frameOffset,
+      createPaneId: input.createPaneId,
+      buildGraphTab: input.buildGraphTab,
+      buildAnalyticsTab: input.buildAnalyticsTab,
+    });
+    paneOrientation = hydrated.orientation;
+    panes = hydrated.panes;
+    layoutTree = buildBalancedSplitTree(
+      hydrated.panes.map((pane) => pane.id),
+      hydrated.orientation,
+      input.createSplitId,
+    );
+    activePaneId = hydrated.panes[0]?.id ?? null;
+  } else {
+    const defaultTabs = restoredDatasets.map((dataset) => input.buildGraphTab(dataset));
+    const paneId = input.createPaneId();
+    panes = [{ id: paneId, tabs: defaultTabs, activeTabId: defaultTabs[0]?.id ?? null }];
+    layoutTree = createLeafNode(paneId);
+    activePaneId = paneId;
+  }
+
+  return {
+    datasets: restoredDatasets,
+    panes,
+    layoutTree,
+    activePaneId,
+    paneOrientation,
+    startFrameOffset: frameOffset,
+    fps: input.fps !== null && Number.isFinite(input.fps) && input.fps > 0 ? input.fps : null,
+    highlightRanges: normalizeHighlightRanges(input.highlightRanges),
+    expectedFrameCount,
+    maxIdSuffix,
   };
 }

@@ -601,4 +601,29 @@ describe('WorkspaceStore', () => {
     const allTabIds = restored.panes.flatMap((pane) => pane.tabs.map((tab) => tab.id));
     expect(new Set(allTabIds).size).toBe(allTabIds.length);
   });
+
+  it('persists zoom window and highlightRanges across URL share and resets them on clearAll', () => {
+    const source = new WorkspaceStore();
+    source.loadDemoDatasets();
+    source.setGlobalWindow(45, 210);
+    source.setHighlightRanges([
+      { start: 60, end: 95 },
+      { start: 150, end: 180 },
+    ]);
+
+    const share = source.buildSharePayload();
+    expect(share.allowed).toBe(true);
+
+    const target = new WorkspaceStore();
+    expect(target.hydrateFromUrl(buildShareFragment(share.encoded!), '')).toBe(true);
+    expect(target.windowStart).toBe(45);
+    expect(target.windowEnd).toBe(210);
+    expect(target.highlightRanges).toEqual([
+      { start: 60, end: 95 },
+      { start: 150, end: 180 },
+    ]);
+
+    target.clearAll();
+    expect(target.highlightRanges).toEqual([]);
+  });
 });

@@ -12,6 +12,14 @@ import {
 } from '../layoutTree';
 import { defaultInvertY } from '../metricScale';
 import { generateSampleDatasets } from '../sampleData';
+import {
+  buildShareBundle,
+  isShareBundleJson,
+  parseShareBundle,
+  type BuildShareBundleOptions,
+  type ParsedShareBundle,
+  type ShareBundleBuildResult,
+} from '../shareBundle';
 import type {
   AnalyticsReport,
   AnalyticsTab,
@@ -19,33 +27,31 @@ import type {
   EditorPaneState,
   EditorTab,
   GraphTab,
+  HighlightRange,
   LayoutNode,
   MetricKind,
   PaneOrientation,
   ParsedDataset,
+  ShareBundleQuality,
   ShareDecodeResult,
   ShareEncodeResult,
   ShareGraphSettings,
-  SharePrecision,
   WorkspaceDataset,
 } from '../types';
-import {
-  cloneLayoutTree,
-  clonePanes,
-  maxSnapshotIdSuffix,
-  serializeWorkspaceSnapshot,
-  toFloat64Array,
-  type SavedSessionSnapshot,
-} from '../storage/sessionsDb';
-import { extractSharePayloadFromUrl } from '../urlShare';
+import { serializeWorkspaceSnapshot, type SavedSessionSnapshot } from '../storage/sessionsDb';
+import { clearShareHashFromHistory, extractSharePayloadFromUrl } from '../urlShare';
 import { analyzeSeries, decodeSharePayload, encodeSharePayload, parseFfvshipJson } from '../wasm/client';
 import {
   buildShareEncodeRequest,
+  hydrateRestoredWorkspace,
   hydrateSharePanes,
+  normalizeHighlightRanges,
   offsetReportFrames,
   type BuildShareOptions,
+  type RestorableDatasetEntry,
 } from './workspaceShare';
 
+export type { BuildShareBundleOptions, ShareBundleBuildResult } from '../shareBundle';
 export type { BuildShareOptions } from './workspaceShare';
 export type {
   AnalyticsTab,
@@ -54,14 +60,16 @@ export type {
   EditorTab,
   EditorTabKind,
   GraphTab,
+  HighlightRange,
   LayoutNode,
   OutlierDisplayMode,
   PaneOrientation,
+  ShareBundleQuality,
   WorkspaceDataset,
 } from '../types';
 
 export interface ShareBannerInfo {
-  precision: SharePrecision;
+  precision: ShareBundleQuality;
   datasetCount: number;
   startFrameOffset: number;
   frameCount: number;
@@ -108,6 +116,7 @@ export class WorkspaceStore {
   windowStart = $state(0);
   windowEnd = $state(0);
   fps: number | null = $state(null);
+  highlightRanges: HighlightRange[] = $state([]);
   drawerOpen = $state(false);
   sharedBanner: ShareBannerInfo | null = $state(null);
   bootError: string | null = $state(null);
@@ -299,6 +308,12 @@ export class WorkspaceStore {
 
     for (const file of files) {
       try {
+        if (isShareBundleJson(file.raw)) {
+          const parsedBundle = parseShareBundle(file.raw);
+          const restored = this.hydrateFromShareBundle(parsedBundle);
+          return { added: restored, errors };
+        }
+
         const parsed = parseFfvshipJson(file.raw, file.filename);
         if (expectedFrameCount === null) {
           expectedFrameCount = parsed.frameCount;
@@ -472,10 +487,20 @@ export class WorkspaceStore {
     this.startFrameOffset = 0;
     this.windowStart = 0;
     this.windowEnd = 0;
+    this.highlightRanges = [];
     this.sharedBanner = null;
     this.bootError = null;
     this.drawerOpen = false;
     this.colorCursor = 0;
+    clearShareHashFromHistory();
+  }
+
+  setHighlightRanges(ranges: HighlightRange[]): void {
+    this.highlightRanges = normalizeHighlightRanges(ranges);
+  }
+
+  clearHighlightRanges(): void {
+    this.highlightRanges = [];
   }
 
   setGlobalWindow(startLocal: number, endLocal: number): void {
@@ -951,9 +976,27 @@ export class WorkspaceStore {
       windowStart: this.windowStart,
       windowEnd: this.windowEnd,
       fps: this.fps,
+      highlightRanges: this.highlightRanges,
       options,
     });
     return encodeSharePayload(request);
+  }
+
+  buildShareBundle(options: BuildShareBundleOptions): ShareBundleBuildResult {
+    return buildShareBundle({
+      datasets: this.datasets,
+      panes: this.panes,
+      layoutTree: this.layoutTree,
+      activePaneId: this.activePaneId,
+      paneOrientation: this.paneOrientation,
+      frameCount: this.frameCount,
+      startFrameOffset: this.startFrameOffset,
+      windowStart: this.windowStart,
+      windowEnd: this.windowEnd,
+      fps: this.fps,
+      highlightRanges: this.highlightRanges,
+      options,
+    });
   }
 
   hydrateFromEncodedShare(encoded: string): ShareDecodeResult {
@@ -996,8 +1039,16 @@ export class WorkspaceStore {
       () => this.createId('split'),
     );
     this.activePaneId = hydratedPanes[0]?.id ?? null;
-    this.windowStart = 0;
-    this.windowEnd = Math.max(expectedFrameCount - 1, 0);
+
+    const maxFrame = Math.max(expectedFrameCount - 1, 0);
+    if (decoded.windowStart !== null && decoded.windowEnd !== null) {
+      this.setGlobalWindow(decoded.windowStart, decoded.windowEnd);
+    } else {
+      this.windowStart = 0;
+      this.windowEnd = maxFrame;
+    }
+
+    this.highlightRanges = normalizeHighlightRanges(decoded.highlightRanges);
     this.sharedBanner = {
       precision: decoded.precision,
       datasetCount: hydratedDatasets.length,
@@ -1038,87 +1089,86 @@ export class WorkspaceStore {
   }
 
   hydrateFromSessionSnapshot(snapshot: SavedSessionSnapshot): void {
-    if (snapshot.datasets.length === 0) {
-      throw new Error('Saved session contains no datasets.');
-    }
+    this.applyRestoredSnapshot({
+      datasets: snapshot.datasets,
+      layoutTree: snapshot.layoutTree,
+      panes: snapshot.panes,
+      activePaneId: snapshot.activePaneId,
+      paneOrientation: snapshot.paneOrientation,
+      startFrameOffset: snapshot.startFrameOffset,
+      windowStart: snapshot.windowStart,
+      windowEnd: snapshot.windowEnd,
+      fps: snapshot.fps,
+      highlightRanges: [],
+      bannerPrecision: null,
+      fallbackLayout: null,
+      label: 'Saved session',
+    });
+  }
 
-    const expectedFrameCount = snapshot.datasets[0].frameCount;
-    for (const entry of snapshot.datasets) {
-      if (entry.frameCount !== expectedFrameCount) {
-        throw new Error(
-          `Saved session has mismatched frame counts: expected ${expectedFrameCount}, got ${entry.frameCount}.`,
-        );
-      }
-    }
+  hydrateFromShareBundle(bundle: ParsedShareBundle): WorkspaceDataset[] {
+    this.applyRestoredSnapshot({
+      datasets: bundle.datasets,
+      layoutTree: bundle.layoutTree,
+      panes: bundle.panes,
+      activePaneId: bundle.activePaneId,
+      paneOrientation: bundle.paneOrientation,
+      startFrameOffset: bundle.startFrameOffset,
+      windowStart: bundle.windowStart,
+      windowEnd: bundle.windowEnd,
+      fps: bundle.fps,
+      highlightRanges: bundle.highlightRanges,
+      bannerPrecision: bundle.quality,
+      fallbackLayout: bundle.fallbackLayout,
+      label: 'Workspace bundle',
+    });
+    return this.datasets;
+  }
 
-    const frameOffset = Number.isFinite(snapshot.startFrameOffset)
-      ? Math.max(0, Math.trunc(snapshot.startFrameOffset))
-      : 0;
-
-    const restoredDatasets: WorkspaceDataset[] = snapshot.datasets.map((entry, index) => {
-      const primary = toFloat64Array(entry.primary);
-      const qnorm = entry.qnorm !== null ? toFloat64Array(entry.qnorm) : null;
-      const infNorm = entry.infNorm !== null ? toFloat64Array(entry.infNorm) : null;
-      const outlierSigma =
-        Number.isFinite(entry.outlierSigma) && entry.outlierSigma > 0 ? entry.outlierSigma : DEFAULT_OUTLIER_SIGMA;
-      const report = this.analyzeForDataset(
-        { primary, qnorm, infNorm },
-        entry.metric,
-        entry.qnormExp,
-        outlierSigma,
-        frameOffset,
-      );
-      const columnCount = 1 + (qnorm !== null ? 1 : 0) + (infNorm !== null ? 1 : 0);
-
-      return {
-        id: entry.id,
-        name: entry.name,
-        metric: entry.metric,
-        metricInferred: entry.metricInferred,
-        frameCount: primary.length,
-        columnCount,
-        primary,
-        qnorm,
-        infNorm,
-        qnormExp: entry.qnormExp,
-        color: getDatasetColorFamily(index).primary,
-        report,
-        outlierSigma,
-      };
+  private applyRestoredSnapshot(source: {
+    datasets: RestorableDatasetEntry[];
+    layoutTree: LayoutNode | null;
+    panes: EditorPaneState[];
+    activePaneId: string | null;
+    paneOrientation: PaneOrientation;
+    startFrameOffset: number;
+    windowStart: number;
+    windowEnd: number;
+    fps: number | null;
+    highlightRanges: HighlightRange[];
+    bannerPrecision: ShareBundleQuality | null;
+    fallbackLayout: ParsedShareBundle['fallbackLayout'];
+    label: string;
+  }): void {
+    const restored = hydrateRestoredWorkspace({
+      ...source,
+      defaultOutlierSigma: DEFAULT_OUTLIER_SIGMA,
+      createPaneId: () => this.createId('pane'),
+      createSplitId: () => this.createId('split'),
+      buildGraphTab: (dataset, extraIds, title, settings) => this.buildGraphTab(dataset, extraIds, title, settings),
+      buildAnalyticsTab: (dataset, title) => this.buildAnalyticsTab(dataset, title),
     });
 
-    this.nextId = Math.max(this.nextId, maxSnapshotIdSuffix(snapshot) + 1);
-    this.colorCursor = restoredDatasets.length;
-    this.startFrameOffset = frameOffset;
-    this.fps = snapshot.fps !== null && Number.isFinite(snapshot.fps) && snapshot.fps > 0 ? snapshot.fps : null;
-    this.datasets = restoredDatasets;
-    this.paneOrientation = snapshot.paneOrientation;
-
-    const clonedPanes = clonePanes(snapshot.panes);
-    if (clonedPanes.length > 0) {
-      const paneMap = new Map(clonedPanes.map((pane) => [pane.id, pane]));
-      const nextTree =
-        cloneLayoutTree(snapshot.layoutTree) ??
-        buildBalancedSplitTree(
-          clonedPanes.map((pane) => pane.id),
-          snapshot.paneOrientation,
-          () => this.createId('split'),
-        );
-      this.syncTreeAndPanes(nextTree, paneMap);
-      this.activePaneId =
-        snapshot.activePaneId !== null && this.panes.some((pane) => pane.id === snapshot.activePaneId)
-          ? snapshot.activePaneId
-          : (this.panes[0]?.id ?? null);
-    } else {
-      const defaultTabs = restoredDatasets.map((dataset) => this.buildGraphTab(dataset));
-      const paneId = this.createId('pane');
-      this.panes = [{ id: paneId, tabs: defaultTabs, activeTabId: defaultTabs[0]?.id ?? null }];
-      this.layoutTree = createLeafNode(paneId);
-      this.activePaneId = paneId;
-    }
-
-    this.setGlobalWindow(snapshot.windowStart, snapshot.windowEnd);
-    this.sharedBanner = null;
+    this.nextId = Math.max(this.nextId, restored.maxIdSuffix + 1);
+    this.colorCursor = restored.datasets.length;
+    this.startFrameOffset = restored.startFrameOffset;
+    this.fps = restored.fps;
+    this.datasets = restored.datasets;
+    this.paneOrientation = restored.paneOrientation;
+    this.panes = restored.panes;
+    this.layoutTree = restored.layoutTree;
+    this.activePaneId = restored.activePaneId;
+    this.setGlobalWindow(source.windowStart, source.windowEnd);
+    this.highlightRanges = restored.highlightRanges;
+    this.sharedBanner =
+      source.bannerPrecision !== null
+        ? {
+            precision: source.bannerPrecision,
+            datasetCount: restored.datasets.length,
+            startFrameOffset: restored.startFrameOffset,
+            frameCount: restored.expectedFrameCount,
+          }
+        : null;
     this.bootError = null;
     this.drawerOpen = false;
   }

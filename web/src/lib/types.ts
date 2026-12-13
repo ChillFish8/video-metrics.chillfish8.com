@@ -1,6 +1,12 @@
 export type MetricKind = 'ssimu2' | 'cvvdp' | 'butteraugli';
 export type SharePrecision = 'high' | 'balanced' | 'compact';
+export type ShareBundleQuality = 'lossless' | SharePrecision;
 export type AnomalySignalKind = 'frame' | 'jod_delta';
+
+export interface HighlightRange {
+  start: number;
+  end: number;
+}
 export type ShiftUnit = 'score' | 'jod_per_frame';
 export type OutlierDisplayMode = 'markers' | 'raw' | 'prune';
 export type PaneOrientation = 'horizontal' | 'vertical';
@@ -227,6 +233,9 @@ export interface ShareEncodeRequest {
   precision?: SharePrecision;
   startFrameOffset?: number;
   fps?: number | null;
+  windowStart?: number | null;
+  windowEnd?: number | null;
+  highlightRanges?: HighlightRange[];
   datasets: ShareEncodeDatasetInput[];
   layout?: ShareWorkspaceLayout;
 }
@@ -248,6 +257,9 @@ export interface ShareDecodeResult {
   precision: SharePrecision;
   startFrameOffset: number;
   fps: number | null;
+  windowStart: number | null;
+  windowEnd: number | null;
+  highlightRanges: HighlightRange[];
   datasets: ParsedDataset[];
   layout: ShareWorkspaceLayout | null;
 }
