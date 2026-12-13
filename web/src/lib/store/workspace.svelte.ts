@@ -5,10 +5,12 @@ import type {
   MetricKind,
   ParsedDataset,
   ShareDecodeResult,
+  ShareEditorTab,
   ShareEncodeDatasetInput,
   ShareEncodeResult,
-  ShareLayoutTab,
+  ShareLayoutPane,
   SharePrecision,
+  ShareWorkspaceLayout,
 } from '../types';
 import { extractSharePayloadFromUrl } from '../urlShare';
 import { analyzeSeries, decodeSharePayload, encodeSharePayload, parseFfvshipJson } from '../wasm/client';
@@ -560,30 +562,36 @@ export class WorkspaceStore {
       infNorm: dataset.infNorm,
     }));
 
-    let layout: ShareLayoutTab[] | undefined;
+    let layout: ShareWorkspaceLayout | undefined;
     if (options.includeLayout !== false && this.tabs.length > 0) {
-      const mappedTabs: ShareLayoutTab[] = [];
+      const panes: ShareLayoutPane[] = [];
       for (const tab of this.tabs) {
-        const tiles: number[][] = [];
+        const graphTabs: ShareEditorTab[] = [];
         for (const tile of tab.tiles) {
           const indices = tile.datasetIds
             .map((id) => indexById.get(id))
             .filter((idx): idx is number => idx !== undefined);
           if (indices.length > 0) {
-            tiles.push(indices);
+            graphTabs.push({
+              kind: 'graph',
+              title: graphTabs.length === 0 ? tab.title : tile.title,
+              datasetIndices: indices,
+            });
           }
         }
-        if (tiles.length > 0) {
-          mappedTabs.push({ title: tab.title, tiles });
+        if (graphTabs.length > 0) {
+          panes.push({ activeTabIndex: 0, tabs: graphTabs });
         }
       }
-      if (mappedTabs.length > 0) {
-        layout = mappedTabs;
+      if (panes.length > 0) {
+        layout = { orientation: 'horizontal', panes };
       }
     }
 
     return encodeSharePayload({
       precision: options.precision,
+      startFrameOffset: 0,
+      fps: this.fps,
       datasets: encodeDatasets,
       layout,
     });
@@ -596,11 +604,18 @@ export class WorkspaceStore {
     const hydratedDatasets = decoded.datasets.map((parsed) => this.buildDataset(parsed));
     const hydratedTabs: WorkspaceTab[] = [];
 
-    if (decoded.layout && decoded.layout.length > 0) {
-      for (const layoutTab of decoded.layout) {
+    if (decoded.layout && decoded.layout.panes.length > 0) {
+      for (const pane of decoded.layout.panes) {
         const tiles: MetricTileState[] = [];
-        for (const indexList of layoutTab.tiles) {
-          const resolved = indexList
+        let tabTitle = 'Overview';
+        for (const editorTab of pane.tabs) {
+          if (editorTab.kind !== 'graph') {
+            continue;
+          }
+          if (tiles.length === 0 && editorTab.title.length > 0) {
+            tabTitle = editorTab.title;
+          }
+          const resolved = editorTab.datasetIndices
             .map((index) => hydratedDatasets[index])
             .filter((entry): entry is WorkspaceDataset => entry !== undefined);
           if (resolved.length > 0) {
@@ -609,14 +624,18 @@ export class WorkspaceStore {
             tiles.push(this.buildTile(primary, overlayIds));
           }
         }
-        hydratedTabs.push({
-          id: this.createId('tab'),
-          title: layoutTab.title,
-          gridMode: 'auto',
-          tiles,
-        });
+        if (tiles.length > 0) {
+          hydratedTabs.push({
+            id: this.createId('tab'),
+            title: tabTitle,
+            gridMode: 'auto',
+            tiles,
+          });
+        }
       }
-    } else {
+    }
+
+    if (hydratedTabs.length === 0) {
       hydratedTabs.push({
         id: this.createId('tab'),
         title: 'Overview',

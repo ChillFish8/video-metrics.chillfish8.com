@@ -19,16 +19,26 @@ use crate::types::{
     DecodedShareData,
     MetricErrorBounds,
     MetricKind,
+    OutlierDisplayMode,
     ParsedDatasetData,
+    ShareEditorTab,
     ShareEncodeResult,
-    ShareLayoutTab,
+    ShareGraphSettings,
+    ShareLayoutPane,
+    SharePaneOrientation,
     SharePrecision,
+    ShareWorkspaceLayout,
 };
 
 pub const MAX_SHARE_FRAGMENT_BYTES: usize = 4096;
 pub const MAX_SHARE_ENCODED_BYTES: usize = 4092;
+pub const MAX_START_FRAME_OFFSET: usize = 100_000_000;
+pub const MAX_PANES: usize = 8;
+pub const MAX_TABS_PER_PANE: usize = 16;
+pub const MAX_TOTAL_TABS: usize = 32;
 
-const FORMAT_VERSION: u8 = 1;
+const FORMAT_VERSION_V1: u8 = 1;
+const FORMAT_VERSION_V2: u8 = 2;
 const FRAGMENT_PREFIX_BYTES: usize = 3;
 const MAX_DECODE_INPUT_CHARS: usize = 8192;
 const MAX_DECOMPRESSED_BYTES: usize = 2 * 1024 * 1024;
@@ -36,21 +46,46 @@ const MAX_DATASETS: usize = 16;
 const MAX_FRAMES: usize = 500_000;
 const MAX_TOTAL_SAMPLES: usize = 500_000;
 const MAX_NAME_BYTES: usize = 48;
-const MAX_TABS: usize = 16;
 const MAX_TITLE_BYTES: usize = 32;
-const MAX_TILES_PER_TAB: usize = 16;
 const MAX_TILE_DATASETS: usize = 8;
+const MAX_V1_TABS: usize = 16;
+const MAX_V1_TILES_PER_TAB: usize = 16;
 const MAX_QUANTIZED_ABS: f64 = 1_000_000_000.0;
+const MAX_FPS_X1000: u32 = 1_000_000;
+const MIN_OUTLIER_SIGMA_TENTHS: u8 = 10;
+const MAX_OUTLIER_SIGMA_TENTHS: u8 = 100;
 
-/// Encodes datasets and optional layout into a Base64URL payload under 4,096 fragment bytes.
+const FLAG_HAS_LAYOUT: u8 = 0x01;
+const FLAG_HAS_OFFSET: u8 = 0x08;
+const FLAG_HAS_FPS: u8 = 0x10;
+const V1_ALLOWED_FLAGS_MASK: u8 = 0b0000_0111;
+const V2_ALLOWED_FLAGS_MASK: u8 = 0b0001_1111;
+
+const TAB_KIND_GRAPH: u8 = 0;
+const TAB_KIND_ANALYTICS: u8 = 1;
+const TAB_KIND_GRAPH_WITH_SETTINGS: u8 = 2;
+
+const SETTINGS_INVERT_Y: u16 = 0x0001;
+const SETTINGS_ROLLING_BASELINE: u16 = 0x0002;
+const SETTINGS_SHIFTS: u16 = 0x0004;
+const SETTINGS_REFERENCE_BANDS: u16 = 0x0008;
+const SETTINGS_THREE_NORM: u16 = 0x0040;
+const SETTINGS_QNORM: u16 = 0x0080;
+const SETTINGS_INF_NORM: u16 = 0x0100;
+const SETTINGS_RESERVED_MASK: u16 = 0xFE00;
+
+/// Encodes datasets, frame offset, optional FPS, and editor layout into a Base64URL payload under 4,096 fragment bytes.
 pub fn encode_share(
     datasets: &[CodecDataset],
-    layout: Option<&[ShareLayoutTab]>,
+    start_frame_offset: usize,
+    fps: Option<f64>,
+    layout: Option<&ShareWorkspaceLayout>,
     preferred: Option<SharePrecision>,
 ) -> Result<ShareEncodeResult, String> {
-    let tabs = layout.filter(|list| !list.is_empty());
+    let normalized_layout = layout.filter(|entry| !entry.panes.is_empty());
+
     if let Some(precision) = preferred {
-        return encode_profile(datasets, tabs, precision);
+        return encode_profile(datasets, start_frame_offset, fps, normalized_layout, precision);
     }
 
     let profiles = [
@@ -58,18 +93,20 @@ pub fn encode_share(
         SharePrecision::Balanced,
         SharePrecision::Compact,
     ];
-    let mut last = None;
+
+    let mut last_attempt = None;
     for precision in profiles {
-        let attempt = encode_profile(datasets, tabs, precision)?;
+        let attempt = encode_profile(datasets, start_frame_offset, fps, normalized_layout, precision)?;
         if attempt.allowed {
             return Ok(attempt);
         }
-        last = Some(attempt);
+        last_attempt = Some(attempt);
     }
-    last.ok_or_else(|| String::from("no precision profiles available"))
+
+    last_attempt.ok_or_else(|| String::from("no precision profiles available"))
 }
 
-/// Decodes a Base64URL share payload back into datasets and optional layout.
+/// Decodes a v1 or v2 Base64URL share payload back into datasets, frame offset, FPS, and layout.
 pub fn decode_share(encoded: &str) -> Result<DecodedShareData, String> {
     if encoded.is_empty() || encoded.len() > MAX_DECODE_INPUT_CHARS {
         return Err(format!(
@@ -80,26 +117,36 @@ pub fn decode_share(encoded: &str) -> Result<DecodedShareData, String> {
     let compressed = URL_SAFE_NO_PAD
         .decode(encoded)
         .map_err(|err| format!("invalid base64url payload: {err}"))?;
+
     let mut raw = Vec::new();
     DeflateDecoder::new(compressed.as_slice())
         .take((MAX_DECOMPRESSED_BYTES + 1) as u64)
         .read_to_end(&mut raw)
         .map_err(|err| format!("deflate decode failed: {err}"))?;
+
     if raw.len() > MAX_DECOMPRESSED_BYTES {
         return Err(format!(
             "decompressed payload exceeds {MAX_DECOMPRESSED_BYTES} bytes"
         ));
     }
 
-    decode_binary_v1(&raw)
+    let version = *raw.first().ok_or("unexpected end of share payload")?;
+    match version {
+        FORMAT_VERSION_V1 => decode_binary_v1(&raw),
+        FORMAT_VERSION_V2 => decode_binary_v2(&raw),
+        other => Err(format!("unsupported share version: {other}")),
+    }
 }
 
 fn encode_profile(
     datasets: &[CodecDataset],
-    layout: Option<&[ShareLayoutTab]>,
+    start_frame_offset: usize,
+    fps: Option<f64>,
+    layout: Option<&ShareWorkspaceLayout>,
     precision: SharePrecision,
 ) -> Result<ShareEncodeResult, String> {
-    let raw = encode_binary_v1(datasets, layout, precision)?;
+    let raw = encode_binary_v2(datasets, start_frame_offset, fps, layout, precision)?;
+
     let mut encoder = DeflateEncoder::new(Vec::new(), Compression::best());
     encoder
         .write_all(&raw)
@@ -107,8 +154,8 @@ fn encode_profile(
     let compressed = encoder
         .finish()
         .map_err(|err| format!("deflate finish failed: {err}"))?;
-    let encoded = URL_SAFE_NO_PAD.encode(&compressed);
 
+    let encoded = URL_SAFE_NO_PAD.encode(&compressed);
     let encoded_bytes = encoded.len();
     let fragment_bytes = FRAGMENT_PREFIX_BYTES + encoded_bytes;
     let allowed = fragment_bytes < MAX_SHARE_FRAGMENT_BYTES && encoded_bytes <= MAX_SHARE_ENCODED_BYTES;
@@ -129,33 +176,95 @@ fn encode_profile(
     })
 }
 
-fn encode_binary_v1(
+fn encode_fps_x1000(fps: f64) -> Result<u32, String> {
+    if !fps.is_finite() || fps <= 0.0 {
+        return Err(String::from("fps must be a positive finite number"));
+    }
+
+    let scaled = (fps * 1000.0).round();
+    if scaled < 1.0 || scaled > f64::from(MAX_FPS_X1000) {
+        return Err(format!("fps*1000 must be 1..={MAX_FPS_X1000}"));
+    }
+
+    Ok(scaled as u32)
+}
+
+fn encode_binary_v2(
     datasets: &[CodecDataset],
-    layout: Option<&[ShareLayoutTab]>,
+    start_frame_offset: usize,
+    fps: Option<f64>,
+    layout: Option<&ShareWorkspaceLayout>,
     precision: SharePrecision,
 ) -> Result<Vec<u8>, String> {
     if datasets.is_empty() || datasets.len() > MAX_DATASETS {
         return Err(format!("dataset count must be 1..={MAX_DATASETS}"));
     }
 
-    let mut out = Vec::new();
-    let prec_id = match precision {
+    if start_frame_offset > MAX_START_FRAME_OFFSET {
+        return Err(format!("start_frame_offset must be 0..={MAX_START_FRAME_OFFSET}"));
+    }
+
+    let fps_x1000 = match fps {
+        Some(value) => Some(encode_fps_x1000(value)?),
+        None => None,
+    };
+
+    let precision_id = match precision {
         SharePrecision::High => 0u8,
         SharePrecision::Balanced => 1u8,
         SharePrecision::Compact => 2u8,
     };
-    out.extend_from_slice(&[
-        FORMAT_VERSION,
-        u8::from(layout.is_some()) | (prec_id << 1),
-        datasets.len() as u8,
-    ]);
 
+    let mut flags = (precision_id << 1) | u8::from(layout.is_some());
+    if start_frame_offset > 0 {
+        flags |= FLAG_HAS_OFFSET;
+    }
+    if fps_x1000.is_some() {
+        flags |= FLAG_HAS_FPS;
+    }
+
+    let mut out = Vec::new();
+    out.push(FORMAT_VERSION_V2);
+    out.push(flags);
+
+    if start_frame_offset > 0 {
+        write_varint_u32(&mut out, start_frame_offset as u32);
+    }
+
+    if let Some(encoded_fps) = fps_x1000 {
+        write_varint_u32(&mut out, encoded_fps);
+    }
+
+    out.push(datasets.len() as u8);
+    encode_datasets(datasets, precision, &mut out)?;
+
+    if let Some(workspace_layout) = layout {
+        encode_layout_v2(workspace_layout, datasets.len(), &mut out)?;
+    }
+
+    Ok(out)
+}
+
+fn encode_datasets(
+    datasets: &[CodecDataset],
+    precision: SharePrecision,
+    out: &mut Vec<u8>,
+) -> Result<(), String> {
+    let expected_frames = datasets[0].primary.len();
     let mut total_samples = 0usize;
+
     for dataset in datasets {
         let frames = dataset.primary.len();
         if frames == 0 || frames > MAX_FRAMES {
             return Err(format!("frame count must be 1..={MAX_FRAMES}"));
         }
+
+        if frames != expected_frames {
+            return Err(format!(
+                "dataset frame count mismatch: expected {expected_frames}, got {frames}"
+            ));
+        }
+
         if dataset.qnorm.as_ref().is_some_and(|col| col.len() != frames)
             || dataset.inf_norm.as_ref().is_some_and(|col| col.len() != frames)
         {
@@ -170,6 +279,7 @@ fn encode_binary_v1(
                 0b010 | u8::from(dataset.qnorm.is_some()) | (u8::from(dataset.inf_norm.is_some()) << 2),
             ),
         };
+
         let ds_samples = (mask.count_ones() as usize)
             .checked_mul(frames)
             .ok_or("sample overflow")?;
@@ -192,58 +302,166 @@ fn encode_binary_v1(
             0
         };
         out.extend_from_slice(&[metric_id, mask, qnorm_exp]);
-        write_varint_u32(&mut out, frames as u32);
+        write_varint_u32(out, frames as u32);
 
         let scale = quant_scale(dataset.metric, precision);
         out.extend_from_slice(&scale.to_le_bytes());
 
         if dataset.metric == MetricKind::Butteraugli {
             if let Some(qnorm) = &dataset.qnorm {
-                encode_series(qnorm, scale, &mut out);
+                encode_series(qnorm, scale, out);
             }
-            encode_series(&dataset.primary, scale, &mut out);
+            encode_series(&dataset.primary, scale, out);
             if let Some(inf_norm) = &dataset.inf_norm {
-                encode_series(inf_norm, scale, &mut out);
+                encode_series(inf_norm, scale, out);
             }
         } else {
-            encode_series(&dataset.primary, scale, &mut out);
+            encode_series(&dataset.primary, scale, out);
         }
     }
 
-    if let Some(tabs) = layout {
-        if tabs.len() > MAX_TABS {
-            return Err(format!("tab count exceeds {MAX_TABS}"));
+    Ok(())
+}
+
+fn encode_graph_settings(settings: ShareGraphSettings, out: &mut Vec<u8>) -> Result<(), String> {
+    if !settings.outlier_sigma.is_finite() {
+        return Err(String::from("outlier_sigma must be finite"));
+    }
+
+    let sigma_tenths_f64 = (settings.outlier_sigma * 10.0).round();
+    if sigma_tenths_f64 < f64::from(MIN_OUTLIER_SIGMA_TENTHS)
+        || sigma_tenths_f64 > f64::from(MAX_OUTLIER_SIGMA_TENTHS)
+    {
+        return Err(format!(
+            "outlier_sigma tenths must be {MIN_OUTLIER_SIGMA_TENTHS}..={MAX_OUTLIER_SIGMA_TENTHS}"
+        ));
+    }
+
+    let mode_bits = match settings.outlier_mode {
+        OutlierDisplayMode::Markers => 0u16,
+        OutlierDisplayMode::Raw => 1u16,
+        OutlierDisplayMode::Prune => 2u16,
+    };
+
+    let mut flags = mode_bits << 4;
+    if settings.invert_y {
+        flags |= SETTINGS_INVERT_Y;
+    }
+    if settings.show_rolling_baseline {
+        flags |= SETTINGS_ROLLING_BASELINE;
+    }
+    if settings.show_shifts {
+        flags |= SETTINGS_SHIFTS;
+    }
+    if settings.show_reference_bands {
+        flags |= SETTINGS_REFERENCE_BANDS;
+    }
+    if settings.show_three_norm {
+        flags |= SETTINGS_THREE_NORM;
+    }
+    if settings.show_qnorm {
+        flags |= SETTINGS_QNORM;
+    }
+    if settings.show_inf_norm {
+        flags |= SETTINGS_INF_NORM;
+    }
+
+    out.extend_from_slice(&flags.to_le_bytes());
+    out.push(sigma_tenths_f64 as u8);
+    Ok(())
+}
+
+fn encode_layout_v2(
+    layout: &ShareWorkspaceLayout,
+    dataset_count: usize,
+    out: &mut Vec<u8>,
+) -> Result<(), String> {
+    if layout.panes.is_empty() || layout.panes.len() > MAX_PANES {
+        return Err(format!("pane count must be 1..={MAX_PANES}"));
+    }
+
+    let orientation_byte = match layout.orientation {
+        SharePaneOrientation::Horizontal => 0u8,
+        SharePaneOrientation::Vertical => 1u8,
+    };
+    out.push(orientation_byte);
+    out.push(layout.panes.len() as u8);
+
+    let mut total_tabs = 0usize;
+    for pane in &layout.panes {
+        if pane.tabs.is_empty() || pane.tabs.len() > MAX_TABS_PER_PANE {
+            return Err(format!("pane tab count must be 1..={MAX_TABS_PER_PANE}"));
         }
-        out.push(tabs.len() as u8);
-        for tab in tabs {
-            if tab.tiles.len() > MAX_TILES_PER_TAB {
-                return Err(format!("tile count exceeds {MAX_TILES_PER_TAB}"));
-            }
-            let title_bytes = truncate_utf8(&tab.title, MAX_TITLE_BYTES);
-            out.push(title_bytes.len() as u8);
-            out.extend_from_slice(title_bytes);
-            out.push(tab.tiles.len() as u8);
-            for tile in &tab.tiles {
-                if tile.is_empty() || tile.len() > MAX_TILE_DATASETS {
-                    return Err(format!("tile dataset count must be 1..={MAX_TILE_DATASETS}"));
-                }
-                out.push(tile.len() as u8);
-                for &ds_idx in tile {
-                    if ds_idx >= datasets.len() {
-                        return Err(String::from("layout dataset index out of range"));
+
+        total_tabs += pane.tabs.len();
+        if total_tabs > MAX_TOTAL_TABS {
+            return Err(format!("total tab count exceeds {MAX_TOTAL_TABS}"));
+        }
+
+        if pane.active_tab_index >= pane.tabs.len() {
+            return Err(String::from("pane active_tab_index out of range"));
+        }
+
+        out.push(pane.tabs.len() as u8);
+        out.push(pane.active_tab_index as u8);
+
+        for tab in &pane.tabs {
+            match tab {
+                ShareEditorTab::Graph {
+                    title,
+                    dataset_indices,
+                    settings,
+                } => {
+                    if dataset_indices.is_empty() || dataset_indices.len() > MAX_TILE_DATASETS {
+                        return Err(format!("graph tab dataset count must be 1..={MAX_TILE_DATASETS}"));
                     }
-                    out.push(ds_idx as u8);
-                }
+
+                    let kind_byte = if settings.is_some() {
+                        TAB_KIND_GRAPH_WITH_SETTINGS
+                    } else {
+                        TAB_KIND_GRAPH
+                    };
+                    out.push(kind_byte);
+
+                    let title_bytes = truncate_utf8(title, MAX_TITLE_BYTES);
+                    out.push(title_bytes.len() as u8);
+                    out.extend_from_slice(title_bytes);
+
+                    out.push(dataset_indices.len() as u8);
+                    for &ds_idx in dataset_indices {
+                        if ds_idx >= dataset_count {
+                            return Err(String::from("layout dataset index out of range"));
+                        }
+                        out.push(ds_idx as u8);
+                    }
+
+                    if let Some(graph_settings) = *settings {
+                        encode_graph_settings(graph_settings, out)?;
+                    }
+                },
+                ShareEditorTab::Analytics { title, dataset_index } => {
+                    if *dataset_index >= dataset_count {
+                        return Err(String::from("analytics tab dataset index out of range"));
+                    }
+
+                    out.push(TAB_KIND_ANALYTICS);
+
+                    let title_bytes = truncate_utf8(title, MAX_TITLE_BYTES);
+                    out.push(title_bytes.len() as u8);
+                    out.extend_from_slice(title_bytes);
+                    out.push(*dataset_index as u8);
+                },
             }
         }
     }
 
-    Ok(out)
+    Ok(())
 }
 
 fn encode_series(series: &[f64], scale_recip: u16, out: &mut Vec<u8>) {
     let has_nulls = series.iter().any(|value| !value.is_finite());
     out.push(u8::from(has_nulls));
+
     if has_nulls {
         let start = out.len();
         out.resize(start + series.len().div_ceil(8), 0);
@@ -255,13 +473,18 @@ fn encode_series(series: &[f64], scale_recip: u16, out: &mut Vec<u8>) {
     }
 
     let scale = f64::from(scale_recip);
-    let quantize = |v: f64| (v * scale).round().clamp(-MAX_QUANTIZED_ABS, MAX_QUANTIZED_ABS) as i32;
+    let quantize = |value: f64| {
+        (value * scale)
+            .round()
+            .clamp(-MAX_QUANTIZED_ABS, MAX_QUANTIZED_ABS) as i32
+    };
     let first_q = if series[0].is_finite() {
         quantize(series[0])
     } else {
         0
     };
     write_varint_u32(out, zigzag_encode(first_q));
+
     if series.len() <= 1 {
         return;
     }
@@ -280,35 +503,23 @@ fn encode_series(series: &[f64], scale_recip: u16, out: &mut Vec<u8>) {
     pack_pfor128_deltas(&deltas, out);
 }
 
-fn decode_binary_v1(raw: &[u8]) -> Result<DecodedShareData, String> {
-    let mut reader = ByteReader {
-        bytes: raw,
-        cursor: 0,
-    };
-    let version = reader.read_u8()?;
-    if version != FORMAT_VERSION {
-        return Err(format!("unsupported share version: {version}"));
+fn decode_precision(flags: u8) -> Result<SharePrecision, String> {
+    match (flags >> 1) & 0x03 {
+        0 => Ok(SharePrecision::High),
+        1 => Ok(SharePrecision::Balanced),
+        2 => Ok(SharePrecision::Compact),
+        other => Err(format!("unknown precision id: {other}")),
     }
+}
 
-    let flags = reader.read_u8()?;
-    if (flags & !0b0000_0111) != 0 {
-        return Err(format!("invalid share flags: {flags:#04x}"));
-    }
-    let has_layout = (flags & 1) != 0;
-    let precision = match (flags >> 1) & 0x03 {
-        0 => SharePrecision::High,
-        1 => SharePrecision::Balanced,
-        2 => SharePrecision::Compact,
-        other => return Err(format!("unknown precision id: {other}")),
-    };
-
-    let dataset_count = usize::from(reader.read_u8()?);
-    if dataset_count == 0 || dataset_count > MAX_DATASETS {
-        return Err(format!("invalid dataset count: {dataset_count}"));
-    }
-
+fn decode_datasets(
+    reader: &mut ByteReader<'_>,
+    dataset_count: usize,
+) -> Result<Vec<ParsedDatasetData>, String> {
     let mut datasets = Vec::with_capacity(dataset_count);
     let mut total_samples = 0usize;
+    let mut expected_frames: Option<usize> = None;
+
     for _ in 0..dataset_count {
         let name = reader.read_utf8(MAX_NAME_BYTES)?;
         let metric = match reader.read_u8()? {
@@ -326,6 +537,16 @@ fn decode_binary_v1(raw: &[u8]) -> Result<DecodedShareData, String> {
             return Err(format!("invalid frame count: {frame_count}"));
         }
 
+        if let Some(expected) = expected_frames {
+            if frame_count != expected {
+                return Err(format!(
+                    "decoded frame count mismatch: expected {expected}, got {frame_count}"
+                ));
+            }
+        } else {
+            expected_frames = Some(frame_count);
+        }
+
         let scale_bytes = reader.read_slice(2)?;
         let scale = u16::from_le_bytes([scale_bytes[0], scale_bytes[1]]);
         if scale == 0 {
@@ -339,7 +560,7 @@ fn decode_binary_v1(raw: &[u8]) -> Result<DecodedShareData, String> {
             return Err(format!("decoded samples exceed {MAX_TOTAL_SAMPLES}"));
         }
 
-        let (primary, qnorm, inf_norm) = decode_columns(&mut reader, metric, mask, frame_count, scale)?;
+        let (primary, qnorm, inf_norm) = decode_columns(reader, metric, mask, frame_count, scale)?;
         datasets.push(ParsedDatasetData {
             name,
             metric,
@@ -353,20 +574,304 @@ fn decode_binary_v1(raw: &[u8]) -> Result<DecodedShareData, String> {
         });
     }
 
-    let layout = if has_layout {
-        Some(decode_layout(&mut reader, dataset_count)?)
+    Ok(datasets)
+}
+
+fn decode_binary_v2(raw: &[u8]) -> Result<DecodedShareData, String> {
+    let mut reader = ByteReader {
+        bytes: raw,
+        cursor: 0,
+    };
+
+    let version = reader.read_u8()?;
+    if version != FORMAT_VERSION_V2 {
+        return Err(format!("unsupported share version: {version}"));
+    }
+
+    let flags = reader.read_u8()?;
+    if (flags & !V2_ALLOWED_FLAGS_MASK) != 0 {
+        return Err(format!("invalid share flags: {flags:#04x}"));
+    }
+
+    let has_layout = (flags & FLAG_HAS_LAYOUT) != 0;
+    let has_offset = (flags & FLAG_HAS_OFFSET) != 0;
+    let has_fps = (flags & FLAG_HAS_FPS) != 0;
+    let precision = decode_precision(flags)?;
+
+    let start_frame_offset = if has_offset {
+        let offset = read_varint_u32(reader.bytes, &mut reader.cursor)? as usize;
+        if offset == 0 || offset > MAX_START_FRAME_OFFSET {
+            return Err(format!(
+                "invalid start_frame_offset: {offset} (must be 1..={MAX_START_FRAME_OFFSET})"
+            ));
+        }
+        offset
+    } else {
+        0
+    };
+
+    let fps = if has_fps {
+        let fps_x1000 = read_varint_u32(reader.bytes, &mut reader.cursor)?;
+        if fps_x1000 == 0 || fps_x1000 > MAX_FPS_X1000 {
+            return Err(format!(
+                "invalid fps_x1000: {fps_x1000} (must be 1..={MAX_FPS_X1000})"
+            ));
+        }
+        Some(f64::from(fps_x1000) / 1000.0)
     } else {
         None
     };
+
+    let dataset_count = usize::from(reader.read_u8()?);
+    if dataset_count == 0 || dataset_count > MAX_DATASETS {
+        return Err(format!("invalid dataset count: {dataset_count}"));
+    }
+
+    let datasets = decode_datasets(&mut reader, dataset_count)?;
+
+    let layout = if has_layout {
+        Some(decode_layout_v2(&mut reader, dataset_count)?)
+    } else {
+        None
+    };
+
     if reader.cursor != raw.len() {
         return Err(String::from("trailing bytes in share payload"));
     }
 
     Ok(DecodedShareData {
         precision,
+        start_frame_offset,
+        fps,
         datasets,
         layout,
     })
+}
+
+fn decode_binary_v1(raw: &[u8]) -> Result<DecodedShareData, String> {
+    let mut reader = ByteReader {
+        bytes: raw,
+        cursor: 0,
+    };
+
+    let version = reader.read_u8()?;
+    if version != FORMAT_VERSION_V1 {
+        return Err(format!("unsupported share version: {version}"));
+    }
+
+    let flags = reader.read_u8()?;
+    if (flags & !V1_ALLOWED_FLAGS_MASK) != 0 {
+        return Err(format!("invalid share flags: {flags:#04x}"));
+    }
+
+    let has_layout = (flags & FLAG_HAS_LAYOUT) != 0;
+    let precision = decode_precision(flags)?;
+
+    let dataset_count = usize::from(reader.read_u8()?);
+    if dataset_count == 0 || dataset_count > MAX_DATASETS {
+        return Err(format!("invalid dataset count: {dataset_count}"));
+    }
+
+    let datasets = decode_datasets(&mut reader, dataset_count)?;
+
+    let layout = if has_layout {
+        decode_layout_v1_as_v2(&mut reader, dataset_count)?
+    } else {
+        None
+    };
+
+    if reader.cursor != raw.len() {
+        return Err(String::from("trailing bytes in share payload"));
+    }
+
+    Ok(DecodedShareData {
+        precision,
+        start_frame_offset: 0,
+        fps: None,
+        datasets,
+        layout,
+    })
+}
+
+fn decode_graph_settings(reader: &mut ByteReader<'_>) -> Result<ShareGraphSettings, String> {
+    let flag_bytes = reader.read_slice(2)?;
+    let flags = u16::from_le_bytes([flag_bytes[0], flag_bytes[1]]);
+    if (flags & SETTINGS_RESERVED_MASK) != 0 {
+        return Err(format!("invalid graph settings flags: {flags:#06x}"));
+    }
+
+    let outlier_mode = match (flags >> 4) & 0x03 {
+        0 => OutlierDisplayMode::Markers,
+        1 => OutlierDisplayMode::Raw,
+        2 => OutlierDisplayMode::Prune,
+        other => return Err(format!("unknown outlier_mode id: {other}")),
+    };
+
+    let sigma_tenths = reader.read_u8()?;
+    if !(MIN_OUTLIER_SIGMA_TENTHS..=MAX_OUTLIER_SIGMA_TENTHS).contains(&sigma_tenths) {
+        return Err(format!(
+            "invalid outlier_sigma tenths: {sigma_tenths} (must be {MIN_OUTLIER_SIGMA_TENTHS}..={MAX_OUTLIER_SIGMA_TENTHS})"
+        ));
+    }
+
+    Ok(ShareGraphSettings {
+        invert_y: (flags & SETTINGS_INVERT_Y) != 0,
+        show_rolling_baseline: (flags & SETTINGS_ROLLING_BASELINE) != 0,
+        show_shifts: (flags & SETTINGS_SHIFTS) != 0,
+        show_reference_bands: (flags & SETTINGS_REFERENCE_BANDS) != 0,
+        outlier_mode,
+        outlier_sigma: f64::from(sigma_tenths) / 10.0,
+        show_three_norm: (flags & SETTINGS_THREE_NORM) != 0,
+        show_qnorm: (flags & SETTINGS_QNORM) != 0,
+        show_inf_norm: (flags & SETTINGS_INF_NORM) != 0,
+    })
+}
+
+fn decode_layout_v2(
+    reader: &mut ByteReader<'_>,
+    dataset_count: usize,
+) -> Result<ShareWorkspaceLayout, String> {
+    let orientation = match reader.read_u8()? {
+        0 => SharePaneOrientation::Horizontal,
+        1 => SharePaneOrientation::Vertical,
+        other => return Err(format!("invalid pane orientation: {other}")),
+    };
+
+    let pane_count = usize::from(reader.read_u8()?);
+    if pane_count == 0 || pane_count > MAX_PANES {
+        return Err(format!("invalid pane count: {pane_count}"));
+    }
+
+    let mut panes = Vec::with_capacity(pane_count);
+    let mut total_tabs = 0usize;
+
+    for _ in 0..pane_count {
+        let tab_count = usize::from(reader.read_u8()?);
+        if tab_count == 0 || tab_count > MAX_TABS_PER_PANE {
+            return Err(format!("invalid pane tab count: {tab_count}"));
+        }
+
+        total_tabs += tab_count;
+        if total_tabs > MAX_TOTAL_TABS {
+            return Err(format!("total tab count exceeds {MAX_TOTAL_TABS}"));
+        }
+
+        let active_tab_index = usize::from(reader.read_u8()?);
+        if active_tab_index >= tab_count {
+            return Err(format!(
+                "invalid active_tab_index {active_tab_index} for {tab_count} tabs"
+            ));
+        }
+
+        let mut tabs = Vec::with_capacity(tab_count);
+        for _ in 0..tab_count {
+            let tab_kind = reader.read_u8()?;
+            let title = reader.read_utf8(MAX_TITLE_BYTES)?;
+
+            match tab_kind {
+                TAB_KIND_GRAPH | TAB_KIND_GRAPH_WITH_SETTINGS => {
+                    let ds_count = usize::from(reader.read_u8()?);
+                    if ds_count == 0 || ds_count > MAX_TILE_DATASETS {
+                        return Err(format!("invalid graph tab dataset count: {ds_count}"));
+                    }
+
+                    let indices = reader.read_slice(ds_count)?;
+                    let mut dataset_indices = Vec::with_capacity(ds_count);
+                    for &raw_idx in indices {
+                        let ds_idx = usize::from(raw_idx);
+                        if ds_idx >= dataset_count {
+                            return Err(format!("layout dataset index {ds_idx} out of bounds"));
+                        }
+                        dataset_indices.push(ds_idx);
+                    }
+
+                    let settings = if tab_kind == TAB_KIND_GRAPH_WITH_SETTINGS {
+                        Some(decode_graph_settings(reader)?)
+                    } else {
+                        None
+                    };
+
+                    tabs.push(ShareEditorTab::Graph {
+                        title,
+                        dataset_indices,
+                        settings,
+                    });
+                },
+                TAB_KIND_ANALYTICS => {
+                    let dataset_index = usize::from(reader.read_u8()?);
+                    if dataset_index >= dataset_count {
+                        return Err(format!("analytics dataset index {dataset_index} out of bounds"));
+                    }
+
+                    tabs.push(ShareEditorTab::Analytics { title, dataset_index });
+                },
+                other => return Err(format!("invalid tab kind: {other}")),
+            }
+        }
+
+        panes.push(ShareLayoutPane {
+            active_tab_index,
+            tabs,
+        });
+    }
+
+    Ok(ShareWorkspaceLayout { orientation, panes })
+}
+
+fn decode_layout_v1_as_v2(
+    reader: &mut ByteReader<'_>,
+    dataset_count: usize,
+) -> Result<Option<ShareWorkspaceLayout>, String> {
+    let tab_count = usize::from(reader.read_u8()?);
+    if tab_count == 0 || tab_count > MAX_V1_TABS {
+        return Err(format!("invalid layout tab count: {tab_count}"));
+    }
+
+    let mut converted_tabs = Vec::new();
+    for _ in 0..tab_count {
+        let title = reader.read_utf8(MAX_TITLE_BYTES)?;
+        let tile_count = usize::from(reader.read_u8()?);
+        if tile_count > MAX_V1_TILES_PER_TAB {
+            return Err(format!("invalid tile count: {tile_count}"));
+        }
+
+        for _ in 0..tile_count {
+            let ds_count = usize::from(reader.read_u8()?);
+            if ds_count == 0 || ds_count > MAX_TILE_DATASETS {
+                return Err(format!("invalid tile dataset count: {ds_count}"));
+            }
+
+            let indices = reader.read_slice(ds_count)?;
+            let mut dataset_indices = Vec::with_capacity(ds_count);
+            for &raw_idx in indices {
+                let ds_idx = usize::from(raw_idx);
+                if ds_idx >= dataset_count {
+                    return Err(format!("layout dataset index {ds_idx} out of bounds"));
+                }
+                dataset_indices.push(ds_idx);
+            }
+
+            if converted_tabs.len() < MAX_TOTAL_TABS {
+                converted_tabs.push(ShareEditorTab::Graph {
+                    title: title.clone(),
+                    dataset_indices,
+                    settings: None,
+                });
+            }
+        }
+    }
+
+    if converted_tabs.is_empty() {
+        return Ok(None);
+    }
+
+    Ok(Some(ShareWorkspaceLayout {
+        orientation: SharePaneOrientation::Horizontal,
+        panes: vec![ShareLayoutPane {
+            active_tab_index: 0,
+            tabs: converted_tabs,
+        }],
+    }))
 }
 
 type DecodedColumns = (Vec<f64>, Option<Vec<f64>>, Option<Vec<f64>>);
@@ -416,6 +921,7 @@ fn decode_series(
     } else {
         None
     };
+
     let first_varint = read_varint_u32(reader.bytes, &mut reader.cursor)?;
     let first_q = zigzag_decode(first_varint);
     let deltas = if frame_count > 1 {
@@ -444,43 +950,8 @@ fn decode_series(
         let valid = bitmap.is_none_or(|bytes| (bytes[idx >> 3] & (1u8 << (idx & 7))) != 0);
         values.push(if valid { f64::from(acc) / scale } else { f64::NAN });
     }
+
     Ok(values)
-}
-
-fn decode_layout(reader: &mut ByteReader<'_>, dataset_count: usize) -> Result<Vec<ShareLayoutTab>, String> {
-    let tab_count = usize::from(reader.read_u8()?);
-    if tab_count == 0 || tab_count > MAX_TABS {
-        return Err(format!("invalid layout tab count: {tab_count}"));
-    }
-
-    let mut tabs = Vec::with_capacity(tab_count);
-    for _ in 0..tab_count {
-        let title = reader.read_utf8(MAX_TITLE_BYTES)?;
-        let tile_count = usize::from(reader.read_u8()?);
-        if tile_count > MAX_TILES_PER_TAB {
-            return Err(format!("invalid tile count: {tile_count}"));
-        }
-
-        let mut tiles = Vec::with_capacity(tile_count);
-        for _ in 0..tile_count {
-            let ds_count = usize::from(reader.read_u8()?);
-            if ds_count == 0 || ds_count > MAX_TILE_DATASETS {
-                return Err(format!("invalid tile dataset count: {ds_count}"));
-            }
-            let indices = reader.read_slice(ds_count)?;
-            let mut tile = Vec::with_capacity(ds_count);
-            for &raw_idx in indices {
-                let ds_idx = usize::from(raw_idx);
-                if ds_idx >= dataset_count {
-                    return Err(format!("layout dataset index {ds_idx} out of bounds"));
-                }
-                tile.push(ds_idx);
-            }
-            tiles.push(tile);
-        }
-        tabs.push(ShareLayoutTab { title, tiles });
-    }
-    Ok(tabs)
 }
 
 fn validate_column_mask(metric: MetricKind, mask: u8, qnorm_exp: u8) -> Result<(), String> {
@@ -538,10 +1009,12 @@ fn truncate_utf8(input: &str, max_bytes: usize) -> &[u8] {
     if input.len() <= max_bytes {
         return input.as_bytes();
     }
+
     let mut end = max_bytes;
     while end > 0 && !input.is_char_boundary(end) {
         end -= 1;
     }
+
     &input.as_bytes()[..end]
 }
 

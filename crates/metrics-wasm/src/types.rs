@@ -215,11 +215,64 @@ pub struct AnalyticsReportData {
     pub scene_shifts: Vec<SceneShift>,
 }
 
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum OutlierDisplayMode {
+    Markers,
+    Raw,
+    Prune,
+}
+
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SharePaneOrientation {
+    Horizontal,
+    Vertical,
+}
+
+#[derive(Debug, Copy, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ShareGraphSettings {
+    pub invert_y: bool,
+    pub show_rolling_baseline: bool,
+    pub show_shifts: bool,
+    pub show_reference_bands: bool,
+    pub outlier_mode: OutlierDisplayMode,
+    pub outlier_sigma: f64,
+    pub show_three_norm: bool,
+    pub show_qnorm: bool,
+    pub show_inf_norm: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum ShareEditorTab {
+    Graph {
+        title: String,
+        #[serde(rename = "datasetIndices")]
+        dataset_indices: Vec<usize>,
+        #[serde(default)]
+        settings: Option<ShareGraphSettings>,
+    },
+    Analytics {
+        title: String,
+        #[serde(rename = "datasetIndex")]
+        dataset_index: usize,
+    },
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct ShareLayoutTab {
-    pub title: String,
-    pub tiles: Vec<Vec<usize>>,
+pub struct ShareLayoutPane {
+    pub active_tab_index: usize,
+    pub tabs: Vec<ShareEditorTab>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ShareWorkspaceLayout {
+    pub orientation: SharePaneOrientation,
+    pub panes: Vec<ShareLayoutPane>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -249,6 +302,8 @@ pub struct ShareEncodeResult {
 #[derive(Debug, Clone, PartialEq)]
 pub struct DecodedShareData {
     pub precision: SharePrecision,
+    pub start_frame_offset: usize,
+    pub fps: Option<f64>,
     pub datasets: Vec<ParsedDatasetData>,
-    pub layout: Option<Vec<ShareLayoutTab>>,
+    pub layout: Option<ShareWorkspaceLayout>,
 }

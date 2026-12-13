@@ -114,6 +114,8 @@ export function encodeSharePayload(request: ShareEncodeRequest): ShareEncodeResu
 
   const meta = {
     precision: request.precision ?? null,
+    startFrameOffset: request.startFrameOffset ?? 0,
+    fps: request.fps ?? null,
     datasets,
     layout: request.layout ?? null,
   };

@@ -123,13 +123,20 @@ export interface AnalyticsReport {
   sceneShifts: SceneShift[];
 }
 
-export interface ShareLayoutTab {
-  title: string;
-  tiles: number[][];
+export interface ShareGraphSettings {
+  invertY: boolean;
+  showRollingBaseline: boolean;
+  showShifts: boolean;
+  showReferenceBands: boolean;
+  outlierMode: OutlierDisplayMode;
+  outlierSigma: number;
+  showThreeNorm: boolean;
+  showQnorm: boolean;
+  showInfNorm: boolean;
 }
 
 export type ShareEditorTab =
-  | { kind: 'graph'; title: string; datasetIndices: number[] }
+  | { kind: 'graph'; title: string; datasetIndices: number[]; settings?: ShareGraphSettings | null }
   | { kind: 'analytics'; title: string; datasetIndex: number };
 
 export interface ShareLayoutPane {
@@ -200,8 +207,10 @@ export interface ShareEncodeDatasetInput {
 
 export interface ShareEncodeRequest {
   precision?: SharePrecision;
+  startFrameOffset?: number;
+  fps?: number | null;
   datasets: ShareEncodeDatasetInput[];
-  layout?: ShareLayoutTab[];
+  layout?: ShareWorkspaceLayout;
 }
 
 export interface ShareEncodeResult {
@@ -219,8 +228,10 @@ export interface ShareEncodeResult {
 
 export interface ShareDecodeResult {
   precision: SharePrecision;
+  startFrameOffset: number;
+  fps: number | null;
   datasets: ParsedDataset[];
-  layout: ShareLayoutTab[] | null;
+  layout: ShareWorkspaceLayout | null;
 }
 
 export interface ChartSeriesInput {

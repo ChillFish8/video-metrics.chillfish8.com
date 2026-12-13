@@ -25,8 +25,8 @@ use self::types::{
     OutlierPoint,
     ParsedDatasetData,
     SceneShift,
-    ShareLayoutTab,
     SharePrecision,
+    ShareWorkspaceLayout,
     SummaryStats,
     WorstSpan,
 };
@@ -71,19 +71,27 @@ struct ShareEncodeDatasetMeta {
 #[serde(rename_all = "camelCase")]
 struct ShareEncodeMeta {
     precision: Option<SharePrecision>,
+    #[serde(default)]
+    start_frame_offset: usize,
+    #[serde(default)]
+    fps: Option<f64>,
     datasets: Vec<ShareEncodeDatasetMeta>,
-    layout: Option<Vec<ShareLayoutTab>>,
+    layout: Option<ShareWorkspaceLayout>,
 }
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ShareDecodeMeta<'a> {
     precision: SharePrecision,
-    layout: Option<&'a [ShareLayoutTab]>,
+    start_frame_offset: usize,
+    fps: Option<f64>,
+    layout: Option<&'a ShareWorkspaceLayout>,
 }
 
 fn to_js_value<T: Serialize>(value: &T) -> Result<JsValue, JsValue> {
-    let serializer = serde_wasm_bindgen::Serializer::new().serialize_missing_as_null(true);
+    let serializer = serde_wasm_bindgen::Serializer::new()
+        .serialize_missing_as_null(true)
+        .serialize_maps_as_objects(true);
     value
         .serialize(&serializer)
         .map_err(|err| JsValue::from_str(&err.to_string()))
@@ -236,8 +244,14 @@ pub fn encode_share_payload(meta: JsValue, series_arrays: Array) -> Result<JsVal
         });
     }
 
-    let result = self::codec::encode_share(&datasets, request.layout.as_deref(), request.precision)
-        .map_err(|err| JsValue::from_str(&err))?;
+    let result = self::codec::encode_share(
+        &datasets,
+        request.start_frame_offset,
+        request.fps,
+        request.layout.as_ref(),
+        request.precision,
+    )
+    .map_err(|err| JsValue::from_str(&err))?;
 
     to_js_value(&result)
 }
@@ -248,7 +262,9 @@ pub fn decode_share_payload(encoded: &str) -> Result<JsValue, JsValue> {
 
     let meta = ShareDecodeMeta {
         precision: decoded.precision,
-        layout: decoded.layout.as_deref(),
+        start_frame_offset: decoded.start_frame_offset,
+        fps: decoded.fps,
+        layout: decoded.layout.as_ref(),
     };
 
     let object = to_js_value(&meta)?;

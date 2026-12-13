@@ -169,12 +169,43 @@ describe('WASM client end-to-end', () => {
     expect(sawGap).toBe(true);
   });
 
-  it('round-trips encodeSharePayload and decodeSharePayload with Float64Arrays and layout', () => {
+  it('round-trips encodeSharePayload and decodeSharePayload v2 with offset, fps, settings, and editor layout', () => {
     const [ssimu2Sample, butteraugliSample] = generateSampleDatasets();
     const ssimu2 = parseFfvshipJson(ssimu2Sample.raw, ssimu2Sample.filename);
     const butteraugli = parseFfvshipJson(butteraugliSample.raw, butteraugliSample.filename);
 
+    const graphSettings = {
+      invertY: true,
+      showRollingBaseline: true,
+      showShifts: false,
+      showReferenceBands: true,
+      outlierMode: 'prune' as const,
+      outlierSigma: 4.5,
+      showThreeNorm: true,
+      showQnorm: false,
+      showInfNorm: true,
+    };
+
+    const layout = {
+      orientation: 'vertical' as const,
+      panes: [
+        {
+          activeTabIndex: 1,
+          tabs: [
+            { kind: 'graph' as const, title: 'Compare', datasetIndices: [0, 1], settings: graphSettings },
+            { kind: 'graph' as const, title: 'Plain', datasetIndices: [0], settings: null },
+          ],
+        },
+        {
+          activeTabIndex: 0,
+          tabs: [{ kind: 'analytics' as const, title: 'Stats', datasetIndex: 1 }],
+        },
+      ],
+    };
+
     const encoded = encodeSharePayload({
+      startFrameOffset: 1500,
+      fps: 23.976,
       datasets: [
         {
           name: ssimu2.name,
@@ -193,7 +224,7 @@ describe('WASM client end-to-end', () => {
           infNorm: butteraugli.infNorm,
         },
       ],
-      layout: [{ title: 'Compare', tiles: [[0], [1, 0]] }],
+      layout,
     });
 
     expect(encoded.allowed).toBe(true);
@@ -204,18 +235,82 @@ describe('WASM client end-to-end', () => {
 
     const decoded = decodeSharePayload(encoded.encoded!);
     expect(decoded.precision).toBe(encoded.precision);
+    expect(decoded.startFrameOffset).toBe(1500);
+    expect(decoded.fps).toBe(23.976);
     expect(decoded.datasets).toHaveLength(2);
     expect(decoded.datasets[0].primary).toBeInstanceOf(Float64Array);
     expect(decoded.datasets[0].frameCount).toBe(ssimu2.frameCount);
     expect(decoded.datasets[1].primary).toBeInstanceOf(Float64Array);
     expect(decoded.datasets[1].qnorm).toBeInstanceOf(Float64Array);
     expect(decoded.datasets[1].infNorm).toBeInstanceOf(Float64Array);
-    expect(decoded.layout).toEqual([{ title: 'Compare', tiles: [[0], [1, 0]] }]);
+    expect(decoded.layout).not.toBeNull();
+    expect(decoded.layout).toEqual(layout);
+
+    for (const pane of decoded.layout!.panes) {
+      for (const tab of pane.tabs) {
+        expect(tab instanceof Map).toBe(false);
+        expect(tab.kind === 'graph' || tab.kind === 'analytics').toBe(true);
+        if (tab.kind === 'graph') {
+          expect(Array.isArray(tab.datasetIndices)).toBe(true);
+          if (tab.settings !== null && tab.settings !== undefined) {
+            expect(tab.settings instanceof Map).toBe(false);
+          }
+        } else {
+          expect(typeof tab.datasetIndex).toBe('number');
+        }
+      }
+    }
+
+    const firstTab = decoded.layout!.panes[0].tabs[0];
+    expect(firstTab.kind).toBe('graph');
+    if (firstTab.kind === 'graph') {
+      expect(firstTab.settings).toEqual(graphSettings);
+    }
 
     const maxErr = encoded.maxErrorByMetric.ssimu2 + 1e-6;
     for (let i = 0; i < ssimu2.frameCount; i += 1) {
       expect(Math.abs(decoded.datasets[0].primary[i] - ssimu2.primary[i])).toBeLessThanOrEqual(maxErr);
     }
+  });
+
+  it('preserves metric overrides and custom qnormExp across share codec v2', () => {
+    const frames = 64;
+    const seriesA = new Float64Array(frames);
+    const seriesB = new Float64Array(frames);
+    const seriesC = new Float64Array(frames);
+    const qnorm = new Float64Array(frames);
+    const infNorm = new Float64Array(frames);
+    for (let i = 0; i < frames; i += 1) {
+      seriesA[i] = 9.1 - i * 0.01;
+      seriesB[i] = 0.8 + i * 0.01;
+      seriesC[i] = 0.85 + i * 0.01;
+      qnorm[i] = 0.55 + i * 0.005;
+      infNorm[i] = 1.9 + i * 0.02;
+    }
+
+    const encoded = encodeSharePayload({
+      precision: 'high',
+      startFrameOffset: 250,
+      fps: 60,
+      datasets: [
+        { name: 'as_cvvdp', metric: 'cvvdp', qnormExp: 0, primary: seriesA, qnorm: null, infNorm: null },
+        { name: 'as_ba_1col', metric: 'butteraugli', qnormExp: 0, primary: seriesB, qnorm: null, infNorm: null },
+        { name: 'as_ba_q8', metric: 'butteraugli', qnormExp: 8, primary: seriesC, qnorm, infNorm },
+      ],
+    });
+
+    expect(encoded.allowed).toBe(true);
+    const decoded = decodeSharePayload(encoded.encoded!);
+    expect(decoded.startFrameOffset).toBe(250);
+    expect(decoded.fps).toBe(60);
+    expect(decoded.datasets[0].metric).toBe('cvvdp');
+    expect(decoded.datasets[0].metricInferred).toBe(false);
+    expect(decoded.datasets[1].metric).toBe('butteraugli');
+    expect(decoded.datasets[1].metricInferred).toBe(false);
+    expect(decoded.datasets[1].qnormExp).toBe(0);
+    expect(decoded.datasets[2].metric).toBe('butteraugli');
+    expect(decoded.datasets[2].metricInferred).toBe(false);
+    expect(decoded.datasets[2].qnormExp).toBe(8);
   });
 
   it('refuses share payloads that reach or exceed 4096 fragment bytes', () => {
