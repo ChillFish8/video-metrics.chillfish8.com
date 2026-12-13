@@ -34,9 +34,16 @@
 
   <section data-landing-hero class="mx-auto flex max-w-2xl flex-col items-center gap-3 text-center">
     <h1 class="m-0 font-mono text-2xl font-semibold tracking-tight text-fg sm:text-3xl">Video Metrics</h1>
-    <p class="m-0 max-w-2xl text-sm leading-relaxed text-muted">
-      Inspect FFVship SSIMULACRA2, Butteraugli, and CVVDP JSON metric files with per-frame charts, mini-GOP cadence
-      analysis, outlier detection, and compact shareable URLs.
+    <p data-landing-description class="m-0 max-w-2xl text-sm leading-relaxed text-muted">
+      Easily inspect and share SSIMULACRA2, Butteraugli, and CVVDP metrics comparing two clips using
+      <a
+        href="https://codeberg.org/Line-fr/Vship/src/branch/main"
+        target="_blank"
+        rel="noopener noreferrer"
+        class="font-medium text-accent underline decoration-accent/40 underline-offset-4 transition-colors hover:text-accent-strong hover:decoration-accent-strong"
+      >
+        FFVship
+      </a>.
     </p>
   </section>
 

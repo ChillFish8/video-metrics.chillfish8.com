@@ -31,7 +31,7 @@
 </script>
 
 <script lang="ts">
-  import { Check, Copy } from '@lucide/svelte';
+  import { Check, Copy, Download, ExternalLink } from '@lucide/svelte';
 
   import { toast } from '../toast.svelte';
   import Badge from '../ui/Badge.svelte';
@@ -67,6 +67,27 @@
 
 <Panel title="Generating metrics with FFVship" meta="FFVship CLI">
   <div class="flex flex-col gap-3">
+    <div
+      data-ffvship-download
+      class="flex flex-wrap items-center justify-between gap-3 rounded-md border border-rule bg-well/80 px-3.5 py-2.5"
+    >
+      <div class="flex flex-wrap items-center gap-2 text-xs">
+        <span class="font-medium text-fg">Need FFVship?</span>
+        <span class="text-muted">Download prebuilt binaries from the official Codeberg releases.</span>
+      </div>
+
+      <a
+        href="https://codeberg.org/Line-fr/Vship/releases"
+        target="_blank"
+        rel="noopener noreferrer"
+        class="inline-flex items-center gap-1.5 rounded-md border border-rule-strong bg-raised px-2.5 py-1 font-mono text-xs font-medium text-fg transition-colors hover:border-accent/60 hover:text-accent-strong"
+      >
+        <Download class="h-3.5 w-3.5 text-accent" aria-hidden="true" />
+        <span>Download FFVship</span>
+        <ExternalLink class="h-3 w-3 text-hint" aria-hidden="true" />
+      </a>
+    </div>
+
     {#each FFVSHIP_EXAMPLES as example (example.id)}
       {@const isCopied = copiedId === example.id}
       <div data-example={example.id} class="flex flex-col gap-2 rounded-md border border-rule bg-page/60 p-3.5">

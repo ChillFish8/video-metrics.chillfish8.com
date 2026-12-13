@@ -43,9 +43,40 @@ describe('LandingView', () => {
 
     const heading = container.querySelector('h1');
     expect(heading?.textContent?.trim()).toBe('Video Metrics');
+
+    const description = hero?.querySelector('[data-landing-description]');
+    const normalizedDescription = description?.textContent?.replace(/\s+/g, ' ').trim();
+    expect(normalizedDescription).toBe(
+      'Easily inspect and share SSIMULACRA2, Butteraugli, and CVVDP metrics comparing two clips using FFVship.',
+    );
+
+    const ffvshipRepoLink = description?.querySelector('a') as HTMLAnchorElement | null;
+    expect(ffvshipRepoLink).not.toBeNull();
+    expect(ffvshipRepoLink?.textContent?.trim()).toBe('FFVship');
+    expect(ffvshipRepoLink?.getAttribute('href')).toBe('https://codeberg.org/Line-fr/Vship/src/branch/main');
+    expect(ffvshipRepoLink?.getAttribute('target')).toBe('_blank');
+    expect(ffvshipRepoLink?.getAttribute('rel')).toBe('noopener noreferrer');
+
     expect(container.textContent).not.toContain('video-metrics.chillfish8.com');
     expect(container.textContent).not.toContain('100% client-side');
     expect(container.textContent).not.toContain('zero uploads');
+
+    const downloadBar = container.querySelector('[data-ffvship-download]');
+    expect(downloadBar).not.toBeNull();
+
+    const downloadLink = downloadBar?.querySelector('a') as HTMLAnchorElement | null;
+    expect(downloadLink).not.toBeNull();
+    expect(downloadLink?.getAttribute('href')).toBe('https://codeberg.org/Line-fr/Vship/releases');
+    expect(downloadLink?.getAttribute('target')).toBe('_blank');
+    expect(downloadLink?.getAttribute('rel')).toBe('noopener noreferrer');
+
+    const firstExampleCard = container.querySelector(`[data-example="${FFVSHIP_EXAMPLES[0].id}"]`);
+    expect(firstExampleCard).not.toBeNull();
+    expect(
+      downloadBar &&
+        firstExampleCard &&
+        Boolean(downloadBar.compareDocumentPosition(firstExampleCard) & Node.DOCUMENT_POSITION_FOLLOWING),
+    ).toBe(true);
 
     const dropzone = container.querySelector('[data-dropzone]');
     expect(dropzone).not.toBeNull();
