@@ -17,7 +17,17 @@ const mockState = vi.hoisted(() => ({
   clickListener: null as ClickListener | null,
   lastOptions: [] as Array<{
     xAxis?: { min?: number; max?: number };
-    series?: Array<{ markArea?: { data?: Array<Array<{ xAxis?: number; name?: string }>> } }>;
+    series?: Array<{
+      markArea?: {
+        data?: Array<
+          Array<{
+            xAxis?: number;
+            name?: string;
+            itemStyle?: { borderType?: string; borderWidth?: number; borderColor?: string; color?: string };
+          }>
+        >;
+      };
+    }>;
   }>,
 }));
 
@@ -33,7 +43,17 @@ vi.mock('../echarts', async (importOriginal) => {
       setOption: vi.fn(
         (option: {
           xAxis?: { min?: number; max?: number };
-          series?: Array<{ markArea?: { data?: Array<Array<{ xAxis?: number; name?: string }>> } }>;
+          series?: Array<{
+            markArea?: {
+              data?: Array<
+                Array<{
+                  xAxis?: number;
+                  name?: string;
+                  itemStyle?: { borderType?: string; borderWidth?: number; borderColor?: string; color?: string };
+                }>
+              >;
+            };
+          }>;
         }) => {
           mockState.lastOptions[instanceIndex] = option;
           if (typeof option.xAxis?.min === 'number') {
@@ -49,6 +69,13 @@ vi.mock('../echarts', async (importOriginal) => {
         const plotRight = 640 - 16;
         const ratio = (pixelX - plotLeft) / (plotRight - plotLeft);
         return mockState.axisMin + ratio * (mockState.axisMax - mockState.axisMin);
+      }),
+      convertToPixel: vi.fn((_finder: unknown, displayFrame: number) => {
+        const plotLeft = 56;
+        const plotRight = 640 - 16;
+        const span = Math.max(mockState.axisMax - mockState.axisMin, 1);
+        const ratio = (displayFrame - mockState.axisMin) / span;
+        return plotLeft + ratio * (plotRight - plotLeft);
       }),
       on: vi.fn((event: string, listener: ClickListener) => {
         if (event === 'click') {
@@ -445,7 +472,7 @@ describe('MetricChart highlight mode and floating tool pill', () => {
     expect(graphInteraction.highlightRange).toMatchObject({ start: 550, end: 649 });
   });
 
-  it('switches drag mode via the floating Highlight tool button, syncs across graphs, and clears via Clear button', () => {
+  it('switches drag mode via the floating Highlight tool button, syncs across graphs, and omits redundant clear-highlight button', () => {
     const onWindowChangeA = vi.fn();
     const onWindowChangeB = vi.fn();
 
@@ -501,16 +528,11 @@ describe('MetricChart highlight mode and floating tool pill', () => {
     expect(mockState.lastOptions[1]?.series?.[0]?.markArea?.data?.[0]?.[0]?.xAxis).toBe(550);
     expect(mockState.lastOptions[1]?.series?.[0]?.markArea?.data?.[0]?.[1]?.xAxis).toBe(649);
 
-    // Clearing on chart B clears the global highlight on both charts
-    const clearButtonB = wrapperB.querySelector('[data-chart-tool="clear-highlight"]') as HTMLButtonElement;
-    expect(clearButtonB).not.toBeNull();
-    clearButtonB.click();
-    flushSync();
-
-    expect(graphInteraction.highlightRange).toBeNull();
-    expect(mockState.lastOptions[0]?.series?.[0]?.markArea).toBeUndefined();
-    expect(mockState.lastOptions[1]?.series?.[0]?.markArea).toBeUndefined();
+    // Floating tool pill must NOT show a redundant "Highlights <n>" / clear-highlight button
     expect(wrapperA.querySelector('[data-chart-tool="clear-highlight"]')).toBeNull();
+    expect(wrapperB.querySelector('[data-chart-tool="clear-highlight"]')).toBeNull();
+    const pillA = wrapperA.querySelector('[data-chart-tool-pill]') as HTMLElement;
+    expect(pillA.textContent).not.toContain('highlights');
   });
 
   it('does not start a brush drag when clicking inside the floating tool pill', () => {
@@ -559,9 +581,10 @@ describe('MetricChart highlight mode and floating tool pill', () => {
       onWindowChange,
     });
 
-    // Floating tool pill buttons render Lucide SVG icons
+    // Floating tool pill buttons render Lucide SVG icons for Zoom, Highlight, and Select
     expect(wrapper.querySelector('[data-chart-tool="zoom"] svg')).not.toBeNull();
     expect(wrapper.querySelector('[data-chart-tool="highlight"] svg')).not.toBeNull();
+    expect(wrapper.querySelector('[data-chart-tool="select"] svg')).not.toBeNull();
 
     const plotLeft = TIMELINE_GRID.left;
     const plotWidth = CHART_WIDTH - TIMELINE_GRID.left - TIMELINE_GRID.right;
@@ -596,9 +619,9 @@ describe('MetricChart highlight mode and floating tool pill', () => {
 
     expect(graphInteraction.highlightRanges).toHaveLength(2);
     expect(mockState.lastOptions[0]?.series?.[0]?.markArea?.data).toHaveLength(2);
-    const clearBtn = wrapper.querySelector('[data-chart-tool="clear-highlight"]') as HTMLButtonElement;
-    expect(clearBtn?.textContent).toContain('2 highlights');
-    expect(clearBtn?.querySelector('svg')).not.toBeNull();
+    expect(wrapper.querySelector('[data-chart-tool="clear-highlight"]')).toBeNull();
+    const pill = wrapper.querySelector('[data-chart-tool-pill]') as HTMLElement;
+    expect(pill.textContent).not.toContain('2 highlights');
 
     // 3. Ctrl+Shift+click adds a range from last anchorFrame to clicked frame
     wrapper.dispatchEvent(
@@ -619,5 +642,148 @@ describe('MetricChart highlight mode and floating tool pill', () => {
     flushSync();
     expect(graphInteraction.highlightRanges).toHaveLength(1);
     expect(onWindowChange).not.toHaveBeenCalled();
+  });
+
+  it('selects highlights in Select mode, clears on empty plot click, and deletes via Delete/Backspace or contextual delete button', () => {
+    const { wrapper } = renderChart({
+      metric: 'ssimu2',
+      series: makeSeries(200),
+      frameCount: 200,
+      frameOffset: 500,
+      windowStart: 0,
+      windowEnd: 199,
+      invertY: false,
+      fps: null,
+      heightPx: CHART_HEIGHT,
+    });
+
+    graphInteraction.addHighlightRange({ id: 'hl-a', start: 520, end: 560 });
+    graphInteraction.addHighlightRange({ id: 'hl-b', start: 620, end: 660 });
+    flushSync();
+
+    const selectButton = wrapper.querySelector('[data-chart-tool="select"]') as HTMLButtonElement;
+    expect(selectButton).not.toBeNull();
+    selectButton.click();
+    flushSync();
+
+    expect(graphInteraction.dragMode).toBe('select');
+    expect(wrapper.querySelector('[data-chart-tool="delete-selected-highlight"]')).toBeNull();
+
+    const plotLeft = TIMELINE_GRID.left;
+    const plotWidth = CHART_WIDTH - TIMELINE_GRID.left - TIMELINE_GRID.right;
+    const frameToX = (frame: number) => plotLeft + ((frame - 500) / 199) * plotWidth;
+
+    // Click inside first highlight [520..560]
+    wrapper.dispatchEvent(createPointerEvent('pointerdown', { clientX: frameToX(540), clientY: 120 }));
+    wrapper.dispatchEvent(createPointerEvent('pointerup', { clientX: frameToX(540), clientY: 120 }));
+    flushSync();
+
+    expect(graphInteraction.selectedHighlightId).toBe('hl-a');
+    expect(mockState.lastOptions[0]?.series?.[0]?.markArea?.data?.[0]?.[0]?.itemStyle?.borderType).toBe('solid');
+    expect(mockState.lastOptions[0]?.series?.[0]?.markArea?.data?.[0]?.[0]?.itemStyle?.borderWidth).toBe(2);
+    expect(mockState.lastOptions[0]?.series?.[0]?.markArea?.data?.[1]?.[0]?.itemStyle?.borderType).toBe('dashed');
+    expect(wrapper.querySelector('[data-chart-tool="delete-selected-highlight"]')).not.toBeNull();
+
+    // Pressing Delete while focused in an <input> does NOT delete the highlight
+    const input = document.createElement('input');
+    document.body.appendChild(input);
+    input.focus();
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Delete', bubbles: true }));
+    flushSync();
+    expect(graphInteraction.highlightRanges).toHaveLength(2);
+    input.blur();
+    input.remove();
+
+    // Pressing Delete on window deletes the selected highlight
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Delete', bubbles: true }));
+    flushSync();
+    expect(graphInteraction.highlightRanges.map((range) => range.id)).toEqual(['hl-b']);
+    expect(graphInteraction.selectedHighlightId).toBeNull();
+    expect(wrapper.querySelector('[data-chart-tool="delete-selected-highlight"]')).toBeNull();
+
+    // Click inside second highlight [620..660], then click empty area to clear selection
+    wrapper.dispatchEvent(createPointerEvent('pointerdown', { clientX: frameToX(640), clientY: 120 }));
+    wrapper.dispatchEvent(createPointerEvent('pointerup', { clientX: frameToX(640), clientY: 120 }));
+    flushSync();
+    expect(graphInteraction.selectedHighlightId).toBe('hl-b');
+
+    wrapper.dispatchEvent(createPointerEvent('pointerdown', { clientX: frameToX(510), clientY: 120 }));
+    wrapper.dispatchEvent(createPointerEvent('pointerup', { clientX: frameToX(510), clientY: 120 }));
+    flushSync();
+    expect(graphInteraction.selectedHighlightId).toBeNull();
+    expect(wrapper.querySelector('[data-chart-tool="delete-selected-highlight"]')).toBeNull();
+
+    // Re-select second highlight and delete via the contextual trash icon button
+    wrapper.dispatchEvent(createPointerEvent('pointerdown', { clientX: frameToX(640), clientY: 120 }));
+    wrapper.dispatchEvent(createPointerEvent('pointerup', { clientX: frameToX(640), clientY: 120 }));
+    flushSync();
+
+    const deleteButton = wrapper.querySelector('[data-chart-tool="delete-selected-highlight"]') as HTMLButtonElement;
+    expect(deleteButton).not.toBeNull();
+    deleteButton.click();
+    flushSync();
+
+    expect(graphInteraction.highlightRanges).toHaveLength(0);
+    expect(graphInteraction.selectedHighlightId).toBeNull();
+  });
+
+  it('shows ew-resize cursor near highlight edges and resizes start/end with auto-swap and multi-chart sync', () => {
+    const { wrapper: wrapperA } = renderChart({
+      metric: 'ssimu2',
+      series: makeSeries(200),
+      frameCount: 200,
+      frameOffset: 500,
+      windowStart: 0,
+      windowEnd: 199,
+      invertY: false,
+      fps: null,
+      heightPx: CHART_HEIGHT,
+    });
+    renderChart({
+      metric: 'cvvdp',
+      series: makeSeries(200),
+      frameCount: 200,
+      frameOffset: 500,
+      windowStart: 0,
+      windowEnd: 199,
+      invertY: false,
+      fps: null,
+      heightPx: CHART_HEIGHT,
+    });
+
+    graphInteraction.addHighlightRange({ id: 'hl-resize', start: 540, end: 600 });
+    graphInteraction.setDragMode('select');
+    flushSync();
+
+    const plotLeft = TIMELINE_GRID.left;
+    const plotWidth = CHART_WIDTH - TIMELINE_GRID.left - TIMELINE_GRID.right;
+    const frameToX = (frame: number) => plotLeft + ((frame - 500) / 199) * plotWidth;
+
+    // Hovering near the right edge shows ew-resize cursor
+    wrapperA.dispatchEvent(createPointerEvent('pointermove', { clientX: frameToX(600) + 3, clientY: 120 }));
+    flushSync();
+    expect(wrapperA.style.cursor).toBe('ew-resize');
+
+    // Drag right edge from 600 to 650
+    wrapperA.dispatchEvent(createPointerEvent('pointerdown', { clientX: frameToX(600) + 2, clientY: 120 }));
+    wrapperA.dispatchEvent(createPointerEvent('pointermove', { clientX: frameToX(650), clientY: 120 }));
+    wrapperA.dispatchEvent(createPointerEvent('pointerup', { clientX: frameToX(650), clientY: 120 }));
+    flushSync();
+
+    expect(graphInteraction.selectedHighlightId).toBe('hl-resize');
+    expect(graphInteraction.highlightRanges[0]).toMatchObject({ start: 540, end: 650 });
+    // Both charts stay in sync
+    expect(mockState.lastOptions[0]?.series?.[0]?.markArea?.data?.[0]?.[0]?.xAxis).toBe(540);
+    expect(mockState.lastOptions[0]?.series?.[0]?.markArea?.data?.[0]?.[1]?.xAxis).toBe(650);
+    expect(mockState.lastOptions[1]?.series?.[0]?.markArea?.data?.[0]?.[0]?.xAxis).toBe(540);
+    expect(mockState.lastOptions[1]?.series?.[0]?.markArea?.data?.[0]?.[1]?.xAxis).toBe(650);
+
+    // Drag left edge (540) past the right edge (650) to 670 -> auto-swaps to [650..670]
+    wrapperA.dispatchEvent(createPointerEvent('pointerdown', { clientX: frameToX(540) - 2, clientY: 120 }));
+    wrapperA.dispatchEvent(createPointerEvent('pointermove', { clientX: frameToX(670), clientY: 120 }));
+    wrapperA.dispatchEvent(createPointerEvent('pointerup', { clientX: frameToX(670), clientY: 120 }));
+    flushSync();
+
+    expect(graphInteraction.highlightRanges[0]).toMatchObject({ start: 650, end: 670 });
   });
 });

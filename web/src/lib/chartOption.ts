@@ -57,6 +57,7 @@ export interface TimelineOptionInput {
   hiddenSeriesIds?: ReadonlySet<string>;
   highlightRange?: HighlightRange | null;
   highlightRanges?: readonly HighlightRange[];
+  selectedHighlightId?: string | null;
   activeDatasetIds?: readonly string[];
 }
 
@@ -466,6 +467,20 @@ function highlightAppliesToChart(range: HighlightRange, chartDatasetIds: Readonl
   return range.datasetIds.some((id) => chartDatasetIds.has(id));
 }
 
+export function resolveHighlightId(range: HighlightRange, index: number): string {
+  const trimmed = range.id?.trim();
+  return trimmed && trimmed.length > 0 ? trimmed : `hl-index-${index}`;
+}
+
+export function isHighlightVisibleOnChart(
+  range: HighlightRange,
+  series: readonly ChartSeriesInput[],
+  activeDatasetIds?: readonly string[],
+): boolean {
+  const chartDatasetIds = activeDatasetIds != null ? new Set(activeDatasetIds) : extractDatasetIdsFromSeries(series);
+  return highlightAppliesToChart(range, chartDatasetIds);
+}
+
 function buildHighlightMarkAreaPair(
   highlightRange: HighlightRange,
   colorIndex: number,
@@ -473,6 +488,7 @@ function buildHighlightMarkAreaPair(
   frameCount: number,
   axisMin: number,
   axisMax: number,
+  isSelected: boolean,
 ): Record<string, unknown>[] | null {
   if (frameCount <= 0) return null;
   if (!Number.isFinite(highlightRange.start) || !Number.isFinite(highlightRange.end)) return null;
@@ -498,7 +514,7 @@ function buildHighlightMarkAreaPair(
   const labelText =
     clampedDomainStart === clampedDomainEnd ? `F${clampedDomainStart}` : `F${clampedDomainStart}–F${clampedDomainEnd}`;
   const strokeColor = highlightRange.color?.trim() || defaultHighlightColor(colorIndex);
-  const fillColor = hexToRgba(strokeColor, 0.14);
+  const fillColor = hexToRgba(strokeColor, isSelected ? 0.26 : 0.14);
 
   return [
     {
@@ -507,8 +523,8 @@ function buildHighlightMarkAreaPair(
       itemStyle: {
         color: fillColor,
         borderColor: strokeColor,
-        borderWidth: 1,
-        borderType: 'dashed',
+        borderWidth: isSelected ? 2 : 1,
+        borderType: isSelected ? 'solid' : 'dashed',
       },
       label: {
         show: true,
@@ -516,6 +532,7 @@ function buildHighlightMarkAreaPair(
         color: strokeColor,
         fontFamily: DATA_FONT,
         fontSize: 9,
+        ...(isSelected ? { fontWeight: 'bold' } : {}),
         distance: 4,
       },
     },
@@ -529,6 +546,7 @@ function buildTimelineMarkArea(
   metric: MetricKind,
   showReferenceBands: boolean,
   highlightRanges: readonly HighlightRange[],
+  selectedHighlightId: string | null,
   chartDatasetIds: ReadonlySet<string>,
   frameOffset: number,
   frameCount: number,
@@ -548,7 +566,17 @@ function buildTimelineMarkArea(
       continue;
     }
 
-    const highlightPair = buildHighlightMarkAreaPair(range, index, frameOffset, frameCount, axisMin, axisMax);
+    const rangeId = resolveHighlightId(range, index);
+    const isSelected = selectedHighlightId !== null && selectedHighlightId === rangeId;
+    const highlightPair = buildHighlightMarkAreaPair(
+      range,
+      index,
+      frameOffset,
+      frameCount,
+      axisMin,
+      axisMax,
+      isSelected,
+    );
     if (highlightPair != null) {
       data.push(highlightPair);
     }
@@ -618,6 +646,7 @@ export function buildTimelineOption(input: TimelineOptionInput): EChartsCoreOpti
     hiddenSeriesIds,
     highlightRange,
     highlightRanges,
+    selectedHighlightId = null,
     activeDatasetIds,
   } = input;
 
@@ -643,6 +672,7 @@ export function buildTimelineOption(input: TimelineOptionInput): EChartsCoreOpti
     metric,
     showReferenceBands,
     effectiveHighlights,
+    selectedHighlightId,
     chartDatasetIds,
     frameOffset,
     frameCount,

@@ -665,6 +665,50 @@ describe('buildTimelineOption', () => {
     expect(pairs[1][1].xAxis).toBe(70);
     expect(pairs[1][0].itemStyle?.borderColor).toBe('#60a5fa');
   });
+
+  it('emphasizes the selectedHighlightId markArea with a solid border, thicker width, and higher fill opacity', () => {
+    const option = buildTimelineOption({
+      metric: 'ssimu2',
+      series: [makeSeries('ds-1', 'Encode A', CHART_TOKEN_FALLBACKS.accent, new Array(200).fill(82))],
+      frameCount: 200,
+      frameOffset: 0,
+      invertY: false,
+      fps: null,
+      tokens: CHART_TOKEN_FALLBACKS,
+      highlightRanges: [
+        { id: 'hl-1', start: 10, end: 40, color: '#fbbf24' },
+        { id: 'hl-2', start: 80, end: 120, color: '#60a5fa' },
+      ],
+      selectedHighlightId: 'hl-2',
+    });
+
+    const seriesList = option.series as {
+      markArea?: {
+        data: [
+          {
+            xAxis?: number;
+            itemStyle?: { borderType?: string; borderWidth?: number; borderColor?: string; color?: string };
+            label?: { fontWeight?: string };
+          },
+          { xAxis?: number },
+        ][];
+      };
+    }[];
+    const pairs = seriesList[0].markArea?.data ?? [];
+    expect(pairs).toHaveLength(2);
+
+    // Unselected highlight keeps dashed 1px border and subtle fill
+    expect(pairs[0][0].itemStyle?.borderType).toBe('dashed');
+    expect(pairs[0][0].itemStyle?.borderWidth).toBe(1);
+    expect(pairs[0][0].itemStyle?.color).toContain('0.14');
+
+    // Selected highlight uses solid 2px border and stronger fill opacity
+    expect(pairs[1][0].itemStyle?.borderType).toBe('solid');
+    expect(pairs[1][0].itemStyle?.borderWidth).toBe(2);
+    expect(pairs[1][0].itemStyle?.borderColor).toBe('#60a5fa');
+    expect(pairs[1][0].itemStyle?.color).toContain('0.26');
+    expect(pairs[1][0].label?.fontWeight).toBe('bold');
+  });
 });
 
 describe('buildPhaseOption', () => {
