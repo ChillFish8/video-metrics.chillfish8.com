@@ -25,6 +25,7 @@
 
   interface Props {
     node: LayoutNode;
+    insideHorizontal?: boolean;
     panesById: ReadonlyMap<string, PaneLookupEntry>;
     paneCount: number;
     activePaneId: string | null;
@@ -68,6 +69,7 @@
 
   let {
     node,
+    insideHorizontal = false,
     panesById,
     paneCount,
     activePaneId,
@@ -240,58 +242,69 @@
 {#if node.kind === 'leaf'}
   {#if leafEntry !== null}
     {@const pane = leafEntry.pane}
-    <EditorPane
-      {pane}
-      paneIndex={leafEntry.paneIndex}
-      {paneCount}
-      isActivePane={activePaneId === pane.id}
-      flashed={flashedPaneId === pane.id}
-      otherPanes={otherPanesFor(pane.id)}
-      {datasets}
-      {frameCount}
-      {frameOffset}
-      {windowStart}
-      {windowEnd}
-      {fps}
-      {canSplit}
-      onFocusPane={() => onFocusPane(pane.id)}
-      onSelectTab={(tabId) => onSelectTab(pane.id, tabId)}
-      onOpenGraphTab={(datasetId, split) => onOpenGraphTab(pane.id, datasetId, split)}
-      onFocusOrOpenGraphTab={onFocusOrOpenGraphTab
-        ? (datasetId, duplicate) => onFocusOrOpenGraphTab(pane.id, datasetId, duplicate)
-        : undefined}
-      onOpenAnalyticsTab={(datasetId, split) => onOpenAnalyticsTab(pane.id, datasetId, split)}
-      onRenameTab={(tabId, title) => onRenameTab(pane.id, tabId, title)}
-      onDuplicateTab={(tabId) => onDuplicateTab(pane.id, tabId)}
-      onCloseTab={(tabId) => onCloseTab(pane.id, tabId)}
-      onReorderTabs={(fromIndex, toIndex) => onReorderTabs(pane.id, fromIndex, toIndex)}
-      onMoveTabToPane={(tabId, toPaneId) => onMoveTabToPane(pane.id, tabId, toPaneId)}
-      onReceiveExternalTab={(fromPaneId, tabId, targetIndex) =>
-        onReceiveExternalTab(fromPaneId, tabId, pane.id, targetIndex)}
-      onDockTab={(fromPaneId, tabId, direction) => onDockTab(fromPaneId, tabId, pane.id, direction)}
-      onDockPane={onDockPane ? (sourcePaneId, direction) => onDockPane(sourcePaneId, pane.id, direction) : undefined}
-      onSplitPane={(orientation) => onSplitPane(pane.id, orientation)}
-      onClosePane={() => onClosePane(pane.id)}
-      onUpdateGraphTab={(tabId, patch) => onUpdateGraphTab(pane.id, tabId, patch)}
-      {onSetMetric}
-      {onSetQnormExp}
-      onSetOutlierSigma={(tabId, sigma) => onSetOutlierSigma(pane.id, tabId, sigma)}
-      {onSetDatasetOutlierSigma}
-      onToggleOverlay={(tabId, datasetId) => onToggleOverlay(pane.id, tabId, datasetId)}
-      {onWindowChange}
-      {onZoomToFrame}
-    />
+    {#snippet paneContent()}
+      <EditorPane
+        {pane}
+        paneIndex={leafEntry.paneIndex}
+        {paneCount}
+        isActivePane={activePaneId === pane.id}
+        flashed={flashedPaneId === pane.id}
+        otherPanes={otherPanesFor(pane.id)}
+        {datasets}
+        {frameCount}
+        {frameOffset}
+        {windowStart}
+        {windowEnd}
+        {fps}
+        {canSplit}
+        onFocusPane={() => onFocusPane(pane.id)}
+        onSelectTab={(tabId) => onSelectTab(pane.id, tabId)}
+        onOpenGraphTab={(datasetId, split) => onOpenGraphTab(pane.id, datasetId, split)}
+        onFocusOrOpenGraphTab={onFocusOrOpenGraphTab
+          ? (datasetId, duplicate) => onFocusOrOpenGraphTab(pane.id, datasetId, duplicate)
+          : undefined}
+        onOpenAnalyticsTab={(datasetId, split) => onOpenAnalyticsTab(pane.id, datasetId, split)}
+        onRenameTab={(tabId, title) => onRenameTab(pane.id, tabId, title)}
+        onDuplicateTab={(tabId) => onDuplicateTab(pane.id, tabId)}
+        onCloseTab={(tabId) => onCloseTab(pane.id, tabId)}
+        onReorderTabs={(fromIndex, toIndex) => onReorderTabs(pane.id, fromIndex, toIndex)}
+        onMoveTabToPane={(tabId, toPaneId) => onMoveTabToPane(pane.id, tabId, toPaneId)}
+        onReceiveExternalTab={(fromPaneId, tabId, targetIndex) =>
+          onReceiveExternalTab(fromPaneId, tabId, pane.id, targetIndex)}
+        onDockTab={(fromPaneId, tabId, direction) => onDockTab(fromPaneId, tabId, pane.id, direction)}
+        onDockPane={onDockPane ? (sourcePaneId, direction) => onDockPane(sourcePaneId, pane.id, direction) : undefined}
+        onSplitPane={(orientation) => onSplitPane(pane.id, orientation)}
+        onClosePane={() => onClosePane(pane.id)}
+        onUpdateGraphTab={(tabId, patch) => onUpdateGraphTab(pane.id, tabId, patch)}
+        {onSetMetric}
+        {onSetQnormExp}
+        onSetOutlierSigma={(tabId, sigma) => onSetOutlierSigma(pane.id, tabId, sigma)}
+        {onSetDatasetOutlierSigma}
+        onToggleOverlay={(tabId, datasetId) => onToggleOverlay(pane.id, tabId, datasetId)}
+        {onWindowChange}
+        {onZoomToFrame}
+      />
+    {/snippet}
+
+    {#if insideHorizontal}
+      <div class="flex min-h-[320px] min-w-0 flex-1 flex-col">
+        {@render paneContent()}
+      </div>
+    {:else}
+      {@render paneContent()}
+    {/if}
   {/if}
 {:else if node.orientation === 'horizontal'}
   <div
     bind:this={containerEl}
     data-split-node={node.id}
     data-split-orientation="horizontal"
-    class="flex min-h-0 min-w-0 flex-1 flex-row"
+    class="flex min-h-0 min-w-0 flex-1 flex-row items-stretch"
   >
     <div class="flex min-h-0 min-w-0 flex-col" style:flex="{node.ratio} 1 0px">
       <SplitPaneTree
         node={node.first}
+        insideHorizontal={true}
         {panesById}
         {paneCount}
         {activePaneId}
@@ -364,6 +377,7 @@
     <div class="flex min-h-0 min-w-0 flex-col" style:flex="{1 - node.ratio} 1 0px">
       <SplitPaneTree
         node={node.second}
+        insideHorizontal={true}
         {panesById}
         {paneCount}
         {activePaneId}
@@ -411,12 +425,17 @@
     bind:this={containerEl}
     data-split-node={node.id}
     data-split-orientation="vertical"
-    class="flex min-h-0 min-w-0 flex-col"
+    class="flex min-h-0 min-w-0 flex-col {insideHorizontal ? 'flex-1' : ''}"
   >
     {#each verticalChildren as child, childIndex (getLayoutNodeRowKey(child))}
       {@const rowKey = getLayoutNodeRowKey(child)}
       {@const rowHeight = computeVerticalChildHeight(child, rowHeights)}
-      <div data-vertical-row={rowKey} class="flex min-h-0 min-w-0 shrink-0 flex-col" style:height="{rowHeight}px">
+      <div
+        data-vertical-row={rowKey}
+        class="flex min-w-0 flex-col {insideHorizontal ? 'min-h-[260px]' : 'min-h-0 shrink-0'}"
+        style:flex={insideHorizontal ? `${rowHeight} 1 0px` : undefined}
+        style:height={insideHorizontal ? undefined : `${rowHeight}px`}
+      >
         <SplitPaneTree
           node={child}
           {panesById}

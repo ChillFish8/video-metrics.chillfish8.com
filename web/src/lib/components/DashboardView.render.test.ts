@@ -1107,9 +1107,9 @@ describe('DashboardView integration', () => {
     expect(store.activePaneId).toBe(pane0Id);
     expect(pane0El.getAttribute('data-active-pane')).toBe('true');
 
-    // Pointer down on the header outside any [data-editor-pane] clears active pane focus
-    const header = container.querySelector('header')!;
-    header.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+    // Pointer down on dead <main> background outside any [data-editor-pane] clears active pane focus
+    const main = container.querySelector('main')!;
+    main.dispatchEvent(new Event('pointerdown', { bubbles: true }));
     flushSync();
 
     expect(store.activePaneId).toBeNull();
@@ -1117,5 +1117,80 @@ describe('DashboardView integration', () => {
     expect(pane1El.getAttribute('data-active-pane')).toBe('false');
     expect(container.querySelector('[data-global-timeline]')).not.toBeNull();
     expect(container.querySelector('[data-timeline-sparkline]')).not.toBeNull();
+  });
+
+  it('distributes nested vertical stack heights evenly inside horizontal splits while keeping top-level vertical stacks fixed-height', () => {
+    const store = new WorkspaceStore();
+    store.loadDemoDatasets();
+    store.splitPane(store.panes[1].id, 'vertical');
+
+    const container = render(DashboardView, { store, onAddFiles: vi.fn() });
+    expect(store.panes).toHaveLength(3);
+    const [pane0Id, pane1Id, pane2Id] = store.panes.map((pane) => pane.id);
+
+    // Top-level vertical stack keeps fixed pixel row heights and shrink-0.
+    const topLevelVertical = container.querySelector<HTMLDivElement>(
+      '[data-split-node][data-split-orientation="vertical"]',
+    )!;
+    expect(topLevelVertical).not.toBeNull();
+    expect(topLevelVertical.className.split(/\s+/)).not.toContain('flex-1');
+
+    for (const paneId of [pane0Id, pane1Id, pane2Id]) {
+      const row = container.querySelector<HTMLDivElement>(`[data-vertical-row="${paneId}"]`)!;
+      expect(row.className).toContain('shrink-0');
+      expect(row.style.height).toBe(`${MIN_VERTICAL_ROW_HEIGHT}px`);
+      expect(row.style.flex).toBe('');
+    }
+
+    // Move 3rd pane to the right side -> horizontal root with 2-row vertical stack on left and 1 pane on right.
+    store.dockPaneToSide(pane2Id, 'right');
+    flushSync();
+
+    const horizontalRoot = container.querySelector<HTMLDivElement>(
+      '[data-split-node][data-split-orientation="horizontal"]',
+    )!;
+    expect(horizontalRoot.className).toContain('items-stretch');
+
+    const nestedVertical = horizontalRoot.querySelector<HTMLDivElement>(
+      '[data-split-node][data-split-orientation="vertical"]',
+    )!;
+    expect(nestedVertical.className).toContain('flex-1');
+
+    for (const paneId of [pane0Id, pane1Id]) {
+      const row = nestedVertical.querySelector<HTMLDivElement>(`[data-vertical-row="${paneId}"]`)!;
+      expect(row.className).toContain('min-h-[260px]');
+      expect(row.className).not.toContain('shrink-0');
+      expect(row.style.height).toBe('');
+      expect(row.style.flex).toBe(`${MIN_VERTICAL_ROW_HEIGHT} 1 0px`);
+    }
+
+    // Single leaf pane in the right column fills 100% of column height with min-h-[320px].
+    const sideLeafWrapper = container.querySelector<HTMLElement>(`[data-editor-pane="${pane2Id}"]`)!.parentElement!;
+    expect(sideLeafWrapper.className).toContain('flex-1');
+    expect(sideLeafWrapper.className).toContain('min-h-[320px]');
+
+    // Dragging the row gutter inside the nested vertical stack adjusts proportional flex weights.
+    const rowGutter = nestedVertical.querySelector<HTMLDivElement>(`[data-row-resize-gutter="${pane0Id}"]`)!;
+    const down = new Event('pointerdown', { bubbles: true, cancelable: true }) as PointerEvent;
+    Object.defineProperty(down, 'button', { value: 0 });
+    Object.defineProperty(down, 'pointerId', { value: 11 });
+    Object.defineProperty(down, 'clientY', { value: 400 });
+    rowGutter.dispatchEvent(down);
+
+    const move = new Event('pointermove', { bubbles: true, cancelable: true }) as PointerEvent;
+    Object.defineProperty(move, 'pointerId', { value: 11 });
+    Object.defineProperty(move, 'clientY', { value: 520 });
+    rowGutter.dispatchEvent(move);
+
+    const up = new Event('pointerup', { bubbles: true, cancelable: true }) as PointerEvent;
+    Object.defineProperty(up, 'pointerId', { value: 11 });
+    rowGutter.dispatchEvent(up);
+    flushSync();
+
+    const row0 = nestedVertical.querySelector<HTMLDivElement>(`[data-vertical-row="${pane0Id}"]`)!;
+    const row1 = nestedVertical.querySelector<HTMLDivElement>(`[data-vertical-row="${pane1Id}"]`)!;
+    expect(row0.style.height).toBe('');
+    expect(row0.style.flex).toBe(`${MIN_VERTICAL_ROW_HEIGHT + 120} 1 0px`);
+    expect(row1.style.flex).toBe(`${MIN_VERTICAL_ROW_HEIGHT} 1 0px`);
   });
 });
