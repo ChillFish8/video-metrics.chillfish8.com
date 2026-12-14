@@ -451,9 +451,12 @@
       manualGridHeight = clampManualGridHeight(baseHeight + step);
     }
   }
+  const KEEP_FOCUS_SELECTOR =
+    'header, [data-global-timeline], [data-share-popover], [data-highlights-popover], [data-sessions-popover], [data-datasets-popover], [data-help-popover], [data-editor-pane]';
+
   function handleDashboardPointerDown(event: PointerEvent): void {
-    const target = event.target as HTMLElement | null;
-    if (target && !target.closest('[data-editor-pane]')) {
+    const target = event.target instanceof Element ? event.target : null;
+    if (target && !target.closest(KEEP_FOCUS_SELECTOR)) {
       store.unfocusPane();
     }
   }

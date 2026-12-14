@@ -1106,4 +1106,98 @@ describe('EditorPane', () => {
     expect(activeWheel.defaultPrevented).toBe(true);
     expect(onWindowChangeActive).toHaveBeenCalledTimes(1);
   });
+
+  it('auto-focuses an unfocused pane after 600ms hover dwell and cancels on pointerleave or scroll', () => {
+    vi.useFakeTimers();
+    try {
+      const dataset = makeSsimu2Dataset('ds-a', 'clip-a.json', '#a78bfa');
+      const onFocusPane = vi.fn();
+
+      const pane: EditorPaneState = {
+        id: 'pane-hover',
+        tabs: [makeGraphTab(['ds-a'], { id: 'tab-hover', title: 'Clip A' })],
+        activeTabId: 'tab-hover',
+      };
+
+      const container = render(EditorPane, {
+        pane,
+        paneIndex: 0,
+        paneCount: 2,
+        isActivePane: false,
+        otherPanes: [{ id: 'pane-other', label: 'Pane 2' }],
+        datasets: [dataset],
+        frameCount: 240,
+        frameOffset: 0,
+        windowStart: 0,
+        windowEnd: 239,
+        fps: 24,
+        canSplit: true,
+        onFocusPane,
+        onSelectTab: vi.fn(),
+        onOpenGraphTab: vi.fn(),
+        onOpenAnalyticsTab: vi.fn(),
+        onRenameTab: vi.fn(),
+        onDuplicateTab: vi.fn(),
+        onCloseTab: vi.fn(),
+        onReorderTabs: vi.fn(),
+        onMoveTabToPane: vi.fn(),
+        onReceiveExternalTab: vi.fn(),
+        onDockTab: vi.fn(),
+        onSplitPane: vi.fn(),
+        onClosePane: vi.fn(),
+        onUpdateGraphTab: vi.fn(),
+        onSetMetric: vi.fn(),
+        onSetQnormExp: vi.fn(),
+        onSetOutlierSigma: vi.fn(),
+        onSetDatasetOutlierSigma: vi.fn(),
+        onToggleOverlay: vi.fn(),
+        onWindowChange: vi.fn(),
+        onZoomToFrame: vi.fn(),
+      });
+
+      const section = container.querySelector<HTMLElement>('[data-editor-pane="pane-hover"]')!;
+
+      // Hovering for 600ms auto-focuses the pane.
+      section.dispatchEvent(new MouseEvent('pointerenter', { bubbles: false }));
+      vi.advanceTimersByTime(599);
+      expect(onFocusPane).not.toHaveBeenCalled();
+
+      vi.advanceTimersByTime(1);
+      expect(onFocusPane).toHaveBeenCalledTimes(1);
+
+      // Leaving before 600ms cancels pending auto-focus.
+      onFocusPane.mockClear();
+      section.dispatchEvent(new MouseEvent('pointerleave', { bubbles: false }));
+      section.dispatchEvent(new MouseEvent('pointerenter', { bubbles: false }));
+      vi.advanceTimersByTime(300);
+      section.dispatchEvent(new MouseEvent('pointerleave', { bubbles: false }));
+      vi.advanceTimersByTime(1000);
+      expect(onFocusPane).not.toHaveBeenCalled();
+
+      // Any scroll event on the page cancels pending hover auto-focus and enforces cooldown.
+      const scrollHost = document.createElement('main');
+      document.body.appendChild(scrollHost);
+      section.dispatchEvent(new MouseEvent('pointerenter', { bubbles: false }));
+      vi.advanceTimersByTime(300);
+      scrollHost.dispatchEvent(new Event('scroll', { bubbles: false }));
+      vi.advanceTimersByTime(1000);
+      expect(onFocusPane).not.toHaveBeenCalled();
+
+      // Entering within the 350ms scroll cooldown does not arm; moving after cooldown arms and focuses at 600ms.
+      section.dispatchEvent(new MouseEvent('pointerleave', { bubbles: false }));
+      scrollHost.dispatchEvent(new Event('scroll', { bubbles: false }));
+      vi.advanceTimersByTime(100);
+      section.dispatchEvent(new MouseEvent('pointerenter', { bubbles: false }));
+      vi.advanceTimersByTime(1000);
+      expect(onFocusPane).not.toHaveBeenCalled();
+
+      section.dispatchEvent(new MouseEvent('pointermove', { bubbles: true }));
+      vi.advanceTimersByTime(599);
+      expect(onFocusPane).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(1);
+      expect(onFocusPane).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

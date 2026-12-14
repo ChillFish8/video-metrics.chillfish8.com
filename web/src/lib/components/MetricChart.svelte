@@ -47,6 +47,7 @@
     onOutlierClick?: (frame: number) => void;
     onWindowChange?: (startLocal: number, endLocal: number) => void;
     onUpdateHighlight?: (id: string, start: number, end: number) => void;
+    onRequestFocus?: () => void;
   }
 
   const BRUSH_DRAG_THRESHOLD_PX = 4;
@@ -73,6 +74,7 @@
     onOutlierClick,
     onWindowChange,
     onUpdateHighlight,
+    onRequestFocus,
   }: Props = $props();
 
   let wrapper: HTMLDivElement | undefined = $state();
@@ -889,23 +891,32 @@
   }
 
   $effect(() => {
-    const el = container;
-    if (el == null) return;
-
-    const theme = registerChartTheme();
-    const instance = echarts.init(el, theme, { renderer: 'canvas' });
-    chart = instance;
+    const target = wrapper;
+    if (target == null) return;
 
     const handleWheel = (event: WheelEvent) => {
-      if (!wheelZoomEnabled) return;
-      if (onWindowChange == null || frameCount <= 1) return;
-      if (event.deltaY === 0) return;
+      const isZoomModifier = event.ctrlKey || event.metaKey;
+      if (!wheelZoomEnabled && !isZoomModifier) {
+        return;
+      }
+
+      if (isZoomModifier) {
+        event.preventDefault();
+        if (!wheelZoomEnabled) {
+          onRequestFocus?.();
+        }
+      }
+
+      if (onWindowChange == null || frameCount <= 1 || event.deltaY === 0) {
+        return;
+      }
 
       event.preventDefault();
 
       const { maxLocalFrame, curStart, curEnd } = getClampedWindow();
-      const offsetX = event.clientX - el.getBoundingClientRect().left;
-      const converted = instance.convertFromPixel({ xAxisIndex: 0 }, offsetX);
+      const rect = getPlotRect();
+      const offsetX = rect != null ? event.clientX - rect.left : 0;
+      const converted = chart?.convertFromPixel({ xAxisIndex: 0 }, offsetX);
       const displayAnchor =
         typeof converted === 'number' && Number.isFinite(converted) ? converted : frameOffset + (curStart + curEnd) / 2;
       const next = computeWheelZoomWindow(curStart, curEnd, maxLocalFrame, displayAnchor - frameOffset, event.deltaY);
@@ -914,6 +925,20 @@
         onWindowChange(next.start, next.end);
       }
     };
+
+    target.addEventListener('wheel', handleWheel, { passive: false });
+    return () => {
+      target.removeEventListener('wheel', handleWheel);
+    };
+  });
+
+  $effect(() => {
+    const el = container;
+    if (el == null) return;
+
+    const theme = registerChartTheme();
+    const instance = echarts.init(el, theme, { renderer: 'canvas' });
+    chart = instance;
 
     const handleClick = (params: {
       seriesType?: string;
@@ -934,7 +959,6 @@
     };
 
     instance.on('click', handleClick as (params: unknown) => void);
-    el.addEventListener('wheel', handleWheel, { passive: false });
 
     const observer = new ResizeObserver(() => {
       instance.resize();
@@ -947,7 +971,6 @@
       cancelResizeDrag(false);
       cancelMoveDrag(false);
       cancelPanDrag(false);
-      el.removeEventListener('wheel', handleWheel);
       observer.disconnect();
       instance.off('click', handleClick as (params: unknown) => void);
       instance.dispose();

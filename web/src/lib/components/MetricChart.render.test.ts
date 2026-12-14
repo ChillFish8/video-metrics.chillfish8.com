@@ -459,6 +459,111 @@ describe('MetricChart Netdata brush zoom', () => {
     const [nextStart, nextEnd] = onWindowChangeEnabled.mock.calls[0] as [number, number];
     expect(nextEnd - nextStart).toBeLessThan(199);
   });
+
+  it('prevents default browser page zoom and zooms graph on Ctrl+wheel and Cmd+wheel when focused', () => {
+    const onWindowChange = vi.fn();
+    const { wrapper } = renderChart({
+      metric: 'ssimu2',
+      series: makeSeries(200),
+      frameCount: 200,
+      frameOffset: 500,
+      windowStart: 0,
+      windowEnd: 199,
+      invertY: false,
+      fps: 24,
+      heightPx: CHART_HEIGHT,
+      wheelZoomEnabled: true,
+      onWindowChange,
+    });
+
+    const ctrlWheel = new WheelEvent('wheel', {
+      bubbles: true,
+      cancelable: true,
+      ctrlKey: true,
+      deltaY: -100,
+      clientX: 300,
+      clientY: 120,
+    });
+    wrapper.dispatchEvent(ctrlWheel);
+
+    expect(ctrlWheel.defaultPrevented).toBe(true);
+    expect(onWindowChange).toHaveBeenCalledTimes(1);
+    const [ctrlStart, ctrlEnd] = onWindowChange.mock.calls[0] as [number, number];
+    expect(ctrlEnd - ctrlStart).toBeLessThan(199);
+
+    const metaWheel = new WheelEvent('wheel', {
+      bubbles: true,
+      cancelable: true,
+      metaKey: true,
+      deltaY: -100,
+      clientX: 300,
+      clientY: 120,
+    });
+    wrapper.dispatchEvent(metaWheel);
+
+    expect(metaWheel.defaultPrevented).toBe(true);
+    expect(onWindowChange).toHaveBeenCalledTimes(2);
+
+    const zeroDeltaCtrlWheel = new WheelEvent('wheel', {
+      bubbles: true,
+      cancelable: true,
+      ctrlKey: true,
+      deltaY: 0,
+      clientX: 300,
+      clientY: 120,
+    });
+    wrapper.dispatchEvent(zeroDeltaCtrlWheel);
+
+    expect(zeroDeltaCtrlWheel.defaultPrevented).toBe(true);
+    expect(onWindowChange).toHaveBeenCalledTimes(2);
+  });
+
+  it('prevents default, zooms graph, and calls onRequestFocus on Ctrl/Cmd+wheel even when wheelZoomEnabled is false', () => {
+    const onWindowChange = vi.fn();
+    const onRequestFocus = vi.fn();
+    const { wrapper } = renderChart({
+      metric: 'ssimu2',
+      series: makeSeries(200),
+      frameCount: 200,
+      frameOffset: 500,
+      windowStart: 0,
+      windowEnd: 199,
+      invertY: false,
+      fps: 24,
+      heightPx: CHART_HEIGHT,
+      wheelZoomEnabled: false,
+      onWindowChange,
+      onRequestFocus,
+    });
+
+    const plainWheel = new WheelEvent('wheel', {
+      bubbles: true,
+      cancelable: true,
+      deltaY: -100,
+      clientX: 300,
+      clientY: 120,
+    });
+    wrapper.dispatchEvent(plainWheel);
+    expect(plainWheel.defaultPrevented).toBe(false);
+    expect(onWindowChange).not.toHaveBeenCalled();
+    expect(onRequestFocus).not.toHaveBeenCalled();
+
+    const ctrlWheel = new WheelEvent('wheel', {
+      bubbles: true,
+      cancelable: true,
+      ctrlKey: true,
+      deltaY: -100,
+      clientX: 300,
+      clientY: 120,
+    });
+    wrapper.dispatchEvent(ctrlWheel);
+
+    expect(ctrlWheel.defaultPrevented).toBe(true);
+    expect(onRequestFocus).toHaveBeenCalledTimes(1);
+    expect(onWindowChange).toHaveBeenCalledTimes(1);
+    const [nextStart, nextEnd] = onWindowChange.mock.calls[0] as [number, number];
+    expect(nextEnd - nextStart).toBeLessThan(199);
+  });
 });
 
 describe('MetricChart highlight mode and floating tool pill', () => {

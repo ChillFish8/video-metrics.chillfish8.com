@@ -148,6 +148,9 @@
     onZoomToFrame,
   }: Props = $props();
 
+  const HOVER_FOCUS_DELAY_MS = 600;
+  const SCROLL_FOCUS_COOLDOWN_MS = 350;
+
   let sectionEl: HTMLElement | undefined = $state();
   let bodyEl: HTMLDivElement | undefined = $state();
   let graphTabViewRef: GraphTabView | undefined = $state();
@@ -157,6 +160,9 @@
   let settingsOpen = $state(false);
   let savingPng = $state(false);
   let copyingPng = $state(false);
+  let isHovered = false;
+  let lastScrollAt = Number.NEGATIVE_INFINITY;
+  let hoverFocusTimer: ReturnType<typeof setTimeout> | null = null;
 
   const activeTab = $derived(pane.tabs.find((tab) => tab.id === pane.activeTabId) ?? pane.tabs[0] ?? null);
   const activeGraphTab = $derived(activeTab?.kind === 'graph' ? activeTab : null);
@@ -188,6 +194,66 @@
     if (flashed) {
       sectionEl?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
     }
+  });
+
+  function clearHoverFocusTimer(): void {
+    if (hoverFocusTimer !== null) {
+      clearTimeout(hoverFocusTimer);
+      hoverFocusTimer = null;
+    }
+  }
+
+  function scheduleHoverFocus(): void {
+    if (isActivePane || !isHovered || hoverFocusTimer !== null) {
+      return;
+    }
+
+    if (Date.now() - lastScrollAt < SCROLL_FOCUS_COOLDOWN_MS) {
+      return;
+    }
+
+    hoverFocusTimer = setTimeout(() => {
+      hoverFocusTimer = null;
+      if (!isActivePane && isHovered && Date.now() - lastScrollAt >= SCROLL_FOCUS_COOLDOWN_MS) {
+        onFocusPane();
+      }
+    }, HOVER_FOCUS_DELAY_MS);
+  }
+
+  function handleAnyScroll(): void {
+    lastScrollAt = Date.now();
+    clearHoverFocusTimer();
+  }
+
+  function handlePaneFocus(): void {
+    clearHoverFocusTimer();
+    onFocusPane();
+  }
+
+  function handlePanePointerEnter(): void {
+    isHovered = true;
+    scheduleHoverFocus();
+  }
+
+  function handlePanePointerMove(): void {
+    if (!isHovered) {
+      isHovered = true;
+    }
+    scheduleHoverFocus();
+  }
+
+  function handlePanePointerLeave(): void {
+    isHovered = false;
+    clearHoverFocusTimer();
+  }
+
+  $effect(() => {
+    if (isActivePane) {
+      clearHoverFocusTimer();
+    }
+    return () => {
+      clearHoverFocusTimer();
+    };
   });
 
   function resolveOverlayMenuColor(dataset: WorkspaceDataset): string {
@@ -416,7 +482,7 @@
   }
 </script>
 
-<svelte:window ondragend={() => (dropZone = null)} />
+<svelte:window ondragend={() => (dropZone = null)} onscrollcapture={handleAnyScroll} />
 
 {#snippet graphTabActions()}
   {#if activeGraphTab !== null && activeGraphPrimaryDataset !== null}
@@ -770,8 +836,11 @@
   data-pane-active={isActivePane ? 'true' : 'false'}
   data-pane-flashed={flashed ? 'true' : 'false'}
   aria-label="Editor pane {paneIndex + 1}"
-  onpointerdowncapture={onFocusPane}
-  onmousedown={onFocusPane}
+  onpointerdowncapture={handlePaneFocus}
+  onmousedown={handlePaneFocus}
+  onpointerenter={handlePanePointerEnter}
+  onpointermove={handlePanePointerMove}
+  onpointerleave={handlePanePointerLeave}
   class="flex min-h-0 min-w-0 flex-1 flex-col rounded-lg border bg-panel transition-shadow {isActivePane
     ? 'border-accent/60'
     : 'border-rule'} {flashed ? 'ring-2 ring-accent/80' : isActivePane ? 'ring-1 ring-accent/25' : ''}"
@@ -817,6 +886,7 @@
           {fps}
           hideInlineActions
           wheelZoomEnabled={isActivePane}
+          onRequestFocus={handlePaneFocus}
           onUpdateTab={(patch) => onUpdateGraphTab(activeTab.id, patch)}
           {onSetMetric}
           onToggleOverlay={(datasetId) => onToggleOverlay(activeTab.id, datasetId)}

@@ -59,6 +59,7 @@
     onWindowChange: (startLocal: number, endLocal: number) => void;
     onZoomToFrame: (displayFrame: number, radius?: number) => void;
     onOpenAnalytics?: (datasetId: string, split?: boolean) => void;
+    onRequestFocus?: () => void;
   }
 
   let {
@@ -77,6 +78,7 @@
     onToggleOverlay,
     onWindowChange,
     onZoomToFrame,
+    onRequestFocus,
   }: Props = $props();
 
   let chartRef: MetricChart | undefined = $state();
@@ -521,6 +523,7 @@
         showShifts={tab.showShifts}
         showReferenceBands={tab.showReferenceBands}
         {wheelZoomEnabled}
+        {onRequestFocus}
         decimate={isWasmReady() ? decimateViewport : undefined}
         decimatePruned={isWasmReady() ? decimateViewportPruned : undefined}
         {onWindowChange}
