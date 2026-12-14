@@ -18,6 +18,33 @@ import { decodeBundlePayload, deflateBytes, encodeBundlePayload, inflateBytes } 
 
 export const SHARE_BUNDLE_FORMAT = 'video-metrics-bundle';
 export const SHARE_BUNDLE_VERSION = 1;
+export const DEFAULT_SHARE_BUNDLE_FILENAME = 'video-metrics-dashboard.json';
+
+export type SaveShareBundleOutcome = 'saved' | 'cancelled';
+
+interface SaveFilePickerAcceptType {
+  description?: string;
+  accept: Record<string, string[]>;
+}
+
+interface SaveFilePickerOptions {
+  suggestedName?: string;
+  types?: SaveFilePickerAcceptType[];
+}
+
+interface FileSystemWritableFileStreamLike {
+  write: (data: Blob) => Promise<void>;
+  close: () => Promise<void>;
+  abort?: () => Promise<void>;
+}
+
+interface FileSystemFileHandleLike {
+  createWritable: () => Promise<FileSystemWritableFileStreamLike>;
+}
+
+interface WindowWithSaveFilePicker extends Window {
+  showSaveFilePicker?: (options?: SaveFilePickerOptions) => Promise<FileSystemFileHandleLike>;
+}
 
 const BASE64_CHUNK_SIZE = 0x8000;
 const BASE64URL_PATTERN = /^[A-Za-z0-9_-]*$/;
@@ -770,8 +797,55 @@ export function parseShareBundle(raw: string): ParsedShareBundle {
   };
 }
 
-export function downloadShareBundle(json: string, filename: string): string {
+function isAbortError(error: unknown): boolean {
+  if (typeof error !== 'object' || error === null || !('name' in error)) {
+    return false;
+  }
+
+  return (error as { name?: unknown }).name === 'AbortError';
+}
+
+export async function downloadShareBundle(
+  json: string,
+  filename = DEFAULT_SHARE_BUNDLE_FILENAME,
+): Promise<SaveShareBundleOutcome> {
   const blob = new Blob([json], { type: 'application/json' });
+
+  if (typeof window !== 'undefined') {
+    const savePicker = (window as WindowWithSaveFilePicker).showSaveFilePicker;
+    if (typeof savePicker === 'function') {
+      try {
+        const handle = await savePicker.call(window, {
+          suggestedName: filename,
+          types: [
+            {
+              description: 'Video Metrics Dashboard',
+              accept: { 'application/json': ['.json'] },
+            },
+          ],
+        });
+        const writable = await handle.createWritable();
+
+        try {
+          await writable.write(blob);
+          await writable.close();
+        } catch (writeError) {
+          if (typeof writable.abort === 'function') {
+            await writable.abort().catch(() => undefined);
+          }
+          throw writeError;
+        }
+
+        return 'saved';
+      } catch (error: unknown) {
+        if (isAbortError(error)) {
+          return 'cancelled';
+        }
+        throw error;
+      }
+    }
+  }
+
   const objectUrl = URL.createObjectURL(blob);
   try {
     const anchor = document.createElement('a');
@@ -783,5 +857,6 @@ export function downloadShareBundle(json: string, filename: string): string {
   } finally {
     URL.revokeObjectURL(objectUrl);
   }
-  return filename;
+
+  return 'saved';
 }

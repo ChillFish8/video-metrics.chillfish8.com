@@ -3,6 +3,7 @@
 
   import { clickOutside } from '../clickOutside';
   import {
+    DEFAULT_SHARE_BUNDLE_FILENAME,
     downloadShareBundle,
     formatBundleBytes,
     type BuildShareBundleOptions,
@@ -159,12 +160,15 @@
     }
   }
 
-  function handleSaveFile(): void {
+  async function handleSaveFile(): Promise<void> {
     if (!canSaveFile || !bundleResult) return;
 
     try {
-      const filename = downloadShareBundle(bundleResult.json, bundleResult.suggestedFilename);
-      toast.ok(`Saved workspace bundle "${filename}" (${formatBundleBytes(bundleResult.byteLength)}).`);
+      const outcome = await downloadShareBundle(bundleResult.json, DEFAULT_SHARE_BUNDLE_FILENAME);
+      if (outcome === 'cancelled') {
+        return;
+      }
+      toast.ok(`Saved workspace bundle (${formatBundleBytes(bundleResult.byteLength)}).`);
     } catch (error: unknown) {
       const message = error instanceof Error ? error.message : String(error);
       toast.error(`Failed to save workspace bundle: ${message}`);

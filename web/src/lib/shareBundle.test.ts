@@ -1,9 +1,16 @@
 import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { beforeAll, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
-import { isShareBundleJson, parseShareBundle, SHARE_BUNDLE_FORMAT, SHARE_BUNDLE_VERSION } from './shareBundle';
+import {
+  DEFAULT_SHARE_BUNDLE_FILENAME,
+  downloadShareBundle,
+  isShareBundleJson,
+  parseShareBundle,
+  SHARE_BUNDLE_FORMAT,
+  SHARE_BUNDLE_VERSION,
+} from './shareBundle';
 import { WorkspaceStore } from './store/workspace.svelte';
 import type { GraphTab, LayoutSplitNode } from './types';
 import { initWasmFromBytes } from './wasm/client';
@@ -226,5 +233,90 @@ describe('shareBundle export and import', () => {
     expect(result.added).toHaveLength(0);
     expect(result.errors).toHaveLength(1);
     expect(store.datasets).toHaveLength(2);
+  });
+});
+
+describe('downloadShareBundle', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it('uses showSaveFilePicker with video-metrics-dashboard.json by default and writes JSON payload', async () => {
+    const writtenBlobs: Blob[] = [];
+    const close = vi.fn().mockResolvedValue(undefined);
+    const write = vi.fn(async (data: Blob) => {
+      writtenBlobs.push(data);
+    });
+    const createWritable = vi.fn().mockResolvedValue({ write, close });
+    const showSaveFilePicker = vi.fn().mockResolvedValue({ createWritable });
+
+    vi.stubGlobal('window', { showSaveFilePicker });
+
+    const payload = JSON.stringify({ format: SHARE_BUNDLE_FORMAT, version: SHARE_BUNDLE_VERSION });
+    const outcome = await downloadShareBundle(payload);
+
+    expect(outcome).toBe('saved');
+    expect(DEFAULT_SHARE_BUNDLE_FILENAME).toBe('video-metrics-dashboard.json');
+    expect(showSaveFilePicker).toHaveBeenCalledTimes(1);
+    expect(showSaveFilePicker).toHaveBeenCalledWith({
+      suggestedName: 'video-metrics-dashboard.json',
+      types: [
+        {
+          description: 'Video Metrics Dashboard',
+          accept: { 'application/json': ['.json'] },
+        },
+      ],
+    });
+    expect(createWritable).toHaveBeenCalledTimes(1);
+    expect(write).toHaveBeenCalledTimes(1);
+    expect(close).toHaveBeenCalledTimes(1);
+    expect(writtenBlobs).toHaveLength(1);
+    expect(writtenBlobs[0].type).toBe('application/json');
+    expect(await writtenBlobs[0].text()).toBe(payload);
+  });
+
+  it('returns cancelled without throwing when showSaveFilePicker rejects with AbortError', async () => {
+    const abortError = new DOMException('The user aborted a request.', 'AbortError');
+    const showSaveFilePicker = vi.fn().mockRejectedValue(abortError);
+
+    vi.stubGlobal('window', { showSaveFilePicker });
+
+    const outcome = await downloadShareBundle('{"ok":true}');
+
+    expect(outcome).toBe('cancelled');
+    expect(showSaveFilePicker).toHaveBeenCalledTimes(1);
+  });
+
+  it('falls back to anchor download with video-metrics-dashboard.json when showSaveFilePicker is absent', async () => {
+    const createdAnchor = {
+      href: '',
+      download: '',
+      click: vi.fn(),
+      remove: vi.fn(),
+    };
+    const appendChild = vi.fn();
+    const createElement = vi.fn(() => createdAnchor);
+    const createObjectURL = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:mock-share-bundle');
+    const revokeObjectURL = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined);
+
+    vi.stubGlobal('window', {});
+    vi.stubGlobal('document', {
+      createElement,
+      body: { appendChild },
+    });
+
+    const payload = JSON.stringify({ format: SHARE_BUNDLE_FORMAT, version: SHARE_BUNDLE_VERSION });
+    const outcome = await downloadShareBundle(payload);
+
+    expect(outcome).toBe('saved');
+    expect(createElement).toHaveBeenCalledWith('a');
+    expect(createdAnchor.href).toBe('blob:mock-share-bundle');
+    expect(createdAnchor.download).toBe('video-metrics-dashboard.json');
+    expect(appendChild).toHaveBeenCalledWith(createdAnchor);
+    expect(createdAnchor.click).toHaveBeenCalledTimes(1);
+    expect(createdAnchor.remove).toHaveBeenCalledTimes(1);
+    expect(createObjectURL).toHaveBeenCalledTimes(1);
+    expect(revokeObjectURL).toHaveBeenCalledWith('blob:mock-share-bundle');
   });
 });
