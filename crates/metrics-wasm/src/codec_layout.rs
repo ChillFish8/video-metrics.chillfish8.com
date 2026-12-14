@@ -2,6 +2,7 @@ use crate::types::{
     OutlierDisplayMode,
     ShareEditorTab,
     ShareGraphSettings,
+    ShareLayoutNode,
     ShareLayoutPane,
     SharePaneOrientation,
     ShareWorkspaceLayout,
@@ -10,6 +11,7 @@ use crate::types::{
 pub const MAX_PANES: usize = 8;
 pub const MAX_TABS_PER_PANE: usize = 16;
 pub const MAX_TOTAL_TABS: usize = 32;
+pub const MAX_TREE_DEPTH: usize = 16;
 
 const MAX_TITLE_BYTES: usize = 32;
 const MAX_TILE_DATASETS: usize = 8;
@@ -17,6 +19,16 @@ const MAX_V1_TABS: usize = 16;
 const MAX_V1_TILES_PER_TAB: usize = 16;
 const MIN_OUTLIER_SIGMA_TENTHS: u8 = 10;
 const MAX_OUTLIER_SIGMA_TENTHS: u8 = 100;
+
+const LAYOUT_FLAG_VERTICAL: u8 = 0x01;
+const LAYOUT_FLAG_HAS_TREE: u8 = 0x02;
+const LAYOUT_FLAG_RESERVED_MASK: u8 = 0xFC;
+
+const TREE_NODE_LEAF: u8 = 0x00;
+const TREE_NODE_SPLIT_HORIZONTAL: u8 = 0x01;
+const TREE_NODE_SPLIT_VERTICAL: u8 = 0x02;
+const MIN_TREE_RATIO_U8: u8 = 1;
+const MAX_TREE_RATIO_U8: u8 = 254;
 
 const TAB_KIND_GRAPH: u8 = 0;
 const TAB_KIND_ANALYTICS: u8 = 1;
@@ -129,6 +141,72 @@ fn encode_graph_settings(settings: ShareGraphSettings, out: &mut Vec<u8>) -> Res
     Ok(())
 }
 
+fn encode_tree_node(
+    node: &ShareLayoutNode,
+    pane_count: usize,
+    depth: usize,
+    seen_panes: &mut [bool],
+    out: &mut Vec<u8>,
+) -> Result<(), String> {
+    if depth > MAX_TREE_DEPTH {
+        return Err(format!("layout tree depth exceeds {MAX_TREE_DEPTH}"));
+    }
+
+    match node {
+        ShareLayoutNode::Leaf { pane_index } => {
+            if *pane_index >= pane_count {
+                return Err(format!("layout tree leaf pane_index {pane_index} out of bounds"));
+            }
+
+            if seen_panes[*pane_index] {
+                return Err(format!("duplicate layout tree leaf pane_index {pane_index}"));
+            }
+
+            seen_panes[*pane_index] = true;
+            out.push(TREE_NODE_LEAF);
+            out.push(*pane_index as u8);
+            Ok(())
+        },
+        ShareLayoutNode::Split {
+            orientation,
+            ratio,
+            first,
+            second,
+        } => {
+            if !ratio.is_finite() || *ratio <= 0.0 || *ratio >= 1.0 {
+                return Err(String::from(
+                    "layout tree split ratio must be strictly between 0 and 1",
+                ));
+            }
+
+            let ratio_quantized = (ratio * 255.0)
+                .round()
+                .clamp(f64::from(MIN_TREE_RATIO_U8), f64::from(MAX_TREE_RATIO_U8))
+                as u8;
+            let tag = match orientation {
+                SharePaneOrientation::Horizontal => TREE_NODE_SPLIT_HORIZONTAL,
+                SharePaneOrientation::Vertical => TREE_NODE_SPLIT_VERTICAL,
+            };
+
+            out.push(tag);
+            out.push(ratio_quantized);
+            encode_tree_node(first, pane_count, depth + 1, seen_panes, out)?;
+            encode_tree_node(second, pane_count, depth + 1, seen_panes, out)
+        },
+    }
+}
+
+fn encode_layout_tree(tree: &ShareLayoutNode, pane_count: usize, out: &mut Vec<u8>) -> Result<(), String> {
+    let mut seen_panes = vec![false; pane_count];
+    encode_tree_node(tree, pane_count, 0, &mut seen_panes, out)?;
+
+    if seen_panes.iter().any(|&seen| !seen) {
+        return Err(String::from("layout tree is missing one or more pane leaves"));
+    }
+
+    Ok(())
+}
+
 pub(crate) fn encode_layout_v2(
     layout: &ShareWorkspaceLayout,
     dataset_count: usize,
@@ -138,11 +216,15 @@ pub(crate) fn encode_layout_v2(
         return Err(format!("pane count must be 1..={MAX_PANES}"));
     }
 
-    let orientation_byte = match layout.orientation {
+    let mut layout_flags = match layout.orientation {
         SharePaneOrientation::Horizontal => 0u8,
-        SharePaneOrientation::Vertical => 1u8,
+        SharePaneOrientation::Vertical => LAYOUT_FLAG_VERTICAL,
     };
-    out.push(orientation_byte);
+    if layout.tree.is_some() {
+        layout_flags |= LAYOUT_FLAG_HAS_TREE;
+    }
+
+    out.push(layout_flags);
     out.push(layout.panes.len() as u8);
 
     let mut total_tabs = 0usize;
@@ -213,6 +295,10 @@ pub(crate) fn encode_layout_v2(
         }
     }
 
+    if let Some(tree) = &layout.tree {
+        encode_layout_tree(tree, layout.panes.len(), out)?;
+    }
+
     Ok(())
 }
 
@@ -250,15 +336,85 @@ fn decode_graph_settings(reader: &mut ByteReader<'_>) -> Result<ShareGraphSettin
     })
 }
 
+fn decode_tree_node(
+    reader: &mut ByteReader<'_>,
+    pane_count: usize,
+    depth: usize,
+    seen_panes: &mut [bool],
+) -> Result<ShareLayoutNode, String> {
+    if depth > MAX_TREE_DEPTH {
+        return Err(format!("layout tree depth exceeds {MAX_TREE_DEPTH}"));
+    }
+
+    let tag = reader.read_u8()?;
+    match tag {
+        TREE_NODE_LEAF => {
+            let pane_index = usize::from(reader.read_u8()?);
+            if pane_index >= pane_count {
+                return Err(format!("layout tree leaf pane_index {pane_index} out of bounds"));
+            }
+
+            if seen_panes[pane_index] {
+                return Err(format!("duplicate layout tree leaf pane_index {pane_index}"));
+            }
+
+            seen_panes[pane_index] = true;
+            Ok(ShareLayoutNode::Leaf { pane_index })
+        },
+        TREE_NODE_SPLIT_HORIZONTAL | TREE_NODE_SPLIT_VERTICAL => {
+            let ratio_u8 = reader.read_u8()?;
+            if !(MIN_TREE_RATIO_U8..=MAX_TREE_RATIO_U8).contains(&ratio_u8) {
+                return Err(format!(
+                    "invalid layout tree split ratio byte: {ratio_u8} (must be {MIN_TREE_RATIO_U8}..={MAX_TREE_RATIO_U8})"
+                ));
+            }
+
+            let orientation = if tag == TREE_NODE_SPLIT_HORIZONTAL {
+                SharePaneOrientation::Horizontal
+            } else {
+                SharePaneOrientation::Vertical
+            };
+            let ratio = f64::from(ratio_u8) / 255.0;
+            let first = decode_tree_node(reader, pane_count, depth + 1, seen_panes)?;
+            let second = decode_tree_node(reader, pane_count, depth + 1, seen_panes)?;
+
+            Ok(ShareLayoutNode::Split {
+                orientation,
+                ratio,
+                first: Box::new(first),
+                second: Box::new(second),
+            })
+        },
+        other => Err(format!("invalid layout tree node tag: {other}")),
+    }
+}
+
+fn decode_layout_tree(reader: &mut ByteReader<'_>, pane_count: usize) -> Result<ShareLayoutNode, String> {
+    let mut seen_panes = vec![false; pane_count];
+    let root = decode_tree_node(reader, pane_count, 0, &mut seen_panes)?;
+
+    if seen_panes.iter().any(|&seen| !seen) {
+        return Err(String::from("layout tree is missing one or more pane leaves"));
+    }
+
+    Ok(root)
+}
+
 pub(crate) fn decode_layout_v2(
     reader: &mut ByteReader<'_>,
     dataset_count: usize,
 ) -> Result<ShareWorkspaceLayout, String> {
-    let orientation = match reader.read_u8()? {
-        0 => SharePaneOrientation::Horizontal,
-        1 => SharePaneOrientation::Vertical,
-        other => return Err(format!("invalid pane orientation: {other}")),
+    let layout_flags = reader.read_u8()?;
+    if (layout_flags & LAYOUT_FLAG_RESERVED_MASK) != 0 {
+        return Err(format!("invalid layout flags: {layout_flags:#04x}"));
+    }
+
+    let orientation = if (layout_flags & LAYOUT_FLAG_VERTICAL) != 0 {
+        SharePaneOrientation::Vertical
+    } else {
+        SharePaneOrientation::Horizontal
     };
+    let has_tree = (layout_flags & LAYOUT_FLAG_HAS_TREE) != 0;
 
     let pane_count = usize::from(reader.read_u8()?);
     if pane_count == 0 || pane_count > MAX_PANES {
@@ -338,7 +494,18 @@ pub(crate) fn decode_layout_v2(
         });
     }
 
-    Ok(ShareWorkspaceLayout { orientation, panes })
+    let tree = if has_tree {
+        let decoded_tree = decode_layout_tree(reader, panes.len())?;
+        Some(decoded_tree)
+    } else {
+        None
+    };
+
+    Ok(ShareWorkspaceLayout {
+        orientation,
+        panes,
+        tree,
+    })
 }
 
 pub(crate) fn decode_layout_v1_as_v2(
@@ -394,5 +561,6 @@ pub(crate) fn decode_layout_v1_as_v2(
             active_tab_index: 0,
             tabs: converted_tabs,
         }],
+        tree: None,
     }))
 }

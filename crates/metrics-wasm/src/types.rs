@@ -354,9 +354,23 @@ pub struct ShareLayoutPane {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub enum ShareLayoutNode {
+    Leaf {
+        pane_index: usize,
+    },
+    Split {
+        orientation: SharePaneOrientation,
+        ratio: f64,
+        first: Box<ShareLayoutNode>,
+        second: Box<ShareLayoutNode>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct ShareWorkspaceLayout {
     pub orientation: SharePaneOrientation,
     pub panes: Vec<ShareLayoutPane>,
+    pub tree: Option<ShareLayoutNode>,
 }
 
 #[derive(Debug, Clone, PartialEq)]

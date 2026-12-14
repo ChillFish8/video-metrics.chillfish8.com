@@ -2,6 +2,7 @@ use js_sys::{Array, Float64Array, Object, Reflect};
 use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::*;
 
+use crate::codec_layout::MAX_TREE_DEPTH;
 use crate::types::{
     AnalyticsReportData,
     CadenceResult,
@@ -17,6 +18,7 @@ use crate::types::{
     ShareEditorTab,
     ShareEncodeResult,
     ShareGraphSettings,
+    ShareLayoutNode,
     ShareLayoutPane,
     SharePaneOrientation,
     SharePrecision,
@@ -473,6 +475,33 @@ fn layout_pane_to_js(pane: &ShareLayoutPane) -> Result<JsValue, JsValue> {
     Ok(object)
 }
 
+fn layout_node_to_js(node: &ShareLayoutNode) -> Result<JsValue, JsValue> {
+    let object = new_object();
+    match node {
+        ShareLayoutNode::Leaf { pane_index } => {
+            set_str(&object, "kind", "leaf")?;
+            set_usize(&object, "paneIndex", *pane_index)?;
+        },
+        ShareLayoutNode::Split {
+            orientation,
+            ratio,
+            first,
+            second,
+        } => {
+            set_str(&object, "kind", "split")?;
+            set_str(&object, "orientation", orientation.as_str())?;
+            set_f64(&object, "ratio", *ratio)?;
+
+            let first_js = layout_node_to_js(first)?;
+            let second_js = layout_node_to_js(second)?;
+            set_prop(&object, "first", &first_js)?;
+            set_prop(&object, "second", &second_js)?;
+        },
+    }
+
+    Ok(object)
+}
+
 fn workspace_layout_to_js(layout: &ShareWorkspaceLayout) -> Result<JsValue, JsValue> {
     let object = new_object();
     set_str(&object, "orientation", layout.orientation.as_str())?;
@@ -483,6 +512,12 @@ fn workspace_layout_to_js(layout: &ShareWorkspaceLayout) -> Result<JsValue, JsVa
         panes.push(&pane_js);
     }
     set_prop(&object, "panes", &panes.into())?;
+
+    let tree_js = match &layout.tree {
+        Some(tree) => layout_node_to_js(tree)?,
+        None => JsValue::NULL,
+    };
+    set_prop(&object, "tree", &tree_js)?;
 
     Ok(object)
 }
@@ -577,6 +612,47 @@ fn parse_editor_tab(value: &JsValue) -> Result<ShareEditorTab, JsValue> {
     }
 }
 
+fn parse_layout_node(value: &JsValue, depth: usize) -> Result<ShareLayoutNode, JsValue> {
+    if depth > MAX_TREE_DEPTH {
+        let message = format!("layout tree depth exceeds {MAX_TREE_DEPTH}");
+        return Err(JsValue::from_str(&message));
+    }
+
+    if !value.is_object() || value.is_null() {
+        return Err(JsValue::from_str("layout tree node must be an object"));
+    }
+
+    let kind = get_req_str(value, "kind")?;
+    match kind.as_str() {
+        "leaf" => {
+            let pane_index = get_req_usize(value, "paneIndex")?;
+            Ok(ShareLayoutNode::Leaf { pane_index })
+        },
+        "split" => {
+            let orientation_str = get_req_str(value, "orientation")?;
+            let orientation = SharePaneOrientation::from_str_name(&orientation_str)
+                .map_err(|err| JsValue::from_str(&err))?;
+            let ratio = get_req_f64(value, "ratio")?;
+
+            let first_val = get_prop(value, "first")?;
+            let first = parse_layout_node(&first_val, depth + 1)?;
+            let second_val = get_prop(value, "second")?;
+            let second = parse_layout_node(&second_val, depth + 1)?;
+
+            Ok(ShareLayoutNode::Split {
+                orientation,
+                ratio,
+                first: Box::new(first),
+                second: Box::new(second),
+            })
+        },
+        other => {
+            let message = format!("unknown layout tree node kind: {other}");
+            Err(JsValue::from_str(&message))
+        },
+    }
+}
+
 fn parse_workspace_layout(value: &JsValue) -> Result<ShareWorkspaceLayout, JsValue> {
     let orientation_str = get_req_str(value, "orientation")?;
     let orientation =
@@ -605,7 +681,19 @@ fn parse_workspace_layout(value: &JsValue) -> Result<ShareWorkspaceLayout, JsVal
         });
     }
 
-    Ok(ShareWorkspaceLayout { orientation, panes })
+    let tree_val = get_prop(value, "tree")?;
+    let tree = if is_missing(&tree_val) {
+        None
+    } else {
+        let parsed_tree = parse_layout_node(&tree_val, 0)?;
+        Some(parsed_tree)
+    };
+
+    Ok(ShareWorkspaceLayout {
+        orientation,
+        panes,
+        tree,
+    })
 }
 
 fn parse_highlight_ranges(meta: &JsValue) -> Result<Vec<HighlightRange>, JsValue> {

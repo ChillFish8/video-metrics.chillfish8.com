@@ -173,9 +173,20 @@ export interface ShareLayoutPane {
   tabs: ShareEditorTab[];
 }
 
+export type ShareLayoutNode =
+  | { kind: 'leaf'; paneIndex: number }
+  | {
+      kind: 'split';
+      orientation: SharePaneOrientation;
+      ratio: number;
+      first: ShareLayoutNode;
+      second: ShareLayoutNode;
+    };
+
 export interface ShareWorkspaceLayout {
   orientation: SharePaneOrientation;
   panes: ShareLayoutPane[];
+  tree?: ShareLayoutNode | null;
 }
 
 export interface WorkspaceDataset {

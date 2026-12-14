@@ -205,6 +205,7 @@ describe('WASM client end-to-end', () => {
           tabs: [{ kind: 'analytics' as const, title: 'Stats', datasetIndex: 1 }],
         },
       ],
+      tree: null,
     };
 
     const encoded = encodeSharePayload({
@@ -420,5 +421,84 @@ describe('WASM client end-to-end', () => {
     const deflated = deflateBytes(rawBytes);
     const inflated = inflateBytes(deflated);
     expect(inflated).toEqual(rawBytes);
+  });
+
+  it('round-trips recursive 2D nested layout tree with custom split ratios in codec v2', () => {
+    const [ssimu2Sample, butteraugliSample] = generateSampleDatasets();
+    const ssimu2 = parseFfvshipJson(ssimu2Sample.raw, ssimu2Sample.filename);
+    const butteraugli = parseFfvshipJson(butteraugliSample.raw, butteraugliSample.filename);
+
+    const layout = {
+      orientation: 'horizontal' as const,
+      panes: [
+        {
+          activeTabIndex: 0,
+          tabs: [{ kind: 'graph' as const, title: 'TopLeft', datasetIndices: [0], settings: null }],
+        },
+        {
+          activeTabIndex: 0,
+          tabs: [{ kind: 'graph' as const, title: 'BottomLeft', datasetIndices: [1], settings: null }],
+        },
+        { activeTabIndex: 0, tabs: [{ kind: 'analytics' as const, title: 'RightTall', datasetIndex: 0 }] },
+      ],
+      tree: {
+        kind: 'split' as const,
+        orientation: 'horizontal' as const,
+        ratio: 0.35,
+        first: {
+          kind: 'split' as const,
+          orientation: 'vertical' as const,
+          ratio: 0.62,
+          first: { kind: 'leaf' as const, paneIndex: 0 },
+          second: { kind: 'leaf' as const, paneIndex: 1 },
+        },
+        second: { kind: 'leaf' as const, paneIndex: 2 },
+      },
+    };
+
+    const encoded = encodeSharePayload({
+      precision: 'high',
+      datasets: [
+        {
+          name: ssimu2.name,
+          metric: ssimu2.metric,
+          qnormExp: ssimu2.qnormExp,
+          primary: ssimu2.primary,
+          qnorm: ssimu2.qnorm,
+          infNorm: ssimu2.infNorm,
+        },
+        {
+          name: butteraugli.name,
+          metric: butteraugli.metric,
+          qnormExp: butteraugli.qnormExp,
+          primary: butteraugli.primary,
+          qnorm: butteraugli.qnorm,
+          infNorm: butteraugli.infNorm,
+        },
+      ],
+      layout,
+    });
+
+    expect(encoded.allowed).toBe(true);
+    const decoded = decodeSharePayload(encoded.encoded!);
+    expect(decoded.layout).not.toBeNull();
+    expect(decoded.layout?.orientation).toBe('horizontal');
+    expect(decoded.layout?.panes).toHaveLength(3);
+
+    const root = decoded.layout?.tree;
+    expect(root).not.toBeNull();
+    expect(root?.kind).toBe('split');
+    if (root && root.kind === 'split') {
+      expect(root.orientation).toBe('horizontal');
+      expect(Math.abs(root.ratio - 0.35)).toBeLessThanOrEqual(0.5 / 255 + 1e-9);
+      expect(root.second).toEqual({ kind: 'leaf', paneIndex: 2 });
+      expect(root.first.kind).toBe('split');
+      if (root.first.kind === 'split') {
+        expect(root.first.orientation).toBe('vertical');
+        expect(Math.abs(root.first.ratio - 0.62)).toBeLessThanOrEqual(0.5 / 255 + 1e-9);
+        expect(root.first.first).toEqual({ kind: 'leaf', paneIndex: 0 });
+        expect(root.first.second).toEqual({ kind: 'leaf', paneIndex: 1 });
+      }
+    }
   });
 });

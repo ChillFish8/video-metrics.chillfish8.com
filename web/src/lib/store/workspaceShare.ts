@@ -1,6 +1,7 @@
 import { getDatasetColorFamily } from '../echarts';
 import {
   buildBalancedSplitTree,
+  clampSplitRatio,
   collectLeafPaneIds,
   createLeafNode,
   getRootOrientation,
@@ -22,6 +23,7 @@ import type {
   ShareEncodeDatasetInput,
   ShareEncodeRequest,
   ShareGraphSettings,
+  ShareLayoutNode,
   ShareLayoutPane,
   SharePrecision,
   ShareWorkspaceLayout,
@@ -55,6 +57,7 @@ export interface HydrateSharePanesInput {
   datasets: WorkspaceDataset[];
   startFrameOffset: number;
   createPaneId: () => string;
+  createSplitId: () => string;
   buildGraphTab: (
     dataset: WorkspaceDataset,
     extraDatasetIds?: string[],
@@ -66,6 +69,7 @@ export interface HydrateSharePanesInput {
 
 export interface HydrateSharePanesResult {
   panes: EditorPaneState[];
+  layoutTree: LayoutNode | null;
   orientation: PaneOrientation;
 }
 
@@ -459,6 +463,76 @@ export function pruneDatasetFromWorkspaceState(input: {
   };
 }
 
+function serializeShareLayoutTree(
+  node: LayoutNode | null,
+  paneIndexById: ReadonlyMap<string, number>,
+): ShareLayoutNode | null {
+  if (node === null) {
+    return null;
+  }
+
+  if (node.kind === 'leaf') {
+    const paneIndex = paneIndexById.get(node.paneId);
+    return paneIndex !== undefined ? { kind: 'leaf', paneIndex } : null;
+  }
+
+  const first = serializeShareLayoutTree(node.first, paneIndexById);
+  const second = serializeShareLayoutTree(node.second, paneIndexById);
+  if (first === null) {
+    return second;
+  }
+
+  if (second === null) {
+    return first;
+  }
+
+  return {
+    kind: 'split',
+    orientation: node.orientation,
+    ratio: clampSplitRatio(node.ratio),
+    first,
+    second,
+  };
+}
+
+function countShareLayoutLeaves(node: ShareLayoutNode): number {
+  if (node.kind === 'leaf') {
+    return 1;
+  }
+
+  return countShareLayoutLeaves(node.first) + countShareLayoutLeaves(node.second);
+}
+
+function reconstructLayoutTree(
+  node: ShareLayoutNode,
+  paneIdByIndex: ReadonlyMap<number, string>,
+  createSplitId: () => string,
+): LayoutNode | null {
+  if (node.kind === 'leaf') {
+    const paneId = paneIdByIndex.get(node.paneIndex);
+    return paneId !== undefined ? createLeafNode(paneId) : null;
+  }
+
+  const first = reconstructLayoutTree(node.first, paneIdByIndex, createSplitId);
+  const second = reconstructLayoutTree(node.second, paneIdByIndex, createSplitId);
+  if (first === null) {
+    return second;
+  }
+
+  if (second === null) {
+    return first;
+  }
+
+  return {
+    kind: 'split',
+    id: createSplitId(),
+    orientation: node.orientation,
+    ratio: clampSplitRatio(node.ratio),
+    first,
+    second,
+  };
+}
+
 export function buildShareEncodeRequest(input: BuildShareRequestInput): ShareEncodeRequest {
   const {
     datasets,
@@ -517,6 +591,7 @@ export function buildShareEncodeRequest(input: BuildShareRequestInput): ShareEnc
 
   if (options.includeLayout !== false && orderedPanes.length > 0) {
     const sharePanes: ShareLayoutPane[] = [];
+    const paneIndexById = new Map<string, number>();
 
     for (const pane of orderedPanes) {
       const survivingTabs: ShareEditorTab[] = [];
@@ -555,6 +630,7 @@ export function buildShareEncodeRequest(input: BuildShareRequestInput): ShareEnc
       }
 
       if (survivingTabs.length > 0) {
+        paneIndexById.set(pane.id, sharePanes.length);
         sharePanes.push({
           activeTabIndex,
           tabs: survivingTabs,
@@ -563,9 +639,18 @@ export function buildShareEncodeRequest(input: BuildShareRequestInput): ShareEnc
     }
 
     if (sharePanes.length > 0) {
+      const serializedTree = serializeShareLayoutTree(layoutTree, paneIndexById);
+      const validTree =
+        serializedTree !== null && countShareLayoutLeaves(serializedTree) === sharePanes.length ? serializedTree : null;
+      const rootOrientation =
+        validTree !== null && validTree.kind === 'split'
+          ? validTree.orientation
+          : getRootOrientation(layoutTree, paneOrientation);
+
       layout = {
-        orientation: getRootOrientation(layoutTree, paneOrientation),
+        orientation: rootOrientation,
         panes: sharePanes,
+        tree: validTree,
       };
     }
   }
@@ -583,14 +668,17 @@ export function buildShareEncodeRequest(input: BuildShareRequestInput): ShareEnc
 }
 
 export function hydrateSharePanes(input: HydrateSharePanesInput): HydrateSharePanesResult {
-  const { decodedLayout, datasets, startFrameOffset, createPaneId, buildGraphTab, buildAnalyticsTab } = input;
+  const { decodedLayout, datasets, startFrameOffset, createPaneId, createSplitId, buildGraphTab, buildAnalyticsTab } =
+    input;
   const hydratedPanes: EditorPaneState[] = [];
+  const paneIdByOriginalIndex = new Map<number, string>();
   let orientation: PaneOrientation = 'horizontal';
 
   if (decodedLayout && decodedLayout.panes.length > 0) {
     orientation = decodedLayout.orientation;
 
-    for (const sharePane of decodedLayout.panes) {
+    for (let paneIndex = 0; paneIndex < decodedLayout.panes.length; paneIndex += 1) {
+      const sharePane = decodedLayout.panes[paneIndex];
       const tabs: EditorTab[] = [];
 
       for (const shareTab of sharePane.tabs) {
@@ -631,8 +719,10 @@ export function hydrateSharePanes(input: HydrateSharePanesInput): HydrateSharePa
 
       if (tabs.length > 0) {
         const activeIndex = clampIndex(sharePane.activeTabIndex, tabs.length);
+        const paneId = createPaneId();
+        paneIdByOriginalIndex.set(paneIndex, paneId);
         hydratedPanes.push({
-          id: createPaneId(),
+          id: paneId,
           tabs,
           activeTabId: tabs[activeIndex]?.id ?? tabs[0].id,
         });
@@ -642,15 +732,50 @@ export function hydrateSharePanes(input: HydrateSharePanesInput): HydrateSharePa
 
   if (hydratedPanes.length === 0) {
     const defaultTabs = datasets.map((dataset) => buildGraphTab(dataset));
+    const paneId = createPaneId();
     hydratedPanes.push({
-      id: createPaneId(),
+      id: paneId,
       tabs: defaultTabs,
       activeTabId: defaultTabs[0]?.id ?? null,
     });
+    return {
+      panes: hydratedPanes,
+      layoutTree: createLeafNode(paneId),
+      orientation,
+    };
   }
+
+  const decodedTree = decodedLayout?.tree ?? null;
+  if (decodedTree !== null) {
+    const restoredTree = reconstructLayoutTree(decodedTree, paneIdByOriginalIndex, createSplitId);
+    if (restoredTree !== null) {
+      const orderedIds = collectLeafPaneIds(restoredTree);
+      if (orderedIds.length === hydratedPanes.length) {
+        const paneById = new Map(hydratedPanes.map((pane) => [pane.id, pane]));
+        const orderedPanes = orderedIds
+          .map((id) => paneById.get(id))
+          .filter((pane): pane is EditorPaneState => pane !== undefined);
+
+        if (orderedPanes.length === hydratedPanes.length) {
+          return {
+            panes: orderedPanes,
+            layoutTree: restoredTree,
+            orientation: getRootOrientation(restoredTree, orientation),
+          };
+        }
+      }
+    }
+  }
+
+  const fallbackTree = buildBalancedSplitTree(
+    hydratedPanes.map((pane) => pane.id),
+    orientation,
+    createSplitId,
+  );
 
   return {
     panes: hydratedPanes,
+    layoutTree: fallbackTree,
     orientation,
   };
 }
@@ -815,16 +940,13 @@ export function hydrateRestoredWorkspace(input: HydrateSnapshotInput): HydrateSn
       datasets: restoredDatasets,
       startFrameOffset: frameOffset,
       createPaneId: input.createPaneId,
+      createSplitId: input.createSplitId,
       buildGraphTab: input.buildGraphTab,
       buildAnalyticsTab: input.buildAnalyticsTab,
     });
     paneOrientation = hydrated.orientation;
     panes = hydrated.panes;
-    layoutTree = buildBalancedSplitTree(
-      hydrated.panes.map((pane) => pane.id),
-      hydrated.orientation,
-      input.createSplitId,
-    );
+    layoutTree = hydrated.layoutTree;
     activePaneId = hydrated.panes[0]?.id ?? null;
   } else {
     const defaultTabs = restoredDatasets.map((dataset) => input.buildGraphTab(dataset));

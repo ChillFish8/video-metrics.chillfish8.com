@@ -33,6 +33,7 @@ use crate::types::{
     OutlierDisplayMode,
     ShareEditorTab,
     ShareGraphSettings,
+    ShareLayoutNode,
     ShareLayoutPane,
     SharePaneOrientation,
     SharePrecision,
@@ -342,6 +343,7 @@ fn codec_v2_round_trips_profiles_offset_fps_and_editor_layout() {
                     ],
                 },
             ],
+            tree: None,
         };
 
         for precision in [
@@ -627,6 +629,7 @@ fn codec_rejects_dos_and_malformed_payloads() {
                     }),
                 }],
             }],
+            tree: None,
         };
         assert!(encode_share(&valid_ds, 0, None, Some(&bad_layout), None).is_err());
     }
@@ -643,6 +646,7 @@ fn codec_rejects_dos_and_malformed_payloads() {
                 }],
             })
             .collect(),
+        tree: None,
     };
     assert!(encode_share(&valid_ds, 0, None, Some(&too_many_panes), None).is_err());
 
@@ -655,6 +659,7 @@ fn codec_rejects_dos_and_malformed_payloads() {
                 dataset_index: 0,
             }],
         }],
+        tree: None,
     };
     assert!(encode_share(&valid_ds, 0, None, Some(&bad_active), None).is_err());
 
@@ -667,6 +672,7 @@ fn codec_rejects_dos_and_malformed_payloads() {
                 dataset_index: 1,
             }],
         }],
+        tree: None,
     };
     assert!(encode_share(&valid_ds, 0, None, Some(&bad_analytics_idx), None).is_err());
 
@@ -809,6 +815,7 @@ fn codec_decodes_legacy_v1_payloads_backwards_compatibly() {
                     },
                 ],
             }],
+            tree: None,
         })
     );
 
@@ -1183,5 +1190,189 @@ fn v2_compression_fits_5000f_ssimu2_compact_and_2000f_butteraugli_balanced() {
         for (&orig, &val) in inf_norm.iter().zip(dec.inf_norm.as_ref().expect("inf_norm")) {
             assert_butteraugli_log_bound(orig, val, precision, ba_res.max_error_by_metric.butteraugli);
         }
+    }
+}
+
+#[test]
+fn codec_v2_round_trips_nested_layout_tree_and_rejects_malformed_trees() {
+    let datasets = vec![
+        simple_dataset("clip_a", MetricKind::Ssimu2, 16),
+        simple_dataset("clip_b", MetricKind::Ssimu2, 16),
+        simple_dataset("clip_c", MetricKind::Ssimu2, 16),
+    ];
+
+    let make_pane = |title: &str, ds_idx: usize| ShareLayoutPane {
+        active_tab_index: 0,
+        tabs: vec![ShareEditorTab::Graph {
+            title: String::from(title),
+            dataset_indices: vec![ds_idx],
+            settings: None,
+        }],
+    };
+
+    let nested_tree = ShareLayoutNode::Split {
+        orientation: SharePaneOrientation::Horizontal,
+        ratio: 0.35,
+        first: Box::new(ShareLayoutNode::Split {
+            orientation: SharePaneOrientation::Vertical,
+            ratio: 0.62,
+            first: Box::new(ShareLayoutNode::Leaf { pane_index: 0 }),
+            second: Box::new(ShareLayoutNode::Leaf { pane_index: 1 }),
+        }),
+        second: Box::new(ShareLayoutNode::Leaf { pane_index: 2 }),
+    };
+
+    let nested_layout = ShareWorkspaceLayout {
+        orientation: SharePaneOrientation::Horizontal,
+        panes: vec![
+            make_pane("LeftTop", 0),
+            make_pane("LeftBot", 1),
+            make_pane("Right", 2),
+        ],
+        tree: Some(nested_tree),
+    };
+
+    let encoded = encode_share(
+        &datasets,
+        0,
+        None,
+        Some(&nested_layout),
+        Some(SharePrecision::High),
+    )
+    .expect("encode nested tree");
+    assert!(encoded.allowed);
+
+    let decoded = decode_share(encoded.encoded.as_deref().expect("token")).expect("decode nested tree");
+    let decoded_layout = decoded.layout.expect("decoded layout");
+    assert_eq!(decoded_layout.orientation, SharePaneOrientation::Horizontal);
+    assert_eq!(decoded_layout.panes, nested_layout.panes);
+
+    let root = decoded_layout.tree.expect("decoded tree");
+    match root {
+        ShareLayoutNode::Split {
+            orientation,
+            ratio,
+            first,
+            second,
+        } => {
+            assert_eq!(orientation, SharePaneOrientation::Horizontal);
+            assert!((ratio - 0.35).abs() <= 0.5 / 255.0 + 1e-12);
+            assert_eq!(*second, ShareLayoutNode::Leaf { pane_index: 2 });
+
+            match *first {
+                ShareLayoutNode::Split {
+                    orientation: inner_orientation,
+                    ratio: inner_ratio,
+                    first: inner_first,
+                    second: inner_second,
+                } => {
+                    assert_eq!(inner_orientation, SharePaneOrientation::Vertical);
+                    assert!((inner_ratio - 0.62).abs() <= 0.5 / 255.0 + 1e-12);
+                    assert_eq!(*inner_first, ShareLayoutNode::Leaf { pane_index: 0 });
+                    assert_eq!(*inner_second, ShareLayoutNode::Leaf { pane_index: 1 });
+                },
+                other => panic!("expected inner vertical split, got {other:?}"),
+            }
+        },
+        other => panic!("expected root horizontal split, got {other:?}"),
+    }
+
+    // Backwards-compatible flat v2 layout without has_tree flag decodes with tree = None.
+    let ds1 = minimal_v2_dataset_bytes(1);
+    let make_v2_with_layout = |layout_bytes: &[u8]| {
+        let mut raw = vec![0x01u8, 1];
+        raw.extend_from_slice(&ds1);
+        raw.extend_from_slice(layout_bytes);
+        encode_v2_raw_b64(&raw)
+    };
+
+    let flat_v2 = decode_share(&make_v2_with_layout(&[1, 1, 1, 0, 1, 1, b'a', 0])).expect("flat v2");
+    let flat_layout = flat_v2.layout.expect("flat layout");
+    assert_eq!(flat_layout.orientation, SharePaneOrientation::Vertical);
+    assert!(flat_layout.tree.is_none());
+
+    // Malformed decode cases for tree payloads.
+    let two_panes_prefix: &[u8] = &[
+        0x02, 2, // flags=has_tree, pane_count=2
+        1, 0, 1, 1, b'a', 0, // pane 0
+        1, 0, 1, 1, b'b', 0, // pane 1
+    ];
+
+    let mut bad_cases: Vec<(&str, Vec<u8>)> = vec![
+        ("reserved flag bit 0x04", vec![0x04, 1, 1, 0, 1, 1, b'a', 0]),
+        ("missing tree bytes", two_panes_prefix.to_vec()),
+        ("invalid node tag 3", [two_panes_prefix, &[3, 0]].concat()),
+        ("ratio byte 0", [two_panes_prefix, &[1, 0, 0, 0, 0, 1]].concat()),
+        (
+            "ratio byte 255",
+            [two_panes_prefix, &[1, 255, 0, 0, 0, 1]].concat(),
+        ),
+        (
+            "pane_index out of bounds",
+            [two_panes_prefix, &[1, 128, 0, 0, 0, 2]].concat(),
+        ),
+        (
+            "duplicate leaf",
+            [two_panes_prefix, &[1, 128, 0, 0, 0, 0]].concat(),
+        ),
+        ("missing leaf", [two_panes_prefix, &[0, 0]].concat()),
+        (
+            "trailing byte after tree",
+            [two_panes_prefix, &[1, 128, 0, 0, 0, 1, 0xFF]].concat(),
+        ),
+    ];
+
+    // Exceeding MAX_TREE_DEPTH (18 nested splits) must fail cleanly without stack overflow.
+    let mut deep_tree = two_panes_prefix.to_vec();
+    for _ in 0..18 {
+        deep_tree.extend_from_slice(&[1, 128]);
+    }
+    bad_cases.push(("excessive tree depth", deep_tree));
+
+    for (label, layout_bytes) in bad_cases {
+        let token = make_v2_with_layout(&layout_bytes);
+        assert!(decode_share(&token).is_err(), "expected decode error for {label}");
+    }
+
+    // Encode-side tree validation: out-of-bounds leaf, duplicate leaf, missing leaf, invalid ratio.
+    let bad_encode_trees = [
+        ShareLayoutNode::Leaf { pane_index: 3 },
+        ShareLayoutNode::Split {
+            orientation: SharePaneOrientation::Horizontal,
+            ratio: 0.5,
+            first: Box::new(ShareLayoutNode::Leaf { pane_index: 0 }),
+            second: Box::new(ShareLayoutNode::Leaf { pane_index: 0 }),
+        },
+        ShareLayoutNode::Leaf { pane_index: 0 },
+        ShareLayoutNode::Split {
+            orientation: SharePaneOrientation::Horizontal,
+            ratio: 0.0,
+            first: Box::new(ShareLayoutNode::Leaf { pane_index: 0 }),
+            second: Box::new(ShareLayoutNode::Leaf { pane_index: 1 }),
+        },
+        ShareLayoutNode::Split {
+            orientation: SharePaneOrientation::Vertical,
+            ratio: 1.0,
+            first: Box::new(ShareLayoutNode::Leaf { pane_index: 0 }),
+            second: Box::new(ShareLayoutNode::Leaf { pane_index: 1 }),
+        },
+    ];
+
+    for bad_tree in bad_encode_trees {
+        let invalid_layout = ShareWorkspaceLayout {
+            orientation: SharePaneOrientation::Horizontal,
+            panes: vec![make_pane("P0", 0), make_pane("P1", 1)],
+            tree: Some(bad_tree),
+        };
+        assert!(
+            encode_share(
+                &datasets,
+                0,
+                None,
+                Some(&invalid_layout),
+                Some(SharePrecision::High)
+            )
+            .is_err()
+        );
     }
 }

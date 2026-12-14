@@ -1031,11 +1031,16 @@ export class WorkspaceStore {
       this.buildDataset(parsed, DEFAULT_OUTLIER_SIGMA, decoded.startFrameOffset, index),
     );
 
-    const { panes: hydratedPanes, orientation: nextOrientation } = hydrateSharePanes({
+    const {
+      panes: hydratedPanes,
+      layoutTree: hydratedLayoutTree,
+      orientation: nextOrientation,
+    } = hydrateSharePanes({
       decodedLayout: decoded.layout,
       datasets: hydratedDatasets,
       startFrameOffset: decoded.startFrameOffset,
       createPaneId: () => this.createId('pane'),
+      createSplitId: () => this.createId('split'),
       buildGraphTab: (dataset, extraIds, title, settings) => this.buildGraphTab(dataset, extraIds, title, settings),
       buildAnalyticsTab: (dataset, title) => this.buildAnalyticsTab(dataset, title),
     });
@@ -1046,11 +1051,7 @@ export class WorkspaceStore {
     this.datasets = hydratedDatasets;
     this.paneOrientation = nextOrientation;
     this.panes = hydratedPanes;
-    this.layoutTree = buildBalancedSplitTree(
-      hydratedPanes.map((pane) => pane.id),
-      nextOrientation,
-      () => this.createId('split'),
-    );
+    this.layoutTree = hydratedLayoutTree;
     this.activePaneId = hydratedPanes[0]?.id ?? null;
 
     const maxFrame = Math.max(expectedFrameCount - 1, 0);

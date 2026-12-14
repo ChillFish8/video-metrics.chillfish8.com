@@ -893,4 +893,74 @@ describe('WorkspaceStore', () => {
       vi.useRealTimers();
     }
   });
+
+  it('round-trips a 2D nested split tree with custom split ratios through URL share encode and hydrate', () => {
+    const source = new WorkspaceStore();
+    source.ingestRawFiles([
+      { filename: 'left-top_ssimu2.json', raw: makeSeriesJson(64, 84) },
+      { filename: 'left-bot_ssimu2.json', raw: makeSeriesJson(64, 80) },
+      { filename: 'right-tall_ssimu2.json', raw: makeSeriesJson(64, 88) },
+    ]);
+
+    expect(source.panes).toHaveLength(3);
+    expect(source.paneOrientation).toBe('vertical');
+
+    // Move third pane to the outer right column -> horizontal root with vertical stack on the left.
+    const thirdPaneId = source.panes[2].id;
+    source.dockPaneToSide(thirdPaneId, 'right');
+
+    const rootSplit = source.layoutTree as LayoutSplitNode;
+    expect(rootSplit.kind).toBe('split');
+    expect(rootSplit.orientation).toBe('horizontal');
+    expect(rootSplit.first.kind).toBe('split');
+
+    const leftSplit = rootSplit.first as LayoutSplitNode;
+    expect(leftSplit.orientation).toBe('vertical');
+
+    // Resize both the root horizontal split and the nested vertical split to custom ratios.
+    source.resizeSplit(rootSplit.id, 0.36);
+    source.resizeSplit(leftSplit.id, 0.64);
+
+    const share = source.buildSharePayload({ precision: 'high' });
+    expect(share.allowed).toBe(true);
+    expect(share.encoded).not.toBeNull();
+
+    const target = new WorkspaceStore();
+    target.hydrateFromEncodedShare(share.encoded!);
+
+    expect(target.panes).toHaveLength(3);
+    expect(target.paneOrientation).toBe('horizontal');
+
+    const restoredRoot = target.layoutTree as LayoutSplitNode;
+    expect(restoredRoot.kind).toBe('split');
+    expect(restoredRoot.orientation).toBe('horizontal');
+    expect(Math.abs(restoredRoot.ratio - 0.36)).toBeLessThanOrEqual(0.5 / 255 + 1e-9);
+    expect(restoredRoot.second).toEqual({ kind: 'leaf', paneId: target.panes[2].id });
+    expect(target.panes[2].tabs[0].title).toBe('right-tall_ssimu2');
+
+    expect(restoredRoot.first.kind).toBe('split');
+    const restoredLeft = restoredRoot.first as LayoutSplitNode;
+    expect(restoredLeft.orientation).toBe('vertical');
+    expect(Math.abs(restoredLeft.ratio - 0.64)).toBeLessThanOrEqual(0.5 / 255 + 1e-9);
+    expect(restoredLeft.first).toEqual({ kind: 'leaf', paneId: target.panes[0].id });
+    expect(restoredLeft.second).toEqual({ kind: 'leaf', paneId: target.panes[1].id });
+    expect(target.panes[0].tabs[0].title).toBe('left-top_ssimu2');
+    expect(target.panes[1].tabs[0].title).toBe('left-bot_ssimu2');
+
+    // Partial dataset share cleanly prunes omitted panes from the serialized tree.
+    const partialShare = source.buildSharePayload({
+      precision: 'high',
+      datasetIds: [source.datasets[0].id, source.datasets[2].id],
+    });
+    expect(partialShare.allowed).toBe(true);
+    const partialTarget = new WorkspaceStore();
+    partialTarget.hydrateFromEncodedShare(partialShare.encoded!);
+    expect(partialTarget.panes).toHaveLength(2);
+    const partialRoot = partialTarget.layoutTree as LayoutSplitNode;
+    expect(partialRoot.kind).toBe('split');
+    expect(partialRoot.orientation).toBe('horizontal');
+    expect(Math.abs(partialRoot.ratio - 0.36)).toBeLessThanOrEqual(0.5 / 255 + 1e-9);
+    expect(partialRoot.first).toEqual({ kind: 'leaf', paneId: partialTarget.panes[0].id });
+    expect(partialRoot.second).toEqual({ kind: 'leaf', paneId: partialTarget.panes[1].id });
+  });
 });
