@@ -3,6 +3,15 @@
 
   import { graphInteraction } from '../graphInteraction.svelte';
   import { formatDelta, formatFrameLabel, formatScore, formatTimecode, metricMeta } from '../metricScale';
+  import {
+    SENSITIVITY_DETENTS,
+    SENSITIVITY_MAX_POS,
+    SENSITIVITY_MIN_POS,
+    sensitivityLabelForSigma,
+    sigmaToSliderPos,
+    sliderPosToSigma,
+    snapSliderPos,
+  } from '../sensitivityScale';
   import type { MetricKind, WorkspaceDataset } from '../types';
   import Badge from '../ui/Badge.svelte';
   import Button from '../ui/Button.svelte';
@@ -13,13 +22,6 @@
     { kind: 'ssimu2', label: 'SSIMU2' },
     { kind: 'cvvdp', label: 'CVVDP' },
     { kind: 'butteraugli', label: 'Butteraugli' },
-  ];
-
-  const OUTLIER_SENSITIVITY_LEVELS: readonly { label: string; sigma: number }[] = [
-    { label: 'Low', sigma: 5.0 },
-    { label: 'Medium', sigma: 3.5 },
-    { label: 'High', sigma: 2.5 },
-    { label: 'Extreme', sigma: 2.0 },
   ];
 
   const OUTLIER_SENSITIVITY_TOOLTIP =
@@ -52,8 +54,8 @@
   const meta = $derived(metricMeta(dataset.metric));
   const visibleWorstSpans = $derived(report.worstSpans.slice(0, 10));
   const hasValidFps = $derived(fps !== null && Number.isFinite(fps) && fps > 0);
-  const sensitivityIndex = $derived(sigmaToSensitivityIndex(dataset.outlierSigma));
-  const sensitivityLevel = $derived(OUTLIER_SENSITIVITY_LEVELS[sensitivityIndex] ?? OUTLIER_SENSITIVITY_LEVELS[1]);
+  const sensitivityPos = $derived(sigmaToSliderPos(dataset.outlierSigma));
+  const sensitivityLabel = $derived(sensitivityLabelForSigma(dataset.outlierSigma));
   const activePhaseOverlays = $derived(
     cadence.period !== null
       ? graphInteraction.phaseOverlays.filter(
@@ -71,20 +73,16 @@
     graphInteraction.togglePhaseOverlay(dataset.id, cadence.period, phase, [dataset.color]);
   }
 
-  function sigmaToSensitivityIndex(sigma: number): number {
-    if (sigma >= 4.25) return 0;
-    if (sigma >= 3.0) return 1;
-    if (sigma >= 2.25) return 2;
-    return 3;
-  }
-
   function handleSensitivityInput(event: Event): void {
     const input = event.currentTarget as HTMLInputElement;
-    const index = Math.max(0, Math.min(OUTLIER_SENSITIVITY_LEVELS.length - 1, Math.round(Number(input.value))));
-    const level = OUTLIER_SENSITIVITY_LEVELS[index];
-    if (level) {
-      onSetOutlierSigma(level.sigma);
+    const rawPos = Number(input.value);
+    const snappedPos = snapSliderPos(rawPos);
+    if (input.value !== String(snappedPos)) {
+      input.value = String(snappedPos);
     }
+
+    const sigma = sliderPosToSigma(snappedPos);
+    onSetOutlierSigma(sigma);
   }
 
   function formatPercent(ratio: number): string {
@@ -180,24 +178,35 @@
 
       <div class="inline-flex items-center gap-1.5">
         <span class="text-[10px] text-hint">Low</span>
-        <input
-          type="range"
-          min="0"
-          max="3"
-          step="1"
-          value={sensitivityIndex}
-          data-outlier-sensitivity-slider
-          aria-label="Outlier sensitivity"
-          aria-valuetext={sensitivityLevel.label}
-          oninput={handleSensitivityInput}
-          class="h-1.5 w-20 cursor-pointer accent-accent"
-        />
+        <div class="relative flex w-44 flex-col justify-center">
+          <input
+            type="range"
+            min={SENSITIVITY_MIN_POS}
+            max={SENSITIVITY_MAX_POS}
+            step="1"
+            value={sensitivityPos}
+            data-outlier-sensitivity-slider
+            aria-label="Outlier sensitivity"
+            aria-valuetext={sensitivityLabel}
+            oninput={handleSensitivityInput}
+            class="h-1.5 w-full cursor-pointer accent-accent"
+          />
+          <div aria-hidden="true" class="pointer-events-none relative mx-1.5 mt-0.5 h-1">
+            {#each SENSITIVITY_DETENTS as detent (detent.pos)}
+              <span
+                data-sensitivity-tick={detent.pos}
+                style:left="{detent.pos}%"
+                class="absolute top-0 h-1 w-px -translate-x-1/2 rounded-full bg-hint/60"
+              ></span>
+            {/each}
+          </div>
+        </div>
         <span class="text-[10px] text-hint">Extreme</span>
         <span
           data-outlier-sensitivity-label
           class="min-w-12 rounded border border-rule bg-page px-1.5 py-0.5 text-center text-[10px] font-medium text-fg"
         >
-          {sensitivityLevel.label}
+          {sensitivityLabel}
         </span>
       </div>
     </div>
@@ -386,7 +395,7 @@
 
       {#if visibleWorstSpans.length === 0}
         <p class="m-0 rounded-md border border-rule bg-well px-3 py-4 text-xs text-hint">
-          No severe dips or spikes detected at {sensitivityLevel.label.toLowerCase()} sensitivity.
+          No severe dips or spikes detected at {sensitivityLabel.toLowerCase()} sensitivity.
         </p>
       {:else}
         <div class="overflow-x-auto rounded-md border border-rule bg-well">

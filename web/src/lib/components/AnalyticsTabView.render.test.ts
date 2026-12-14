@@ -270,21 +270,38 @@ describe('AnalyticsTabView', () => {
 
     const slider = container.querySelector<HTMLInputElement>('[data-outlier-sensitivity-slider]');
     const levelLabel = container.querySelector<HTMLElement>('[data-outlier-sensitivity-label]');
+    const ticks = Array.from(sensitivityGroup?.querySelectorAll<HTMLElement>('[data-sensitivity-tick]') ?? []).map(
+      (tick) => tick.getAttribute('data-sensitivity-tick'),
+    );
     expect(slider).not.toBeNull();
-    expect(slider?.value).toBe('1');
+    expect(slider?.min).toBe('0');
+    expect(slider?.max).toBe('100');
+    expect(slider?.step).toBe('1');
+    expect(slider?.value).toBe('50');
+    expect(ticks).toEqual(['0', '50', '75', '100']);
     expect(levelLabel?.textContent?.trim()).toBe('Medium');
 
     if (slider) {
-      slider.value = '0';
-      slider.dispatchEvent(new Event('input', { bubbles: true }));
-      slider.value = '2';
-      slider.dispatchEvent(new Event('input', { bubbles: true }));
       slider.value = '3';
       slider.dispatchEvent(new Event('input', { bubbles: true }));
+      expect(slider.value).toBe('0');
+
+      slider.value = '60';
+      slider.dispatchEvent(new Event('input', { bubbles: true }));
+      expect(slider.value).toBe('60');
+
+      slider.value = '73';
+      slider.dispatchEvent(new Event('input', { bubbles: true }));
+      expect(slider.value).toBe('75');
+
+      slider.value = '98';
+      slider.dispatchEvent(new Event('input', { bubbles: true }));
+      expect(slider.value).toBe('100');
     }
     expect(onSetOutlierSigma).toHaveBeenNthCalledWith(1, 5.0);
-    expect(onSetOutlierSigma).toHaveBeenNthCalledWith(2, 2.5);
-    expect(onSetOutlierSigma).toHaveBeenNthCalledWith(3, 2.0);
+    expect(onSetOutlierSigma).toHaveBeenNthCalledWith(2, 3.2);
+    expect(onSetOutlierSigma).toHaveBeenNthCalledWith(3, 2.75);
+    expect(onSetOutlierSigma).toHaveBeenNthCalledWith(4, 2.0);
 
     const openGraphBtn = container.querySelector<HTMLButtonElement>('[data-open-graph]');
     expect(openGraphBtn).not.toBeNull();
@@ -517,17 +534,31 @@ describe('GraphTabView outlier sensitivity controls', () => {
 
     const slider = popover?.querySelector<HTMLInputElement>('[data-outlier-sensitivity-slider]');
     const label = popover?.querySelector<HTMLElement>('[data-outlier-sensitivity-label]');
+    const ticks = Array.from(popover?.querySelectorAll<HTMLElement>('[data-sensitivity-tick]') ?? []).map((tick) =>
+      tick.getAttribute('data-sensitivity-tick'),
+    );
     expect(slider).not.toBeNull();
-    expect(slider?.value).toBe('1');
+    expect(slider?.min).toBe('0');
+    expect(slider?.max).toBe('100');
+    expect(slider?.value).toBe('50');
+    expect(ticks).toEqual(['0', '50', '75', '100']);
     expect(label?.textContent?.trim()).toBe('Medium');
 
     if (slider) {
-      slider.value = '0';
+      slider.value = '2';
       slider.dispatchEvent(new Event('input', { bubbles: true }));
-      slider.value = '3';
+      expect(slider.value).toBe('0');
+
+      slider.value = '60';
       slider.dispatchEvent(new Event('input', { bubbles: true }));
+      expect(slider.value).toBe('60');
+
+      slider.value = '97';
+      slider.dispatchEvent(new Event('input', { bubbles: true }));
+      expect(slider.value).toBe('100');
     }
     expect(onSetOutlierSigma).toHaveBeenNthCalledWith(1, 5.0);
-    expect(onSetOutlierSigma).toHaveBeenNthCalledWith(2, 2.0);
+    expect(onSetOutlierSigma).toHaveBeenNthCalledWith(2, 3.2);
+    expect(onSetOutlierSigma).toHaveBeenNthCalledWith(3, 2.0);
   });
 });

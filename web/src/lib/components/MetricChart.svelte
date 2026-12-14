@@ -826,11 +826,8 @@
   }
 
   function handleWindowKeyup(event: KeyboardEvent): void {
-    if (event.key === 'Shift') {
-      shiftHeld = false;
-    } else if (event.code === 'Space' || event.key === ' ') {
-      spaceHeld = false;
-    }
+    if (event.key === 'Shift') shiftHeld = false;
+    else if (event.code === 'Space' || event.key === ' ') spaceHeld = false;
   }
 
   function handleWindowBlur(): void {
@@ -1025,6 +1022,7 @@
 <div
   bind:this={wrapper}
   data-chart-bg
+  data-pan-cursor={activePanDrag ? 'grabbing' : panCursorReady ? 'grab' : undefined}
   role="presentation"
   class="relative w-full overflow-hidden rounded-md border border-rule bg-well select-none {heightPx === undefined
     ? 'h-full min-h-[240px] flex-1'
@@ -1188,3 +1186,14 @@
     </div>
   {/if}
 </div>
+
+<style>
+  [data-pan-cursor='grab'],
+  [data-pan-cursor='grab'] :global(*) {
+    cursor: grab !important;
+  }
+  [data-pan-cursor='grabbing'],
+  [data-pan-cursor='grabbing'] :global(*) {
+    cursor: grabbing !important;
+  }
+</style>

@@ -5,6 +5,15 @@
   import { getDatasetColorFamily } from '../echarts';
   import { graphInteraction } from '../graphInteraction.svelte';
   import { resolveDropZone } from '../layoutTree';
+  import {
+    SENSITIVITY_DETENTS,
+    SENSITIVITY_MAX_POS,
+    SENSITIVITY_MIN_POS,
+    sensitivityLabelForSigma,
+    sigmaToSliderPos,
+    sliderPosToSigma,
+    snapSliderPos,
+  } from '../sensitivityScale';
   import { EDITOR_PANE_DRAG_MIME, EDITOR_TAB_DRAG_MIME, tabDrag } from '../tabDrag.svelte';
   import type {
     DropZoneDirection,
@@ -37,35 +46,19 @@
     center: 'inset-1',
   };
 
-  const OUTLIER_SENSITIVITY_LEVELS: readonly { label: string; sigma: number }[] = [
-    { label: 'Low', sigma: 5.0 },
-    { label: 'Medium', sigma: 3.5 },
-    { label: 'High', sigma: 2.5 },
-    { label: 'Extreme', sigma: 2.0 },
-  ];
-
   const OUTLIER_SENSITIVITY_TOOLTIP =
     "Controls how aggressively dips and spikes are flagged relative to nearby frames' local median (MAD). Low flags only severe spikes; Extreme catches subtle anomalies.";
 
-  function sensitivityIndexForSigma(sigma: number): number {
-    let bestIndex = 1;
-    let bestDistance = Number.POSITIVE_INFINITY;
-    for (let index = 0; index < OUTLIER_SENSITIVITY_LEVELS.length; index++) {
-      const distance = Math.abs(OUTLIER_SENSITIVITY_LEVELS[index].sigma - sigma);
-      if (distance < bestDistance) {
-        bestDistance = distance;
-        bestIndex = index;
-      }
-    }
-    return bestIndex;
-  }
-
   function handleSensitivityInput(tabId: string, event: Event): void {
-    const raw = Number((event.currentTarget as HTMLInputElement).value);
-    const level = OUTLIER_SENSITIVITY_LEVELS[raw];
-    if (level) {
-      onSetOutlierSigma(tabId, level.sigma);
+    const input = event.currentTarget as HTMLInputElement;
+    const rawPos = Number(input.value);
+    const snappedPos = snapSliderPos(rawPos);
+    if (input.value !== String(snappedPos)) {
+      input.value = String(snappedPos);
     }
+
+    const sigma = sliderPosToSigma(snappedPos);
+    onSetOutlierSigma(tabId, sigma);
   }
 
   const OUTLIER_MODE_OPTIONS: readonly { mode: OutlierDisplayMode; label: string }[] = [
@@ -635,8 +628,8 @@
       </Tooltip>
 
       {#if settingsOpen}
-        {@const sensitivityIndex = sensitivityIndexForSigma(graphTab.outlierSigma)}
-        {@const sensitivityLevel = OUTLIER_SENSITIVITY_LEVELS[sensitivityIndex]}
+        {@const sensitivityPos = sigmaToSliderPos(graphTab.outlierSigma)}
+        {@const sensitivityLabel = sensitivityLabelForSigma(graphTab.outlierSigma)}
         <div
           data-chart-settings-popover
           class="absolute top-full right-0 z-30 mt-1.5 w-72 rounded-lg border border-rule-strong bg-raised p-3 text-xs shadow-xl"
@@ -690,23 +683,41 @@
                   </span>
                 </Tooltip>
               </span>
-              <span data-outlier-sensitivity-label class="font-medium text-fg">{sensitivityLevel.label}</span>
+              <span data-outlier-sensitivity-label class="font-medium text-fg">{sensitivityLabel}</span>
             </div>
             <input
               type="range"
-              min="0"
-              max="3"
+              min={SENSITIVITY_MIN_POS}
+              max={SENSITIVITY_MAX_POS}
               step="1"
-              value={sensitivityIndex}
+              value={sensitivityPos}
               data-outlier-sensitivity-slider
               aria-label="Outlier sensitivity"
-              aria-valuetext={sensitivityLevel.label}
+              aria-valuetext={sensitivityLabel}
               oninput={(event) => handleSensitivityInput(graphTab.id, event)}
               class="h-1.5 w-full cursor-pointer accent-accent"
             />
-            <div class="mt-1 flex items-center justify-between text-[10px] text-hint">
-              {#each OUTLIER_SENSITIVITY_LEVELS as level (level.label)}
-                <span>{level.label}</span>
+            <div aria-hidden="true" class="pointer-events-none relative mx-1.5 mt-0.5 h-1.5">
+              {#each SENSITIVITY_DETENTS as detent (detent.pos)}
+                <span
+                  data-sensitivity-tick={detent.pos}
+                  style:left="{detent.pos}%"
+                  class="absolute top-0 h-1.5 w-px -translate-x-1/2 rounded-full bg-hint/60"
+                ></span>
+              {/each}
+            </div>
+            <div class="relative mt-0.5 h-3.5 text-[10px] text-hint">
+              {#each SENSITIVITY_DETENTS as detent (detent.pos)}
+                <span
+                  style:left="{detent.pos}%"
+                  class="absolute top-0 {detent.pos === 0
+                    ? ''
+                    : detent.pos === 100
+                      ? '-translate-x-full'
+                      : '-translate-x-1/2'}"
+                >
+                  {detent.label}
+                </span>
               {/each}
             </div>
           </div>

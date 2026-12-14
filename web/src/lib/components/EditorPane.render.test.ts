@@ -719,6 +719,7 @@ describe('EditorPane', () => {
     const butteraugli = makeButteraugliDataset('ds-b', 'butter.json', '#a78bfa');
     const ssimu2 = makeSsimu2Dataset('ds-s', 'ssimu2.json', '#60a5fa');
     const onUpdateGraphTab = vi.fn();
+    const onSetOutlierSigma = vi.fn();
     const onToggleOverlay = vi.fn();
     const onOpenAnalyticsTab = vi.fn();
 
@@ -757,7 +758,7 @@ describe('EditorPane', () => {
       onUpdateGraphTab,
       onSetMetric: vi.fn(),
       onSetQnormExp: vi.fn(),
-      onSetOutlierSigma: vi.fn(),
+      onSetOutlierSigma,
       onSetDatasetOutlierSigma: vi.fn(),
       onToggleOverlay,
       onWindowChange: vi.fn(),
@@ -842,13 +843,26 @@ describe('EditorPane', () => {
     expect(onUpdateGraphTab).toHaveBeenCalledWith('tab-g', { outlierMode: 'prune' });
 
     const sensitivitySlider = settingsPopover.querySelector<HTMLInputElement>('[data-outlier-sensitivity-slider]')!;
+    const sensitivityTicks = Array.from(settingsPopover.querySelectorAll<HTMLElement>('[data-sensitivity-tick]')).map(
+      (tick) => tick.getAttribute('data-sensitivity-tick'),
+    );
     expect(sensitivitySlider).not.toBeNull();
+    expect(sensitivitySlider.min).toBe('0');
+    expect(sensitivitySlider.max).toBe('100');
+    expect(sensitivitySlider.value).toBe('50');
+    expect(sensitivityTicks).toEqual(['0', '50', '75', '100']);
     expect(settingsPopover.querySelector('[data-outlier-sensitivity-label]')?.textContent?.trim()).toBe('Medium');
     expect(settingsPopover.querySelector('[data-outlier-sensitivity-help]')?.getAttribute('title')).toBeNull();
     expect(settingsPopover.textContent).not.toContain('3.5σ');
-    sensitivitySlider.value = '3';
+    sensitivitySlider.value = '60';
     sensitivitySlider.dispatchEvent(new Event('input', { bubbles: true }));
+    expect(sensitivitySlider.value).toBe('60');
+    sensitivitySlider.value = '98';
+    sensitivitySlider.dispatchEvent(new Event('input', { bubbles: true }));
+    expect(sensitivitySlider.value).toBe('100');
     flushSync();
+    expect(onSetOutlierSigma).toHaveBeenNthCalledWith(1, 'tab-g', 3.2);
+    expect(onSetOutlierSigma).toHaveBeenNthCalledWith(2, 'tab-g', 2.0);
 
     const qnormCheckbox = settingsPopover.querySelector<HTMLInputElement>('[data-norm-toggle="qnorm"]')!;
     const infCheckbox = settingsPopover.querySelector<HTMLInputElement>('[data-norm-toggle="inf"]')!;
