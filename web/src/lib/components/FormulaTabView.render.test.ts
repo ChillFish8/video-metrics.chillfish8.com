@@ -198,12 +198,14 @@ describe('FormulaTabView', () => {
     expect(container.querySelector('[data-formula-preset="butter-spike-overshoot"]')?.textContent).toContain(
       'butter.inf - butter.3norm',
     );
-    expect(container.querySelector('[data-formula-preset="combined-quality"]')?.textContent).toContain(
-      '0.5 * clamp(ssimu2, 0, 100) + 0.5 * clamp(100 - butter.3norm * 20, 0, 100)',
+    expect(container.querySelector('[data-formula-preset="normalized-ssimu2-butter"]')?.textContent).toContain(
+      '0.5 * rescale(ssimu2) + 0.5 * (1 - rescale(butter.3norm))',
     );
-    expect(container.querySelector('[data-formula-preset="clamped-ssimu2"]')?.textContent).toContain(
-      'clamp(ssimu2, 0, 100)',
+    expect(container.querySelector('[data-formula-preset="normalized-ssimu2-butter-diff"]')?.textContent).toContain(
+      'rescale(ssimu2) - (1 - rescale(butter.3norm))',
     );
+    expect(container.querySelector('[data-formula-preset="combined-quality"]')).toBeNull();
+    expect(container.querySelector('[data-formula-preset="clamped-ssimu2"]')).toBeNull();
     expect(container.querySelector('[data-formula-preset="delta-same-metric"]')).toBeNull();
 
     container.querySelector<HTMLButtonElement>('[data-formula-preset="inf-norm-spike-limiter"]')?.click();
@@ -488,7 +490,7 @@ describe('FormulaTabView', () => {
     flushSync();
     const presetsPopover = container.querySelector<HTMLElement>('[data-formula-presets-popover]')!;
     expect(presetsPopover).not.toBeNull();
-    expect(presetsPopover.querySelector('[data-formula-toolbar-preset="clamped-ssimu2"]')).toBeNull();
+    expect(presetsPopover.querySelector('[data-formula-toolbar-preset="normalized-ssimu2-butter"]')).toBeNull();
 
     const presetBtn = presetsPopover.querySelector<HTMLButtonElement>(
       '[data-formula-toolbar-preset="inf-norm-spike-limiter"]',

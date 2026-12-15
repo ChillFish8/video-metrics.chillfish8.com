@@ -285,25 +285,13 @@ function buildFormulaPresets(entries: readonly ResolvedDatasetEntry[]): FormulaP
       id: 'inf-norm-spike-limiter',
       label: 'Inf-norm spike limiter',
       expression: `${primary} + 0.25 * max(0, ${inf} - 2.5)`,
-      description: 'Soft penalty on Butteraugli inf-norm spikes above 2.5',
+      description: 'Soft penalty on worst-pixel inf-norm spikes above 2.5',
     });
     presets.push({
       id: 'butter-spike-overshoot',
       label: 'Peak spike overshoot',
       expression: `${inf} - ${primary}`,
-      description: 'Gap between worst-pixel inf-norm and frame 3-norm',
-    });
-  }
-
-  const butterWithQnorm = butterEntries.find((entry) => entry.isMultiColumn && entry.ds.qnorm !== null);
-  if (butterWithQnorm !== undefined) {
-    const primary = butterWithQnorm.primaryExpr;
-    const qnorm = `${butterWithQnorm.varName}.qnorm`;
-    presets.push({
-      id: 'qnorm-blend',
-      label: 'Q-norm blend',
-      expression: `max(${primary}, ${qnorm} * 0.85)`,
-      description: 'Blends Butteraugli 3-norm with scaled Q-norm',
+      description: 'Localized artifacts where worst-pixel inf-norm spikes above frame 3-norm',
     });
   }
 
@@ -312,15 +300,15 @@ function buildFormulaPresets(entries: readonly ResolvedDatasetEntry[]): FormulaP
     const butter = butterEntries[0].primaryExpr;
     presets.push({
       id: 'normalized-ssimu2-butter',
-      label: 'Normalized SSIMU2 vs Butteraugli (0-1)',
+      label: 'SSIMU2 + Butteraugli blend (0-1)',
       expression: `0.5 * rescale(${ssimu2}) + 0.5 * (1 - rescale(${butter}))`,
-      description: 'Auto-normalized 0-1 quality blend of SSIMU2 and inverted Butteraugli',
+      description: 'Relative 0-1 quality composite combining SSIMU2 and inverted Butteraugli',
     });
     presets.push({
-      id: 'combined-quality',
-      label: 'SSIMU2 + Butteraugli composite',
-      expression: `0.5 * clamp(${ssimu2}, 0, 100) + 0.5 * clamp(100 - ${butter} * 20, 0, 100)`,
-      description: 'Normalized 0-100 quality blend of SSIMU2 and inverted Butteraugli 3-norm',
+      id: 'normalized-ssimu2-butter-diff',
+      label: 'SSIMU2 vs Butteraugli disagreement',
+      expression: `rescale(${ssimu2}) - (1 - rescale(${butter}))`,
+      description: 'Where SSIMU2 and Butteraugli disagree after rescaling both to 0-1',
     });
   }
 
@@ -329,9 +317,9 @@ function buildFormulaPresets(entries: readonly ResolvedDatasetEntry[]): FormulaP
     const butter = butterEntries[0].primaryExpr;
     presets.push({
       id: 'normalized-cvvdp-butter-shift',
-      label: 'Normalized CVVDP vs Butteraugli shift',
+      label: 'CVVDP vs Butteraugli disagreement',
       expression: `rescale(${cvvdp}) - (1 - rescale(${butter}))`,
-      description: 'Relative 0-1 shift between CVVDP and inverted Butteraugli',
+      description: 'Where CVVDP and Butteraugli disagree after rescaling both to 0-1',
     });
   }
 
@@ -340,29 +328,9 @@ function buildFormulaPresets(entries: readonly ResolvedDatasetEntry[]): FormulaP
     const cvvdp = cvvdpEntries[0].primaryExpr;
     presets.push({
       id: 'normalized-ssimu2-cvvdp-shift',
-      label: 'Normalized SSIMU2 vs CVVDP shift',
+      label: 'SSIMU2 vs CVVDP disagreement',
       expression: `rescale(${ssimu2}) - rescale(${cvvdp})`,
-      description: 'Relative 0-1 shift between normalized SSIMU2 and CVVDP',
-    });
-  }
-
-  if (ssimu2Entries.length >= 1) {
-    const ssimu2 = ssimu2Entries[0].primaryExpr;
-    presets.push({
-      id: 'clamped-ssimu2',
-      label: 'Clamped SSIMU2 (0-100)',
-      expression: `clamp(${ssimu2}, 0, 100)`,
-      description: 'Clamps negative SSIMU2 drops to a 0-100 quality range',
-    });
-  }
-
-  if (cvvdpEntries.length >= 1) {
-    const cvvdp = cvvdpEntries[0].primaryExpr;
-    presets.push({
-      id: 'cvvdp-jod-drop',
-      label: 'CVVDP JOD drop',
-      expression: `max(0, 10 - ${cvvdp})`,
-      description: 'Visual quality loss below 10 JOD reference',
+      description: 'Where SSIMU2 and CVVDP disagree after rescaling both to 0-1',
     });
   }
 
@@ -374,23 +342,17 @@ function buildFormulaPresets(entries: readonly ResolvedDatasetEntry[]): FormulaP
       id: 'delta-same-metric',
       label: `Difference (${first} - ${second})`,
       expression: `${first} - ${second}`,
-      description: `Frame-by-frame difference between ${first} and ${second}`,
+      description: 'Frame-by-frame delta between two encodes',
     });
   }
 
   if (entries.length >= 1) {
     const first = entries[0].primaryExpr;
     presets.push({
-      id: 'centered-d1',
-      label: `Centered (${first} - mean)`,
-      expression: `${first} - mean(${first})`,
-      description: 'Deviation from series mean',
-    });
-    presets.push({
       id: 'zscore-d1',
-      label: 'Z-score',
+      label: `Z-score (${first})`,
       expression: `(${first} - mean(${first})) / max(std(${first}), 1e-6)`,
-      description: `Standardized Z-score of ${first}`,
+      description: 'Deviation from clip mean in standard deviations',
     });
   }
 
