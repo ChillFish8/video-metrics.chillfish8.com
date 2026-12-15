@@ -536,6 +536,7 @@
     {isUniformHorizontal}
     {isUniformVertical}
     {onAddFiles}
+    onOpenFormulaTab={() => store.openFormulaTab()}
     onFpsChange={(fps) => store.setFps(fps)}
     onLayoutSingle={() => store.setSinglePaneLayout()}
     onLayoutHorizontal={() => store.applyLayoutOrientation('horizontal')}
@@ -653,6 +654,8 @@
               store.focusOrOpenGraphTab(datasetId, paneId, duplicate)}
             onOpenAnalyticsTab={(paneId, datasetId, split) =>
               store.openAnalyticsTab(datasetId, paneId, split ? store.paneOrientation : undefined)}
+            onOpenFormulaTab={(paneId, split) =>
+              store.openFormulaTab(paneId, split ? store.paneOrientation : undefined)}
             onRenameTab={(paneId, tabId, title) => store.renameTab(paneId, tabId, title)}
             onDuplicateTab={(paneId, tabId) => store.duplicateTab(paneId, tabId)}
             onCloseTab={(paneId, tabId) => store.closeTab(paneId, tabId)}
@@ -667,6 +670,11 @@
             onSplitPane={(paneId, orientation) => store.splitPane(paneId, orientation)}
             onClosePane={(paneId) => store.closePane(paneId)}
             onUpdateGraphTab={(paneId, tabId, patch) => store.updateGraphTab(paneId, tabId, patch)}
+            onUpdateFormulaTab={(paneId, tabId, patch) => store.updateFormulaTab(paneId, tabId, patch)}
+            onAddFormulaExpression={(paneId, tabId, initial) => store.addFormulaExpression(paneId, tabId, initial)}
+            onUpdateFormulaExpression={(paneId, tabId, exprId, patch, recordHistory) =>
+              store.updateFormulaExpression(paneId, tabId, exprId, patch, recordHistory)}
+            onRemoveFormulaExpression={(paneId, tabId, exprId) => store.removeFormulaExpression(paneId, tabId, exprId)}
             onSetMetric={(datasetId, metric) => store.setDatasetMetric(datasetId, metric)}
             onSetQnormExp={(datasetId, qnormExp) => store.setDatasetQnormExp(datasetId, qnormExp)}
             onSetOutlierSigma={(paneId, tabId, sigma) => store.setGraphTabOutlierSigma(paneId, tabId, sigma)}

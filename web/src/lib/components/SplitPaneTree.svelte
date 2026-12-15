@@ -9,6 +9,8 @@
   import type {
     DropZoneDirection,
     EditorPaneState,
+    FormulaExpression,
+    FormulaTab,
     GraphTab,
     LayoutNode,
     MetricKind,
@@ -47,6 +49,7 @@
     onOpenGraphTab: (paneId: string, datasetId: string, split?: boolean) => void;
     onFocusOrOpenGraphTab?: (paneId: string, datasetId: string, duplicate?: boolean) => void;
     onOpenAnalyticsTab: (paneId: string, datasetId: string, split?: boolean) => void;
+    onOpenFormulaTab?: (paneId: string, split?: boolean) => void;
     onRenameTab: (paneId: string, tabId: string, title: string) => void;
     onDuplicateTab: (paneId: string, tabId: string) => void;
     onCloseTab: (paneId: string, tabId: string) => void;
@@ -58,6 +61,20 @@
     onSplitPane: (paneId: string, orientation: PaneOrientation) => void;
     onClosePane: (paneId: string) => void;
     onUpdateGraphTab: (paneId: string, tabId: string, patch: Partial<Omit<GraphTab, 'id' | 'kind'>>) => void;
+    onUpdateFormulaTab?: (paneId: string, tabId: string, patch: Partial<Omit<FormulaTab, 'id' | 'kind'>>) => void;
+    onAddFormulaExpression?: (
+      paneId: string,
+      tabId: string,
+      initial?: { expression?: string; label?: string },
+    ) => FormulaExpression | null;
+    onUpdateFormulaExpression?: (
+      paneId: string,
+      tabId: string,
+      exprId: string,
+      patch: Partial<Omit<FormulaExpression, 'id'>>,
+      recordHistory?: boolean,
+    ) => void;
+    onRemoveFormulaExpression?: (paneId: string, tabId: string, exprId: string) => void;
     onSetMetric: (datasetId: string, metric: MetricKind) => void;
     onSetQnormExp: (datasetId: string, qnormExp: number) => void;
     onSetOutlierSigma: (paneId: string, tabId: string, sigma: number) => void;
@@ -91,6 +108,7 @@
     onOpenGraphTab,
     onFocusOrOpenGraphTab,
     onOpenAnalyticsTab,
+    onOpenFormulaTab,
     onRenameTab,
     onDuplicateTab,
     onCloseTab,
@@ -102,6 +120,10 @@
     onSplitPane,
     onClosePane,
     onUpdateGraphTab,
+    onUpdateFormulaTab,
+    onAddFormulaExpression,
+    onUpdateFormulaExpression,
+    onRemoveFormulaExpression,
     onSetMetric,
     onSetQnormExp,
     onSetOutlierSigma,
@@ -264,6 +286,7 @@
           ? (datasetId, duplicate) => onFocusOrOpenGraphTab(pane.id, datasetId, duplicate)
           : undefined}
         onOpenAnalyticsTab={(datasetId, split) => onOpenAnalyticsTab(pane.id, datasetId, split)}
+        onOpenFormulaTab={onOpenFormulaTab ? (split) => onOpenFormulaTab(pane.id, split) : undefined}
         onRenameTab={(tabId, title) => onRenameTab(pane.id, tabId, title)}
         onDuplicateTab={(tabId) => onDuplicateTab(pane.id, tabId)}
         onCloseTab={(tabId) => onCloseTab(pane.id, tabId)}
@@ -276,6 +299,19 @@
         onSplitPane={(orientation) => onSplitPane(pane.id, orientation)}
         onClosePane={() => onClosePane(pane.id)}
         onUpdateGraphTab={(tabId, patch) => onUpdateGraphTab(pane.id, tabId, patch)}
+        onUpdateFormulaTab={onUpdateFormulaTab
+          ? (tabId, patch) => onUpdateFormulaTab(pane.id, tabId, patch)
+          : undefined}
+        onAddFormulaExpression={onAddFormulaExpression
+          ? (tabId, initial) => onAddFormulaExpression(pane.id, tabId, initial)
+          : undefined}
+        onUpdateFormulaExpression={onUpdateFormulaExpression
+          ? (tabId, exprId, patch, recordHistory) =>
+              onUpdateFormulaExpression(pane.id, tabId, exprId, patch, recordHistory)
+          : undefined}
+        onRemoveFormulaExpression={onRemoveFormulaExpression
+          ? (tabId, exprId) => onRemoveFormulaExpression(pane.id, tabId, exprId)
+          : undefined}
         {onSetMetric}
         {onSetQnormExp}
         onSetOutlierSigma={(tabId, sigma) => onSetOutlierSigma(pane.id, tabId, sigma)}
@@ -326,6 +362,7 @@
         {onOpenGraphTab}
         {onFocusOrOpenGraphTab}
         {onOpenAnalyticsTab}
+        {onOpenFormulaTab}
         {onRenameTab}
         {onDuplicateTab}
         {onCloseTab}
@@ -337,6 +374,10 @@
         {onSplitPane}
         {onClosePane}
         {onUpdateGraphTab}
+        {onUpdateFormulaTab}
+        {onAddFormulaExpression}
+        {onUpdateFormulaExpression}
+        {onRemoveFormulaExpression}
         {onSetMetric}
         {onSetQnormExp}
         {onSetOutlierSigma}
@@ -399,6 +440,7 @@
         {onOpenGraphTab}
         {onFocusOrOpenGraphTab}
         {onOpenAnalyticsTab}
+        {onOpenFormulaTab}
         {onRenameTab}
         {onDuplicateTab}
         {onCloseTab}
@@ -410,6 +452,10 @@
         {onSplitPane}
         {onClosePane}
         {onUpdateGraphTab}
+        {onUpdateFormulaTab}
+        {onAddFormulaExpression}
+        {onUpdateFormulaExpression}
+        {onRemoveFormulaExpression}
         {onSetMetric}
         {onSetQnormExp}
         {onSetOutlierSigma}
@@ -459,6 +505,7 @@
           {onOpenGraphTab}
           {onFocusOrOpenGraphTab}
           {onOpenAnalyticsTab}
+          {onOpenFormulaTab}
           {onRenameTab}
           {onDuplicateTab}
           {onCloseTab}
@@ -470,6 +517,10 @@
           {onSplitPane}
           {onClosePane}
           {onUpdateGraphTab}
+          {onUpdateFormulaTab}
+          {onAddFormulaExpression}
+          {onUpdateFormulaExpression}
+          {onRemoveFormulaExpression}
           {onSetMetric}
           {onSetQnormExp}
           {onSetOutlierSigma}

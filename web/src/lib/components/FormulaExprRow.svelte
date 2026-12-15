@@ -1,0 +1,296 @@
+<script lang="ts">
+  import { AlertTriangle, Eye, EyeOff, Trash2, X } from '@lucide/svelte';
+
+  import { clickOutside } from '../clickOutside';
+  import { formatScore, HIGHLIGHT_PALETTE } from '../metricScale';
+  import { buildOklchHueGradient, hexToOklchHue, highlightColorFromHue } from '../oklchColor';
+  import type { FormulaExpression } from '../types';
+  import Tooltip from '../ui/Tooltip.svelte';
+  import type { FormulaEvalResult } from '../wasm/exprClient';
+
+  interface Props {
+    expr: FormulaExpression;
+    index: number;
+    isLast: boolean;
+    isFocused: boolean;
+    evalResult: FormulaEvalResult | null;
+    onChangeExpression: (expression: string) => void;
+    onChangeLabel: (label: string) => void;
+    onChangeColor: (color: string, recordHistory?: boolean) => void;
+    onToggleVisible: () => void;
+    onRemove: () => void;
+    onAddAfter: () => void;
+    onFocusInput: (inputEl: HTMLInputElement) => void;
+  }
+
+  let {
+    expr,
+    index,
+    isLast,
+    isFocused,
+    evalResult,
+    onChangeExpression,
+    onChangeLabel,
+    onChangeColor,
+    onToggleVisible,
+    onRemove,
+    onAddAfter,
+    onFocusInput,
+  }: Props = $props();
+
+  const oklchHueGradient = buildOklchHueGradient();
+
+  let colorPickerOpen = $state(false);
+  let exprInputEl: HTMLInputElement | undefined = $state();
+
+  const currentHue = $derived(Math.round(hexToOklchHue(expr.color)));
+  const hasError = $derived(evalResult !== null && !evalResult.ok);
+  const evalSuccess = $derived(evalResult !== null && evalResult.ok ? evalResult : null);
+  const evalError = $derived(evalResult !== null && !evalResult.ok ? evalResult.error : null);
+
+  export function focusInput(): void {
+    exprInputEl?.focus();
+  }
+
+  function handleHueInput(event: Event): void {
+    const hue = Number((event.currentTarget as HTMLInputElement).value);
+    if (!Number.isFinite(hue)) {
+      return;
+    }
+
+    onChangeColor(highlightColorFromHue(hue), false);
+  }
+
+  function handleHueChange(event: Event): void {
+    const hue = Number((event.currentTarget as HTMLInputElement).value);
+    if (!Number.isFinite(hue)) {
+      return;
+    }
+
+    onChangeColor(highlightColorFromHue(hue), true);
+  }
+
+  function handleExprKeydown(event: KeyboardEvent): void {
+    if (event.key === 'Enter' && isLast) {
+      event.preventDefault();
+      onAddAfter();
+    }
+  }
+</script>
+
+<div
+  data-formula-row={expr.id}
+  data-formula-row-focused={isFocused ? 'true' : 'false'}
+  class="flex rounded-md border transition-colors {hasError
+    ? 'border-danger/60 bg-page/80'
+    : isFocused
+      ? 'border-accent/60 bg-page/90'
+      : 'border-rule bg-page/65 hover:border-rule-strong'}"
+>
+  <div class="flex w-9 shrink-0 flex-col items-center justify-between gap-1.5 border-r border-rule bg-page/70 py-2">
+    <span class="font-mono text-[10px] text-hint select-none">{index + 1}</span>
+
+    <div class="relative" use:clickOutside={{ enabled: colorPickerOpen, onClose: () => (colorPickerOpen = false) }}>
+      <Tooltip text="Expression color" side="right">
+        <button
+          type="button"
+          data-formula-color-trigger={expr.id}
+          aria-label="Choose color for expression {index + 1}"
+          aria-expanded={colorPickerOpen}
+          onclick={() => (colorPickerOpen = !colorPickerOpen)}
+          class="size-4 rounded-full border transition-transform hover:scale-110 {colorPickerOpen
+            ? 'border-white ring-2 ring-accent/70'
+            : 'border-white/30'} {expr.visible ? '' : 'opacity-40'}"
+          style:background-color={expr.color}
+        ></button>
+      </Tooltip>
+
+      {#if colorPickerOpen}
+        <div
+          data-formula-color-picker={expr.id}
+          class="absolute top-0 left-full z-40 ml-2 w-60 rounded-lg border border-rule-strong bg-raised p-2.5 text-xs shadow-xl"
+        >
+          <div class="mb-2 flex items-center justify-between text-[11px] font-medium text-muted">
+            <span>Series Color</span>
+            <button
+              type="button"
+              aria-label="Close color picker"
+              onclick={() => (colorPickerOpen = false)}
+              class="text-hint hover:text-fg"
+            >
+              <X size={12} aria-hidden="true" />
+            </button>
+          </div>
+
+          <div class="mb-2 flex items-center gap-2">
+            <input
+              type="range"
+              data-formula-hue-slider={expr.id}
+              aria-label="Expression OKLCH hue"
+              min={0}
+              max={360}
+              step={1}
+              value={currentHue}
+              oninput={handleHueInput}
+              onchange={handleHueChange}
+              class="oklch-hue-slider h-2.5 min-w-0 flex-1 cursor-pointer appearance-none rounded-full border border-white/15"
+              style:background={oklchHueGradient}
+              style:--thumb-color={expr.color}
+            />
+            <span class="w-8 shrink-0 text-right font-mono text-[10px] text-muted">{currentHue}°</span>
+          </div>
+
+          <div role="group" aria-label="Color presets" class="flex flex-wrap items-center gap-1.5">
+            {#each HIGHLIGHT_PALETTE as preset (preset.hex)}
+              {@const selected = expr.color.toLowerCase() === preset.hex.toLowerCase()}
+              <Tooltip text={preset.name} side="top">
+                <button
+                  type="button"
+                  data-formula-color-preset={preset.name.toLowerCase()}
+                  aria-label="Set color {preset.name}"
+                  aria-pressed={selected}
+                  onclick={() => onChangeColor(preset.hex, true)}
+                  class="size-4 rounded-full border transition-transform hover:scale-110 {selected
+                    ? 'border-white ring-1 ring-white/70'
+                    : 'border-black/40 opacity-85 hover:opacity-100'}"
+                  style:background-color={preset.hex}
+                ></button>
+              </Tooltip>
+            {/each}
+          </div>
+        </div>
+      {/if}
+    </div>
+
+    <Tooltip text={expr.visible ? 'Hide series' : 'Show series'} side="right">
+      <button
+        type="button"
+        data-formula-visibility={expr.id}
+        aria-label={expr.visible ? `Hide expression ${index + 1}` : `Show expression ${index + 1}`}
+        aria-pressed={expr.visible}
+        onclick={onToggleVisible}
+        class="inline-flex size-5 items-center justify-center rounded transition-colors {expr.visible
+          ? 'text-muted hover:bg-white/[0.06] hover:text-fg'
+          : 'text-hint/60 hover:bg-white/[0.06] hover:text-muted'}"
+      >
+        {#if expr.visible}
+          <Eye size={12} aria-hidden="true" />
+        {:else}
+          <EyeOff size={12} aria-hidden="true" />
+        {/if}
+      </button>
+    </Tooltip>
+  </div>
+
+  <div class="flex min-w-0 flex-1 flex-col gap-1.5 p-2">
+    <div class="flex items-center gap-1.5">
+      <input
+        type="text"
+        data-formula-label-input={expr.id}
+        aria-label="Label for expression {index + 1}"
+        placeholder="f{index + 1}"
+        value={expr.label}
+        oninput={(event) => onChangeLabel((event.currentTarget as HTMLInputElement).value)}
+        class="h-5 min-w-0 flex-1 rounded border border-transparent bg-transparent px-1 text-[11px] font-medium text-muted placeholder:text-hint/70 hover:border-rule focus:border-accent focus:bg-well focus:text-fg focus:outline-none"
+      />
+
+      <Tooltip text="Remove expression" side="top">
+        <button
+          type="button"
+          data-formula-delete={expr.id}
+          aria-label="Remove expression {index + 1}"
+          onclick={onRemove}
+          class="inline-flex size-5 shrink-0 items-center justify-center rounded text-hint transition-colors hover:bg-white/[0.06] hover:text-danger"
+        >
+          <Trash2 size={12} aria-hidden="true" />
+        </button>
+      </Tooltip>
+    </div>
+
+    <input
+      bind:this={exprInputEl}
+      type="text"
+      spellcheck="false"
+      autocomplete="off"
+      data-formula-input={expr.id}
+      aria-label="Formula expression {index + 1}"
+      placeholder="e.g. max(norm3, qnorm * 0.85)"
+      value={expr.expression}
+      onfocus={(event) => onFocusInput(event.currentTarget as HTMLInputElement)}
+      oninput={(event) => onChangeExpression((event.currentTarget as HTMLInputElement).value)}
+      onkeydown={handleExprKeydown}
+      class="h-7 w-full rounded border bg-well px-2 font-mono text-xs text-fg placeholder:text-hint/70 focus:outline-none {hasError
+        ? 'border-danger/70 focus:border-danger'
+        : 'border-rule-strong focus:border-accent'}"
+    />
+
+    {#if evalError !== null}
+      <p data-formula-error={expr.id} class="m-0 font-mono text-[10px] leading-snug text-danger">
+        col {evalError.start + 1}: {evalError.message}
+      </p>
+    {:else if evalSuccess !== null}
+      <div class="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 font-data text-[10px] text-muted">
+        {#if evalSuccess.stats.finiteCount > 0}
+          <span data-formula-stats={expr.id} class="inline-flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+            <span>
+              <span class="text-hint">mean</span>
+              <span class="text-fg">{formatScore(evalSuccess.stats.mean, 'butteraugli')}</span>
+            </span>
+            <span>
+              <span class="text-fg">{formatScore(evalSuccess.stats.min, 'butteraugli')}</span>
+              <span class="mx-0.5 font-sans text-[9px] text-hint uppercase">to</span>
+              <span class="text-fg">{formatScore(evalSuccess.stats.max, 'butteraugli')}</span>
+            </span>
+            <span>
+              <span class="text-hint">p95</span>
+              <span class="text-fg">{formatScore(evalSuccess.stats.p95, 'butteraugli')}</span>
+            </span>
+          </span>
+        {:else if evalSuccess.stats.frameCount === 0}
+          <span class="text-hint">No frames loaded</span>
+        {:else}
+          <span class="text-warn">All frames NaN</span>
+        {/if}
+
+        {#if evalSuccess.warning !== null || evalSuccess.stats.missingCount > 0}
+          <span
+            data-formula-warning={expr.id}
+            class="inline-flex items-center gap-1 rounded border border-warn/40 bg-warn/10 px-1.5 py-0.5 font-sans text-[10px] text-warn"
+          >
+            <AlertTriangle size={10} aria-hidden="true" class="shrink-0" />
+            {#if evalSuccess.warning !== null}
+              <span>{evalSuccess.warning}</span>
+            {/if}
+            {#if evalSuccess.stats.missingCount > 0}
+              <span class="font-mono">{evalSuccess.stats.missingCount} NaN</span>
+            {/if}
+          </span>
+        {/if}
+      </div>
+    {/if}
+  </div>
+</div>
+
+<style>
+  .oklch-hue-slider::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    appearance: none;
+    width: 12px;
+    height: 12px;
+    border-radius: 9999px;
+    background: var(--thumb-color, #fbbf24);
+    border: 2px solid #ffffff;
+    box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.45);
+    cursor: pointer;
+  }
+
+  .oklch-hue-slider::-moz-range-thumb {
+    width: 12px;
+    height: 12px;
+    border-radius: 9999px;
+    background: var(--thumb-color, #fbbf24);
+    border: 2px solid #ffffff;
+    box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.45);
+    cursor: pointer;
+  }
+</style>

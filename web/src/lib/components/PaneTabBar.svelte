@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { BarChart3, Check, Copy, GripVertical, LineChart, Pencil, Plus, X } from '@lucide/svelte';
+  import { BarChart3, Check, Copy, GripVertical, LineChart, Pencil, Plus, SquareFunction, X } from '@lucide/svelte';
   import type { Snippet } from 'svelte';
 
   import { clickOutside } from '../clickOutside';
@@ -24,6 +24,7 @@
     onSelectTab: (tabId: string) => void;
     onOpenGraphTab: (datasetId: string) => void;
     onOpenAnalyticsTab: (datasetId: string) => void;
+    onOpenFormulaTab?: () => void;
     onRenameTab: (tabId: string, title: string) => void;
     onDuplicateTab: (tabId: string) => void;
     onCloseTab: (tabId: string) => void;
@@ -42,6 +43,7 @@
     onSelectTab,
     onOpenGraphTab,
     onOpenAnalyticsTab,
+    onOpenFormulaTab,
     onRenameTab,
     onDuplicateTab,
     onCloseTab,
@@ -312,6 +314,11 @@
     onOpenAnalyticsTab(datasetId);
     addMenuOpen = false;
   }
+
+  function handleOpenFormula(): void {
+    onOpenFormulaTab?.();
+    addMenuOpen = false;
+  }
 </script>
 
 <div
@@ -396,6 +403,8 @@
           >
             {#if tab.kind === 'graph'}
               <LineChart size={12} class="shrink-0 text-muted" aria-hidden="true" data-tab-icon="graph" />
+            {:else if tab.kind === 'formula'}
+              <SquareFunction size={12} class="shrink-0 text-accent" aria-hidden="true" data-tab-icon="formula" />
             {:else}
               <BarChart3 size={12} class="shrink-0 text-muted" aria-hidden="true" data-tab-icon="analytics" />
             {/if}
@@ -469,6 +478,18 @@
               <X size={12} aria-hidden="true" />
             </button>
           </div>
+
+          {#if onOpenFormulaTab}
+            <button
+              type="button"
+              data-add-formula-tab
+              onclick={handleOpenFormula}
+              class="mb-2 flex w-full items-center gap-2 rounded-md border border-accent/40 bg-accent-soft px-2.5 py-1.5 text-left text-[11px] font-medium text-accent transition-colors hover:border-accent/70 hover:bg-accent/20"
+            >
+              <SquareFunction size={13} aria-hidden="true" class="shrink-0" />
+              <span>New Formula Graph</span>
+            </button>
+          {/if}
 
           {#if datasets.length === 0}
             <p class="m-0 py-2 text-center text-hint">No datasets loaded.</p>

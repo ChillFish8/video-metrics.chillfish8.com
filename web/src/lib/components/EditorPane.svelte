@@ -1,5 +1,15 @@
 <script lang="ts">
-  import { BarChart3, Copy, Download, Info, Layers, LineChart, SlidersHorizontal, X } from '@lucide/svelte';
+  import {
+    BarChart3,
+    Copy,
+    Download,
+    Info,
+    Layers,
+    LineChart,
+    SlidersHorizontal,
+    SquareFunction,
+    X,
+  } from '@lucide/svelte';
 
   import { clickOutside } from '../clickOutside';
   import { getDatasetColorFamily } from '../echarts';
@@ -18,6 +28,8 @@
   import type {
     DropZoneDirection,
     EditorPaneState,
+    FormulaExpression,
+    FormulaTab,
     GraphTab,
     MetricKind,
     OutlierDisplayMode,
@@ -27,6 +39,7 @@
   import Badge from '../ui/Badge.svelte';
   import Tooltip from '../ui/Tooltip.svelte';
   import AnalyticsTabView from './AnalyticsTabView.svelte';
+  import FormulaTabView from './FormulaTabView.svelte';
   import GraphTabView from './GraphTabView.svelte';
   import PaneTabBar from './PaneTabBar.svelte';
 
@@ -86,6 +99,7 @@
     onOpenGraphTab: (datasetId: string, split?: boolean) => void;
     onFocusOrOpenGraphTab?: (datasetId: string, duplicate?: boolean) => void;
     onOpenAnalyticsTab: (datasetId: string, split?: boolean) => void;
+    onOpenFormulaTab?: (split?: boolean) => void;
     onRenameTab: (tabId: string, title: string) => void;
     onDuplicateTab: (tabId: string) => void;
     onCloseTab: (tabId: string) => void;
@@ -97,6 +111,18 @@
     onSplitPane?: (orientation: PaneOrientation) => void;
     onClosePane?: () => void;
     onUpdateGraphTab: (tabId: string, patch: Partial<Omit<GraphTab, 'id' | 'kind'>>) => void;
+    onUpdateFormulaTab?: (tabId: string, patch: Partial<Omit<FormulaTab, 'id' | 'kind'>>) => void;
+    onAddFormulaExpression?: (
+      tabId: string,
+      initial?: { expression?: string; label?: string },
+    ) => FormulaExpression | null;
+    onUpdateFormulaExpression?: (
+      tabId: string,
+      exprId: string,
+      patch: Partial<Omit<FormulaExpression, 'id'>>,
+      recordHistory?: boolean,
+    ) => void;
+    onRemoveFormulaExpression?: (tabId: string, exprId: string) => void;
     onSetMetric: (datasetId: string, metric: MetricKind) => void;
     onSetQnormExp?: (datasetId: string, qnormExp: number) => void;
     onSetOutlierSigma: (tabId: string, sigma: number) => void;
@@ -124,6 +150,7 @@
     onOpenGraphTab,
     onFocusOrOpenGraphTab,
     onOpenAnalyticsTab,
+    onOpenFormulaTab,
     onRenameTab,
     onDuplicateTab,
     onCloseTab,
@@ -133,6 +160,10 @@
     onDockTab,
     onDockPane,
     onUpdateGraphTab,
+    onUpdateFormulaTab,
+    onAddFormulaExpression,
+    onUpdateFormulaExpression,
+    onRemoveFormulaExpression,
     onSetMetric,
     onSetOutlierSigma,
     onSetDatasetOutlierSigma,
@@ -147,6 +178,7 @@
   let sectionEl: HTMLElement | undefined = $state();
   let bodyEl: HTMLDivElement | undefined = $state();
   let graphTabViewRef: GraphTabView | undefined = $state();
+  let formulaTabViewRef: FormulaTabView | undefined = $state();
   let dropZone = $state<DropZoneDirection | null>(null);
   let overlaysOpen = $state(false);
   let saveMenuOpen = $state(false);
@@ -159,6 +191,7 @@
 
   const activeTab = $derived(pane.tabs.find((tab) => tab.id === pane.activeTabId) ?? pane.tabs[0] ?? null);
   const activeGraphTab = $derived(activeTab?.kind === 'graph' ? activeTab : null);
+  const activeFormulaTab = $derived(activeTab?.kind === 'formula' ? activeTab : null);
 
   const activeGraphDatasets = $derived(
     activeGraphTab
@@ -292,13 +325,14 @@
 
   async function handleSavePng(): Promise<void> {
     saveMenuOpen = false;
-    if (!graphTabViewRef) {
+    const exporter = activeFormulaTab !== null ? formulaTabViewRef : graphTabViewRef;
+    if (!exporter) {
       return;
     }
 
     savingPng = true;
     try {
-      await graphTabViewRef.savePng();
+      await exporter.savePng();
     } finally {
       savingPng = false;
     }
@@ -306,13 +340,14 @@
 
   async function handleCopyPng(): Promise<void> {
     saveMenuOpen = false;
-    if (!graphTabViewRef) {
+    const exporter = activeFormulaTab !== null ? formulaTabViewRef : graphTabViewRef;
+    if (!exporter) {
       return;
     }
 
     copyingPng = true;
     try {
-      await graphTabViewRef.copyPng();
+      await exporter.copyPng();
     } finally {
       copyingPng = false;
     }
@@ -844,6 +879,60 @@
   {/if}
 {/snippet}
 
+{#snippet formulaTabActions()}
+  {#if activeFormulaTab !== null}
+    <div class="relative" use:clickOutside={{ enabled: saveMenuOpen, onClose: () => (saveMenuOpen = false) }}>
+      <button
+        type="button"
+        data-save-chart-trigger
+        aria-expanded={saveMenuOpen}
+        aria-haspopup="menu"
+        onclick={toggleSaveMenu}
+        class="inline-flex h-7 items-center gap-1.5 rounded-md border px-2 text-xs font-medium transition-colors {saveMenuOpen
+          ? 'border-rule-strong bg-raised text-fg'
+          : 'border-rule bg-panel text-muted hover:border-rule-strong hover:text-fg'}"
+      >
+        <Download size={12} aria-hidden="true" />
+        <span>Save</span>
+      </button>
+
+      {#if saveMenuOpen}
+        <div
+          role="menu"
+          data-save-chart-popover
+          class="absolute top-full right-0 z-30 mt-1.5 w-40 rounded-lg border border-rule-strong bg-raised p-1 text-xs shadow-xl"
+        >
+          <button
+            type="button"
+            role="menuitem"
+            data-save-png-action
+            aria-label="Save PNG"
+            disabled={savingPng}
+            onclick={handleSavePng}
+            class="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-fg transition-colors hover:bg-white/[0.06] disabled:opacity-50"
+          >
+            <Download size={12} aria-hidden="true" />
+            <span>Save PNG</span>
+          </button>
+
+          <button
+            type="button"
+            role="menuitem"
+            data-copy-png-action
+            aria-label="Copy PNG"
+            disabled={copyingPng}
+            onclick={handleCopyPng}
+            class="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-fg transition-colors hover:bg-white/[0.06] disabled:opacity-50"
+          >
+            <Copy size={12} aria-hidden="true" />
+            <span>Copy PNG</span>
+          </button>
+        </div>
+      {/if}
+    </div>
+  {/if}
+{/snippet}
+
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 <section
   bind:this={sectionEl}
@@ -868,10 +957,15 @@
     activeTabId={activeTab?.id ?? null}
     {datasets}
     {otherPanes}
-    rightActions={activeGraphTab !== null && activeGraphPrimaryDataset !== null ? graphTabActions : undefined}
+    rightActions={activeGraphTab !== null && activeGraphPrimaryDataset !== null
+      ? graphTabActions
+      : activeFormulaTab !== null
+        ? formulaTabActions
+        : undefined}
     {onSelectTab}
     onOpenGraphTab={(datasetId) => onOpenGraphTab(datasetId, false)}
     onOpenAnalyticsTab={(datasetId) => onOpenAnalyticsTab(datasetId, false)}
+    onOpenFormulaTab={onOpenFormulaTab ? () => onOpenFormulaTab(false) : undefined}
     {onRenameTab}
     {onDuplicateTab}
     {onCloseTab}
@@ -924,13 +1018,44 @@
             }
           }}
         />
+      {:else if activeTab?.kind === 'formula'}
+        <FormulaTabView
+          bind:this={formulaTabViewRef}
+          tab={activeTab}
+          {datasets}
+          {frameCount}
+          {frameOffset}
+          {windowStart}
+          {windowEnd}
+          {fps}
+          wheelZoomEnabled={isActivePane}
+          onRequestFocus={handlePaneFocus}
+          onUpdateTab={(patch) => onUpdateFormulaTab?.(activeTab.id, patch)}
+          onAddExpression={(initial) => onAddFormulaExpression?.(activeTab.id, initial) ?? null}
+          onUpdateExpression={(exprId, patch, recordHistory) =>
+            onUpdateFormulaExpression?.(activeTab.id, exprId, patch, recordHistory)}
+          onRemoveExpression={(exprId) => onRemoveFormulaExpression?.(activeTab.id, exprId)}
+          {onWindowChange}
+        />
       {:else}
         <div
           data-empty-pane-launcher
           class="flex flex-1 flex-col items-center justify-center gap-3 px-6 py-12 text-center"
         >
           <p class="m-0 text-sm font-medium text-fg">No tabs open in this pane</p>
-          <p class="m-0 max-w-sm text-xs text-muted">Open a graph or analytics tab for any loaded dataset.</p>
+          <p class="m-0 max-w-sm text-xs text-muted">Open a graph, formula, or analytics tab for any loaded dataset.</p>
+
+          {#if onOpenFormulaTab}
+            <button
+              type="button"
+              data-empty-open-formula
+              onclick={() => onOpenFormulaTab(false)}
+              class="inline-flex h-7 items-center gap-1.5 rounded-md border border-accent/50 bg-accent-soft px-3 text-xs font-medium text-accent transition-colors hover:border-accent/80 hover:bg-accent/20"
+            >
+              <SquareFunction size={13} aria-hidden="true" />
+              <span>New Formula Graph</span>
+            </button>
+          {/if}
 
           {#if datasets.length > 0}
             <div class="mt-2 flex w-full max-w-md flex-col gap-1.5">

@@ -1,5 +1,16 @@
 <script lang="ts">
-  import { Check, ChevronDown, Columns2, LayoutGrid, Plus, RotateCcw, Rows2, Square, X } from '@lucide/svelte';
+  import {
+    Check,
+    ChevronDown,
+    Columns2,
+    LayoutGrid,
+    Plus,
+    RotateCcw,
+    Rows2,
+    Square,
+    SquareFunction,
+    X,
+  } from '@lucide/svelte';
   import type { Snippet } from 'svelte';
 
   import { clickOutside } from '../clickOutside';
@@ -28,6 +39,7 @@
     isUniformHorizontal = false,
     isUniformVertical = false,
     onAddFiles,
+    onOpenFormulaTab,
     onFpsChange,
     onLayoutSingle,
     onLayoutHorizontal,
@@ -48,6 +60,7 @@
     isUniformHorizontal?: boolean;
     isUniformVertical?: boolean;
     onAddFiles?: (files: FileList | File[]) => void;
+    onOpenFormulaTab?: () => void;
     onFpsChange?: (fps: number | null) => void;
     onLayoutSingle?: () => void;
     onLayoutHorizontal?: () => void;
@@ -173,6 +186,12 @@
       />
 
       <Button variant="outline" size="sm" icon={Plus} onclick={openFilePicker}>Add JSON</Button>
+
+      {#if onOpenFormulaTab}
+        <Button variant="outline" size="sm" icon={SquareFunction} data-header-add-formula onclick={onOpenFormulaTab}>
+          Formula
+        </Button>
+      {/if}
 
       <div
         data-header-layout-controls

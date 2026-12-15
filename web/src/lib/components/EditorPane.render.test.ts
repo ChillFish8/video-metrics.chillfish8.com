@@ -1173,4 +1173,89 @@ describe('EditorPane', () => {
     flushSync();
     expect(tabBar.querySelector('[data-dataset-overlays-popover]')).toBeNull();
   });
+
+  it('opens Formula Graph tabs from the + menu and empty pane launcher, and renders FormulaTabView with Save PNG actions', async () => {
+    const butteraugli = makeButteraugliDataset('ds-b', 'butter.json', '#a78bfa');
+    const onOpenFormulaTab = vi.fn();
+
+    const emptyPane: EditorPaneState = {
+      id: 'pane-empty-formula',
+      tabs: [],
+      activeTabId: null,
+    };
+
+    const emptyContainer = render(
+      EditorPane,
+      makeEditorPaneProps({
+        pane: emptyPane,
+        datasets: [butteraugli],
+        onOpenFormulaTab,
+      }),
+    );
+
+    emptyContainer.querySelector<HTMLButtonElement>('[data-empty-open-formula]')?.click();
+    expect(onOpenFormulaTab).toHaveBeenCalledTimes(1);
+
+    emptyContainer.querySelector<HTMLButtonElement>('[data-add-tab-trigger]')?.click();
+    flushSync();
+    emptyContainer.querySelector<HTMLButtonElement>('[data-add-formula-tab]')?.click();
+    flushSync();
+    expect(onOpenFormulaTab).toHaveBeenCalledTimes(2);
+    expect(emptyContainer.querySelector('[data-add-tab-popover]')).toBeNull();
+
+    const formulaPane: EditorPaneState = {
+      id: 'pane-formula',
+      tabs: [
+        {
+          id: 'tab-formula-1',
+          kind: 'formula',
+          title: 'Score Formula',
+          invertY: false,
+          expressions: [
+            {
+              id: 'expr-1',
+              expression: 'max(norm3, qnorm * 0.85)',
+              label: 'av1ate',
+              color: '#a78bfa',
+              visible: true,
+            },
+          ],
+        },
+      ],
+      activeTabId: 'tab-formula-1',
+    };
+
+    const container = render(
+      EditorPane,
+      makeEditorPaneProps({
+        pane: formulaPane,
+        datasets: [butteraugli],
+        onOpenFormulaTab,
+        onUpdateFormulaTab: vi.fn(),
+        onAddFormulaExpression: vi.fn(() => null),
+        onUpdateFormulaExpression: vi.fn(),
+        onRemoveFormulaExpression: vi.fn(),
+      }),
+    );
+
+    expect(container.querySelector('[data-tab-icon="formula"]')).not.toBeNull();
+    expect(container.querySelector('[data-formula-tab-view="tab-formula-1"]')).not.toBeNull();
+
+    const tabBar = container.querySelector('[data-pane-tab-bar="pane-formula"]')!;
+    const saveBtn = tabBar.querySelector<HTMLButtonElement>('[data-save-chart-trigger]')!;
+    expect(saveBtn).not.toBeNull();
+
+    saveBtn.click();
+    flushSync();
+    expect(tabBar.querySelector('[data-save-chart-popover]')).not.toBeNull();
+    tabBar.querySelector<HTMLButtonElement>('[data-save-png-action]')?.click();
+    await Promise.resolve();
+    expect(exportMocks.downloadChartCardPng).toHaveBeenCalledTimes(1);
+
+    saveBtn.click();
+    flushSync();
+    tabBar.querySelector<HTMLButtonElement>('[data-copy-png-action]')?.click();
+    await Promise.resolve();
+    expect(exportMocks.copyChartCardToClipboard).toHaveBeenCalledTimes(1);
+  });
 });

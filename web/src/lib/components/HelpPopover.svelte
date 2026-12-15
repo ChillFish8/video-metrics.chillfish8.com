@@ -115,6 +115,13 @@
               <kbd class={KBD_CLASS}>Ctrl</kbd> + <kbd class={KBD_CLASS}>Y</kbd>) redoes layout, zoom, and highlight
               edits.
             </li>
+            <li>
+              Click <strong class="text-fg">Formula</strong> in the header or <strong class="text-fg">+</strong> in a
+              pane to plot custom expressions using <code class="font-mono text-fg">d1</code>,
+              <code class="font-mono text-fg">norm3</code>, <code class="font-mono text-fg">qnorm</code>,
+              <code class="font-mono text-fg">max</code>, <code class="font-mono text-fg">frame</code>, or
+              <code class="font-mono text-fg">t</code>.
+            </li>
           </ul>
         </section>
 
