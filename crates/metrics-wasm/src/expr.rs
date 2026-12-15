@@ -1,4 +1,8 @@
+mod stats;
+
 use std::collections::HashMap;
+
+use self::stats::{compute_formula_stats, empty_formula_stats, reduce_aggregate, rescale_series};
 
 pub const MAX_EXPR_LEN: usize = 4096;
 pub const MAX_EXPR_DEPTH: usize = 64;
@@ -132,6 +136,8 @@ enum Expr {
     Binary(BinaryOp, Box<Expr>, Box<Expr>),
     UnaryFn(UnaryMathFn, Box<Expr>),
     Clamp(Box<Expr>, Box<Expr>, Box<Expr>),
+    RescaleAuto(Box<Expr>),
+    RescaleBounds(Box<Expr>, Box<Expr>, Box<Expr>),
     If {
         lhs: Box<Expr>,
         cmp: CmpOp,
@@ -149,10 +155,12 @@ enum Op {
     PushLocalIndex,
     PushTime,
     PushSeries(u16),
+    PushAux(u16),
     Neg,
     Binary(BinaryOp),
     UnaryFn(UnaryMathFn),
     Clamp,
+    RescaleBounds,
     BranchCmp { cmp: CmpOp, else_pc: u32, end_pc: u32 },
     Jump(u32),
 }
@@ -217,9 +225,10 @@ impl CompiledFormula {
 
         let mut warning: Option<String> = None;
         let mut ops = Vec::new();
-        compile_expr_to_ops(&self.ast, &ctx, &mut warning, &mut ops);
+        let mut aux_series: Vec<Vec<f64>> = Vec::new();
+        compile_expr_to_ops(&self.ast, &ctx, &mut aux_series, &mut warning, &mut ops);
 
-        let values = execute_program(&ops, &ctx, &mut warning);
+        let values = execute_program(&ops, &ctx, &aux_series, &mut warning);
         let stats = compute_formula_stats(&values);
 
         Ok(FormulaEvalOutput {
@@ -671,6 +680,29 @@ impl<'a> Parser<'a> {
                 let value = Box::new(args.remove(0));
                 Ok(Expr::Clamp(value, lo, hi))
             },
+            "rescale" => match args.len() {
+                1 => {
+                    self.aggregate_count += 1;
+                    if self.aggregate_count > MAX_AGGREGATES {
+                        let message =
+                            format!("expression exceeds maximum of {MAX_AGGREGATES} aggregate calls");
+                        return Err(formula_err(message, name_start, call_end));
+                    }
+                    self.alloc_node(name_start, call_end)?;
+                    Ok(Expr::RescaleAuto(Box::new(args.remove(0))))
+                },
+                3 => {
+                    self.alloc_node(name_start, call_end)?;
+                    let hi = Box::new(args.remove(2));
+                    let lo = Box::new(args.remove(1));
+                    let value = Box::new(args.remove(0));
+                    Ok(Expr::RescaleBounds(value, lo, hi))
+                },
+                actual => {
+                    let message = format!("function 'rescale' expects 1 or 3 arguments, got {actual}");
+                    Err(formula_err(message, name_start, name_end))
+                },
+            },
             _ => Err(formula_err(
                 format!("unknown function '{name}'"),
                 name_start,
@@ -826,7 +858,13 @@ struct EvalContext<'a> {
     series: &'a [&'a [f64]],
 }
 
-fn compile_expr_to_ops(expr: &Expr, ctx: &EvalContext<'_>, warning: &mut Option<String>, ops: &mut Vec<Op>) {
+fn compile_expr_to_ops(
+    expr: &Expr,
+    ctx: &EvalContext<'_>,
+    aux_series: &mut Vec<Vec<f64>>,
+    warning: &mut Option<String>,
+    ops: &mut Vec<Op>,
+) {
     match expr {
         Expr::Number(value) => ops.push(Op::PushConst(*value)),
         Expr::Frame => ops.push(Op::PushFrame),
@@ -834,23 +872,38 @@ fn compile_expr_to_ops(expr: &Expr, ctx: &EvalContext<'_>, warning: &mut Option<
         Expr::Time => ops.push(Op::PushTime),
         Expr::Series(slot) => ops.push(Op::PushSeries(*slot)),
         Expr::Neg(inner) => {
-            compile_expr_to_ops(inner, ctx, warning, ops);
+            compile_expr_to_ops(inner, ctx, aux_series, warning, ops);
             ops.push(Op::Neg);
         },
         Expr::Binary(op, lhs, rhs) => {
-            compile_expr_to_ops(lhs, ctx, warning, ops);
-            compile_expr_to_ops(rhs, ctx, warning, ops);
+            compile_expr_to_ops(lhs, ctx, aux_series, warning, ops);
+            compile_expr_to_ops(rhs, ctx, aux_series, warning, ops);
             ops.push(Op::Binary(*op));
         },
         Expr::UnaryFn(func, arg) => {
-            compile_expr_to_ops(arg, ctx, warning, ops);
+            compile_expr_to_ops(arg, ctx, aux_series, warning, ops);
             ops.push(Op::UnaryFn(*func));
         },
         Expr::Clamp(value, lo, hi) => {
-            compile_expr_to_ops(value, ctx, warning, ops);
-            compile_expr_to_ops(lo, ctx, warning, ops);
-            compile_expr_to_ops(hi, ctx, warning, ops);
+            compile_expr_to_ops(value, ctx, aux_series, warning, ops);
+            compile_expr_to_ops(lo, ctx, aux_series, warning, ops);
+            compile_expr_to_ops(hi, ctx, aux_series, warning, ops);
             ops.push(Op::Clamp);
+        },
+        Expr::RescaleAuto(inner) => {
+            let mut sub_ops = Vec::new();
+            compile_expr_to_ops(inner, ctx, aux_series, warning, &mut sub_ops);
+            let sub_values = execute_program(&sub_ops, ctx, aux_series, warning);
+            let rescaled = rescale_series(&sub_values);
+            let aux_slot = aux_series.len() as u16;
+            aux_series.push(rescaled);
+            ops.push(Op::PushAux(aux_slot));
+        },
+        Expr::RescaleBounds(value, lo, hi) => {
+            compile_expr_to_ops(value, ctx, aux_series, warning, ops);
+            compile_expr_to_ops(lo, ctx, aux_series, warning, ops);
+            compile_expr_to_ops(hi, ctx, aux_series, warning, ops);
+            ops.push(Op::RescaleBounds);
         },
         Expr::If {
             lhs,
@@ -859,19 +912,19 @@ fn compile_expr_to_ops(expr: &Expr, ctx: &EvalContext<'_>, warning: &mut Option<
             then_expr,
             else_expr,
         } => {
-            compile_expr_to_ops(lhs, ctx, warning, ops);
-            compile_expr_to_ops(rhs, ctx, warning, ops);
+            compile_expr_to_ops(lhs, ctx, aux_series, warning, ops);
+            compile_expr_to_ops(rhs, ctx, aux_series, warning, ops);
             let branch_idx = ops.len();
             ops.push(Op::BranchCmp {
                 cmp: *cmp,
                 else_pc: 0,
                 end_pc: 0,
             });
-            compile_expr_to_ops(then_expr, ctx, warning, ops);
+            compile_expr_to_ops(then_expr, ctx, aux_series, warning, ops);
             let jump_idx = ops.len();
             ops.push(Op::Jump(0));
             let else_pc = ops.len() as u32;
-            compile_expr_to_ops(else_expr, ctx, warning, ops);
+            compile_expr_to_ops(else_expr, ctx, aux_series, warning, ops);
             let end_pc = ops.len() as u32;
             ops[branch_idx] = Op::BranchCmp {
                 cmp: *cmp,
@@ -882,8 +935,8 @@ fn compile_expr_to_ops(expr: &Expr, ctx: &EvalContext<'_>, warning: &mut Option<
         },
         Expr::Aggregate(kind, inner) => {
             let mut sub_ops = Vec::new();
-            compile_expr_to_ops(inner, ctx, warning, &mut sub_ops);
-            let sub_values = execute_program(&sub_ops, ctx, warning);
+            compile_expr_to_ops(inner, ctx, aux_series, warning, &mut sub_ops);
+            let sub_values = execute_program(&sub_ops, ctx, aux_series, warning);
             let scalar = reduce_aggregate(*kind, &sub_values);
             ops.push(Op::PushConst(scalar));
         },
@@ -900,7 +953,12 @@ fn pop_f64(stack: &mut Vec<f64>) -> f64 {
     stack.pop().unwrap_or(f64::NAN)
 }
 
-fn execute_program(ops: &[Op], ctx: &EvalContext<'_>, warning: &mut Option<String>) -> Vec<f64> {
+fn execute_program(
+    ops: &[Op],
+    ctx: &EvalContext<'_>,
+    aux_series: &[Vec<f64>],
+    warning: &mut Option<String>,
+) -> Vec<f64> {
     let mut output = vec![f64::NAN; ctx.frame_count];
     let mut stack = Vec::with_capacity(32);
 
@@ -915,6 +973,7 @@ fn execute_program(ops: &[Op], ctx: &EvalContext<'_>, warning: &mut Option<Strin
                 Op::PushLocalIndex => stack.push(frame_idx as f64),
                 Op::PushTime => stack.push((ctx.frame_offset + frame_idx) as f64 / ctx.fps),
                 Op::PushSeries(slot) => stack.push(ctx.series[usize::from(slot)][frame_idx]),
+                Op::PushAux(slot) => stack.push(aux_series[usize::from(slot)][frame_idx]),
                 Op::Neg => {
                     let val = pop_f64(&mut stack);
                     stack.push(-val);
@@ -943,6 +1002,25 @@ fn execute_program(ops: &[Op], ctx: &EvalContext<'_>, warning: &mut Option<Strin
                         stack.push(f64::NAN);
                     } else {
                         stack.push(val.clamp(lo, hi));
+                    }
+                },
+                Op::RescaleBounds => {
+                    let hi = pop_f64(&mut stack);
+                    let lo = pop_f64(&mut stack);
+                    let val = pop_f64(&mut stack);
+                    let span = hi - lo;
+                    if !lo.is_finite() || !hi.is_finite() {
+                        record_warning(warning, "rescale() bounds must be finite");
+                        stack.push(f64::NAN);
+                    } else if !span.is_finite() || span.abs() <= 1e-12 {
+                        record_warning(warning, "rescale() bounds must not be equal");
+                        stack.push(f64::NAN);
+                    } else if !val.is_finite() {
+                        stack.push(f64::NAN);
+                    } else {
+                        let scaled = ((val - lo) / span).clamp(0.0, 1.0);
+                        let normalized = if scaled == 0.0 { 0.0 } else { scaled };
+                        stack.push(normalized);
                     }
                 },
                 Op::BranchCmp { cmp, else_pc, end_pc } => {
@@ -1072,109 +1150,4 @@ fn eval_unary_fn(func: UnaryMathFn, val: f64, warning: &mut Option<String>) -> f
             }
         },
     }
-}
-
-fn reduce_aggregate(kind: AggregateKind, values: &[f64]) -> f64 {
-    let mut finite: Vec<f64> = values.iter().copied().filter(|val| val.is_finite()).collect();
-    if finite.is_empty() {
-        return f64::NAN;
-    }
-
-    match kind {
-        AggregateKind::Mean => finite.iter().sum::<f64>() / finite.len() as f64,
-        AggregateKind::Std => {
-            let mean = finite.iter().sum::<f64>() / finite.len() as f64;
-            population_std(&finite, mean)
-        },
-        AggregateKind::MinAll => finite.iter().copied().reduce(f64::min).unwrap_or(f64::NAN),
-        AggregateKind::MaxAll => finite.iter().copied().reduce(f64::max).unwrap_or(f64::NAN),
-        AggregateKind::Median
-        | AggregateKind::P1
-        | AggregateKind::P5
-        | AggregateKind::P95
-        | AggregateKind::P99 => {
-            finite.sort_unstable_by(f64::total_cmp);
-            let q = match kind {
-                AggregateKind::P1 => 0.01,
-                AggregateKind::P5 => 0.05,
-                AggregateKind::Median => 0.50,
-                AggregateKind::P95 => 0.95,
-                _ => 0.99,
-            };
-            nearest_rank_percentile(&finite, q)
-        },
-    }
-}
-
-fn compute_formula_stats(values: &[f64]) -> FormulaStats {
-    let frame_count = values.len();
-    let mut finite: Vec<f64> = values.iter().copied().filter(|val| val.is_finite()).collect();
-    let finite_count = finite.len();
-    let missing_count = frame_count - finite_count;
-
-    if finite_count == 0 {
-        return empty_formula_stats(frame_count);
-    }
-
-    finite.sort_unstable_by(f64::total_cmp);
-
-    let mean = finite.iter().sum::<f64>() / finite_count as f64;
-    let std = population_std(&finite, mean);
-    let min = finite[0];
-    let max = finite[finite_count - 1];
-    let p1 = nearest_rank_percentile(&finite, 0.01);
-    let p5 = nearest_rank_percentile(&finite, 0.05);
-    let median = nearest_rank_percentile(&finite, 0.50);
-    let p95 = nearest_rank_percentile(&finite, 0.95);
-
-    FormulaStats {
-        frame_count,
-        finite_count,
-        missing_count,
-        mean,
-        std,
-        min,
-        max,
-        p1,
-        p5,
-        median,
-        p95,
-    }
-}
-
-fn empty_formula_stats(frame_count: usize) -> FormulaStats {
-    FormulaStats {
-        frame_count,
-        finite_count: 0,
-        missing_count: frame_count,
-        mean: f64::NAN,
-        std: 0.0,
-        min: f64::NAN,
-        max: f64::NAN,
-        p1: f64::NAN,
-        p5: f64::NAN,
-        median: f64::NAN,
-        p95: f64::NAN,
-    }
-}
-
-fn nearest_rank_percentile(sorted: &[f64], percentile: f64) -> f64 {
-    let last_idx = sorted.len() - 1;
-    let index = ((last_idx as f64) * percentile).round() as usize;
-    sorted[index.min(last_idx)]
-}
-
-fn population_std(values: &[f64], mean: f64) -> f64 {
-    if values.len() < 2 {
-        return 0.0;
-    }
-
-    let variance_sum: f64 = values
-        .iter()
-        .map(|&val| {
-            let diff = val - mean;
-            diff * diff
-        })
-        .sum();
-    (variance_sum / values.len() as f64).sqrt()
 }

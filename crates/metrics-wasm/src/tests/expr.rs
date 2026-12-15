@@ -549,3 +549,107 @@ fn scale_34526_frames_evaluates_accurately() {
         assert!((out.values[idx] - expected).abs() < 1e-12);
     }
 }
+
+#[test]
+fn rescale_auto_normalizes_constant_nan_and_enforces_aggregate_cap() {
+    let vars = vec![var_series("x", 0)];
+
+    let varying = [10.0, 20.0, 30.0, 50.0];
+    let out = eval_ok("rescale(x)", 4, 0, None, &vars, &[&varying]);
+    assert!(out.warning.is_none());
+    assert!((out.values[0] - 0.0).abs() < 1e-12);
+    assert!((out.values[1] - 0.25).abs() < 1e-12);
+    assert!((out.values[2] - 0.5).abs() < 1e-12);
+    assert!((out.values[3] - 1.0).abs() < 1e-12);
+
+    let with_nan = [10.0, f64::NAN, 30.0, 50.0];
+    let nan_out = eval_ok("rescale(x)", 4, 0, None, &vars, &[&with_nan]);
+    assert!(nan_out.warning.is_none());
+    assert!((nan_out.values[0] - 0.0).abs() < 1e-12);
+    assert!(nan_out.values[1].is_nan());
+    assert!((nan_out.values[2] - 0.5).abs() < 1e-12);
+    assert!((nan_out.values[3] - 1.0).abs() < 1e-12);
+
+    let constant = [42.0, 42.0, f64::NAN, 42.0];
+    let const_out = eval_ok("rescale(x)", 4, 0, None, &vars, &[&constant]);
+    assert!(const_out.warning.is_none());
+    assert!((const_out.values[0] - 0.5).abs() < 1e-12);
+    assert!((const_out.values[1] - 0.5).abs() < 1e-12);
+    assert!(const_out.values[2].is_nan());
+    assert!((const_out.values[3] - 0.5).abs() < 1e-12);
+
+    let all_nan = [f64::NAN, f64::NAN];
+    let all_nan_out = eval_ok("rescale(x)", 2, 0, None, &vars, &[&all_nan]);
+    assert!(all_nan_out.warning.is_none());
+    assert!(all_nan_out.values.iter().all(|val| val.is_nan()));
+
+    let nested = eval_ok("rescale(rescale(x * 2 + 1))", 4, 0, None, &vars, &[&varying]);
+    assert!(nested.warning.is_none());
+    assert!((nested.values[0] - 0.0).abs() < 1e-12);
+    assert!((nested.values[3] - 1.0).abs() < 1e-12);
+
+    let ok_rescales = vec!["rescale(x)"; MAX_AGGREGATES].join(" + ");
+    assert!(compile_formula(&ok_rescales, &vars, None).is_ok());
+
+    let over_rescales = vec!["rescale(x)"; MAX_AGGREGATES + 1].join(" + ");
+    assert!(compile_formula(&over_rescales, &vars, None).is_err());
+
+    let mixed_over = format!("mean(x) + {}", vec!["rescale(x)"; MAX_AGGREGATES].join(" + "));
+    assert!(compile_formula(&mixed_over, &vars, None).is_err());
+}
+
+#[test]
+fn rescale_bounds_supports_ascending_inverted_clamping_warnings_and_arity_errors() {
+    let vars = vec![var_series("x", 0)];
+
+    let asc_vals = [-5.0, 0.0, 50.0, 100.0, 150.0, f64::NAN];
+    let asc = eval_ok("rescale(x, 0, 100)", 6, 0, None, &vars, &[&asc_vals]);
+    assert!(asc.warning.is_none());
+    assert_eq!(asc.values[0], 0.0);
+    assert_eq!(asc.values[1], 0.0);
+    assert!((asc.values[2] - 0.5).abs() < 1e-12);
+    assert_eq!(asc.values[3], 1.0);
+    assert_eq!(asc.values[4], 1.0);
+    assert!(asc.values[5].is_nan());
+
+    let inv_vals = [0.0, 2.5, 5.0, 10.0, -1.0];
+    let inv = eval_ok("rescale(x, 5, 0)", 5, 0, None, &vars, &[&inv_vals]);
+    assert!(inv.warning.is_none());
+    assert_eq!(inv.values[0], 1.0);
+    assert!((inv.values[1] - 0.5).abs() < 1e-12);
+    assert_eq!(inv.values[2], 0.0);
+    assert_eq!(inv.values[3], 0.0);
+    assert_eq!(inv.values[4], 1.0);
+
+    let eq_bounds = eval_ok("rescale(x, 5, 5)", 5, 0, None, &vars, &[&inv_vals]);
+    assert!(eq_bounds.values.iter().all(|val| val.is_nan()));
+    assert_eq!(
+        eq_bounds.warning.as_deref(),
+        Some("rescale() bounds must not be equal")
+    );
+
+    let nan_bound = [f64::NAN];
+    let non_finite_lo = eval_ok("rescale(1, x, 5)", 1, 0, None, &vars, &[&nan_bound]);
+    assert!(non_finite_lo.values[0].is_nan());
+    assert_eq!(
+        non_finite_lo.warning.as_deref(),
+        Some("rescale() bounds must be finite")
+    );
+
+    let inf_bound = [f64::INFINITY];
+    let non_finite_hi = eval_ok("rescale(1, 0, x)", 1, 0, None, &vars, &[&inf_bound]);
+    assert!(non_finite_hi.values[0].is_nan());
+    assert_eq!(
+        non_finite_hi.warning.as_deref(),
+        Some("rescale() bounds must be finite")
+    );
+
+    for invalid in ["rescale()", "rescale(x, 0)", "rescale(x, 0, 1, 2)"] {
+        let err = compile_formula(invalid, &vars, None).expect_err("invalid rescale arity must fail");
+        assert!(
+            err.message.contains("expects 1 or 3 arguments"),
+            "unexpected error for '{invalid}': {}",
+            err.message
+        );
+    }
+}

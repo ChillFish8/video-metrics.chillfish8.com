@@ -38,6 +38,7 @@ const BUILTIN_FUNCTIONS: readonly AutocompleteCandidate[] = [
   { name: 'min', kind: 'fn', detail: 'min(a, b)' },
   { name: 'max', kind: 'fn', detail: 'max(a, b)' },
   { name: 'clamp', kind: 'fn', detail: 'clamp(x, lo, hi)' },
+  { name: 'rescale', kind: 'fn', detail: 'rescale(x) or rescale(x, lo, hi)' },
   { name: 'abs', kind: 'fn', detail: 'abs(x)' },
   { name: 'sqrt', kind: 'fn', detail: 'sqrt(x)' },
   { name: 'ln', kind: 'fn', detail: 'ln(x)' },

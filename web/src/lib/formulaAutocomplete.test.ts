@@ -83,6 +83,18 @@ describe('formulaAutocomplete', () => {
       detail: 'clamp(x, lo, hi)',
     });
 
+    const rescaleMatches = getAutocompleteSuggestions('res', 3, ctx);
+    expect(rescaleMatches).not.toBeNull();
+    expect(rescaleMatches!.candidates[0]).toMatchObject({
+      name: 'rescale',
+      kind: 'fn',
+      detail: 'rescale(x) or rescale(x, lo, hi)',
+    });
+    expect(applyAutocompleteCompletion('res', rescaleMatches!.token, rescaleMatches!.candidates[0])).toEqual({
+      value: 'rescale()',
+      cursor: 8,
+    });
+
     const constMatches = getAutocompleteSuggestions('pi', 2, ctx);
     expect(constMatches).toBeNull();
 

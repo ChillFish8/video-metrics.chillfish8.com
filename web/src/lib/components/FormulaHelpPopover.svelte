@@ -67,8 +67,13 @@
         <div>
           <span class="font-medium text-fg">Math:</span>
           <code class="ml-1 font-mono text-accent">
-            min, max, clamp, pow, sqrt, abs, ln, log10, log2, exp, floor, ceil, round, trunc, sin, cos, tan, sign
+            min, max, clamp, rescale, pow, sqrt, abs, ln, log10, log2, exp, floor, ceil, round, trunc, sin, cos, tan,
+            sign
           </code>
+        </div>
+        <div>
+          <span class="font-medium text-fg">Normalize:</span>
+          <code class="ml-1 font-mono text-accent">rescale(x), rescale(x, lo, hi)</code>
         </div>
         <div>
           <span class="font-medium text-fg">Aggregates:</span>

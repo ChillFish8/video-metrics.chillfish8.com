@@ -43,6 +43,7 @@ const RESERVED_NAMES = new Set([
   'min',
   'max',
   'clamp',
+  'rescale',
   'pow',
   'sqrt',
   'abs',
@@ -310,10 +311,38 @@ function buildFormulaPresets(entries: readonly ResolvedDatasetEntry[]): FormulaP
     const ssimu2 = ssimu2Entries[0].primaryExpr;
     const butter = butterEntries[0].primaryExpr;
     presets.push({
+      id: 'normalized-ssimu2-butter',
+      label: 'Normalized SSIMU2 vs Butteraugli (0-1)',
+      expression: `0.5 * rescale(${ssimu2}) + 0.5 * (1 - rescale(${butter}))`,
+      description: 'Auto-normalized 0-1 quality blend of SSIMU2 and inverted Butteraugli',
+    });
+    presets.push({
       id: 'combined-quality',
       label: 'SSIMU2 + Butteraugli composite',
       expression: `0.5 * clamp(${ssimu2}, 0, 100) + 0.5 * clamp(100 - ${butter} * 20, 0, 100)`,
       description: 'Normalized 0-100 quality blend of SSIMU2 and inverted Butteraugli 3-norm',
+    });
+  }
+
+  if (cvvdpEntries.length >= 1 && butterEntries.length >= 1) {
+    const cvvdp = cvvdpEntries[0].primaryExpr;
+    const butter = butterEntries[0].primaryExpr;
+    presets.push({
+      id: 'normalized-cvvdp-butter-shift',
+      label: 'Normalized CVVDP vs Butteraugli shift',
+      expression: `rescale(${cvvdp}) - (1 - rescale(${butter}))`,
+      description: 'Relative 0-1 shift between CVVDP and inverted Butteraugli',
+    });
+  }
+
+  if (ssimu2Entries.length >= 1 && cvvdpEntries.length >= 1) {
+    const ssimu2 = ssimu2Entries[0].primaryExpr;
+    const cvvdp = cvvdpEntries[0].primaryExpr;
+    presets.push({
+      id: 'normalized-ssimu2-cvvdp-shift',
+      label: 'Normalized SSIMU2 vs CVVDP shift',
+      expression: `rescale(${ssimu2}) - rescale(${cvvdp})`,
+      description: 'Relative 0-1 shift between normalized SSIMU2 and CVVDP',
     });
   }
 

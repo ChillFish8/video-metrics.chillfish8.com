@@ -261,4 +261,124 @@ describe('WASM exprClient end-to-end', () => {
       expect(res.values[idx]).toBeCloseTo(Math.max(norm3[idx], qnorm[idx] * 0.85), 10);
     }
   });
+
+  it('evaluates rescale(x) and rescale(x, lo, hi) including inverted polarity and cross-metric presets in WASM', () => {
+    const xArr = new Float64Array([10, 20, Number.NaN, 50]);
+    const constArr = new Float64Array([7, 7, 7, 7]);
+    const vars = [
+      { name: 'x', seriesIndex: 0, error: null },
+      { name: 'c', seriesIndex: 1, error: null },
+    ];
+
+    const autoRes = evaluateFormula({
+      source: 'rescale(x)',
+      frameCount: 4,
+      variables: vars,
+      seriesArrays: [xArr, constArr],
+    });
+    expect(autoRes.ok).toBe(true);
+    if (autoRes.ok) {
+      expect(autoRes.values[0]).toBeCloseTo(0.0, 10);
+      expect(autoRes.values[1]).toBeCloseTo(0.25, 10);
+      expect(Number.isNaN(autoRes.values[2])).toBe(true);
+      expect(autoRes.values[3]).toBeCloseTo(1.0, 10);
+      expect(autoRes.warning).toBeNull();
+    }
+
+    const constRes = evaluateFormula({
+      source: 'rescale(c)',
+      frameCount: 4,
+      variables: vars,
+      seriesArrays: [xArr, constArr],
+    });
+    expect(constRes.ok).toBe(true);
+    if (constRes.ok) {
+      for (let idx = 0; idx < 4; idx += 1) {
+        expect(constRes.values[idx]).toBeCloseTo(0.5, 10);
+      }
+      expect(constRes.warning).toBeNull();
+    }
+
+    const invRes = evaluateFormula({
+      source: 'rescale(x, 50, 0)',
+      frameCount: 4,
+      variables: vars,
+      seriesArrays: [xArr, constArr],
+    });
+    expect(invRes.ok).toBe(true);
+    if (invRes.ok) {
+      expect(invRes.values[0]).toBeCloseTo(0.8, 10);
+      expect(invRes.values[1]).toBeCloseTo(0.6, 10);
+      expect(Number.isNaN(invRes.values[2])).toBe(true);
+      expect(invRes.values[3]).toBeCloseTo(0.0, 10);
+      expect(invRes.warning).toBeNull();
+    }
+
+    const eqRes = evaluateFormula({
+      source: 'rescale(x, 5, 5)',
+      frameCount: 4,
+      variables: vars,
+      seriesArrays: [xArr, constArr],
+    });
+    expect(eqRes.ok).toBe(true);
+    if (eqRes.ok) {
+      expect(Array.from(eqRes.values).every((val) => Number.isNaN(val))).toBe(true);
+      expect(eqRes.warning).toBe('rescale() bounds must not be equal');
+    }
+
+    const arityErr = evaluateFormula({
+      source: 'rescale(x, 0)',
+      frameCount: 4,
+      variables: vars,
+      seriesArrays: [xArr, constArr],
+    });
+    expect(arityErr.ok).toBe(false);
+    if (!arityErr.ok) {
+      expect(arityErr.error.message).toContain('expects 1 or 3 arguments');
+    }
+
+    const butter = makeButterDataset([1.0, 1.5, 2.0], [1.2, 1.8, 2.4], [2.0, 3.0, 4.0]);
+    const ssimu2: WorkspaceDataset = {
+      id: 'ds-2',
+      name: 'ssimu2.json',
+      metric: 'ssimu2',
+      metricInferred: false,
+      frameCount: 3,
+      columnCount: 1,
+      primary: new Float64Array([80, 85, 90]),
+      qnorm: null,
+      infNorm: null,
+      qnormExp: 0,
+      color: '#10b981',
+      report: {} as AnalyticsReport,
+      outlierSigma: 3.5,
+    };
+    const cvvdp: WorkspaceDataset = {
+      id: 'ds-3',
+      name: 'cvvdp.json',
+      metric: 'cvvdp',
+      metricInferred: false,
+      frameCount: 3,
+      columnCount: 1,
+      primary: new Float64Array([8.5, 9.0, 9.5]),
+      qnorm: null,
+      infNorm: null,
+      qnormExp: 0,
+      color: '#f59e0b',
+      report: {} as AnalyticsReport,
+      outlierSigma: 3.5,
+    };
+    const crossCtx = buildFormulaContext([butter, ssimu2, cvvdp], 24);
+    for (const preset of crossCtx.presets) {
+      const presetRes = evaluateFormula({
+        source: preset.expression,
+        frameCount: crossCtx.frameCount,
+        frameOffset: 0,
+        fps: 24,
+        variables: crossCtx.variables,
+        seriesArrays: crossCtx.seriesArrays,
+      });
+      expect(presetRes.ok, `preset ${preset.id}: ${preset.expression}`).toBe(true);
+    }
+  });
 });

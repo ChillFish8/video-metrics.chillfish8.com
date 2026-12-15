@@ -49,6 +49,7 @@ describe('formulaVars', () => {
     expect(normalizeDatasetName('mean.json')).toBe('mean_data');
     expect(normalizeDatasetName('sin.json')).toBe('sin_data');
     expect(normalizeDatasetName('max.json')).toBe('max_data');
+    expect(normalizeDatasetName('rescale.json')).toBe('rescale_data');
   });
 
   it('binds single-column and multi-column datasets by normalized name with clean chips and dynamic presets', () => {
@@ -98,7 +99,10 @@ describe('formulaVars', () => {
       'inf-norm-spike-limiter',
       'butter-spike-overshoot',
       'qnorm-blend',
+      'normalized-ssimu2-butter',
       'combined-quality',
+      'normalized-cvvdp-butter-shift',
+      'normalized-ssimu2-cvvdp-shift',
       'clamped-ssimu2',
       'cvvdp-jod-drop',
       'centered-d1',
@@ -109,8 +113,17 @@ describe('formulaVars', () => {
     );
     expect(presetById.get('butter-spike-overshoot')?.expression).toBe('clip_butter.inf - clip_butter.3norm');
     expect(presetById.get('qnorm-blend')?.expression).toBe('max(clip_butter.3norm, clip_butter.qnorm * 0.85)');
+    expect(presetById.get('normalized-ssimu2-butter')?.expression).toBe(
+      '0.5 * rescale(clip_ssimu2) + 0.5 * (1 - rescale(clip_butter.3norm))',
+    );
     expect(presetById.get('combined-quality')?.expression).toBe(
       '0.5 * clamp(clip_ssimu2, 0, 100) + 0.5 * clamp(100 - clip_butter.3norm * 20, 0, 100)',
+    );
+    expect(presetById.get('normalized-cvvdp-butter-shift')?.expression).toBe(
+      'rescale(clip_cvvdp) - (1 - rescale(clip_butter.3norm))',
+    );
+    expect(presetById.get('normalized-ssimu2-cvvdp-shift')?.expression).toBe(
+      'rescale(clip_ssimu2) - rescale(clip_cvvdp)',
     );
     expect(presetById.get('clamped-ssimu2')?.expression).toBe('clamp(clip_ssimu2, 0, 100)');
     expect(presetById.get('cvvdp-jod-drop')?.expression).toBe('max(0, 10 - clip_cvvdp)');
@@ -219,7 +232,16 @@ describe('formulaVars', () => {
 
     const mixedNoSameMetricCtx = buildFormulaContext([ssimu2A, cvvdpOnly], 24);
     expect(mixedNoSameMetricCtx.presets.map((preset) => preset.id)).toEqual([
+      'normalized-ssimu2-cvvdp-shift',
       'clamped-ssimu2',
+      'cvvdp-jod-drop',
+      'centered-d1',
+      'zscore-d1',
+    ]);
+
+    const cvvdpButterCtx = buildFormulaContext([cvvdpOnly, butterNoCols], 24);
+    expect(cvvdpButterCtx.presets.map((preset) => preset.id)).toEqual([
+      'normalized-cvvdp-butter-shift',
       'cvvdp-jod-drop',
       'centered-d1',
       'zscore-d1',
