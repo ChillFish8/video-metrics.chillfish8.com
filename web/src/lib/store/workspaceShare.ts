@@ -141,6 +141,10 @@ export function duplicateTabInPanes(
   if (sourceIndex === -1) return null;
 
   const source = pane.tabs[sourceIndex];
+  if (source.kind === 'formula-editor') {
+    return null;
+  }
+
   const duplicatedId = createTabId();
   let duplicated: EditorTab;
 
@@ -422,7 +426,7 @@ export function pruneDatasetFromWorkspaceState(input: {
   const updatedPanes: EditorPaneState[] = input.panes.map((pane) => {
     const nextTabs: EditorTab[] = [];
     for (const tab of pane.tabs) {
-      if (tab.kind === 'formula') {
+      if (tab.kind === 'formula' || tab.kind === 'formula-editor') {
         nextTabs.push(tab);
         continue;
       }
@@ -668,6 +672,8 @@ export function buildShareEncodeRequest(input: BuildShareRequestInput): ShareEnc
               visible: expr.visible,
             })),
           });
+        } else if (tab.kind === 'formula-editor') {
+          continue;
         } else {
           const datasetIndex = indexById.get(tab.datasetId);
           if (datasetIndex !== undefined) {

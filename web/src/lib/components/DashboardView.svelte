@@ -13,7 +13,7 @@
     SPLIT_GUTTER_PX,
   } from '../layoutTree';
   import type { SavedSessionMetadata } from '../storage/sessionsDb';
-  import { MAX_EDITOR_PANES, workspace, type WorkspaceStore } from '../store/workspace.svelte';
+  import { MAX_EDITOR_PANES, workspace, type FormulaTab, type WorkspaceStore } from '../store/workspace.svelte';
   import { EDITOR_PANE_DRAG_MIME, EDITOR_TAB_DRAG_MIME, tabDrag } from '../tabDrag.svelte';
   import Banner from '../ui/Banner.svelte';
   import IconButton from '../ui/IconButton.svelte';
@@ -92,6 +92,29 @@
   });
 
   const panesById = $derived(new Map(store.panes.map((pane, paneIndex) => [pane.id, { pane, paneIndex }])));
+
+  const detachedFormulaTabIds = $derived.by((): ReadonlySet<string> => {
+    const ids = new Set<string>();
+    for (const pane of store.panes) {
+      for (const tab of pane.tabs) {
+        if (tab.kind === 'formula-editor') {
+          ids.add(tab.formulaTabId);
+        }
+      }
+    }
+    return ids;
+  });
+
+  function resolveFormulaTab(formulaTabId: string): { paneId: string; tab: FormulaTab } | null {
+    for (const pane of store.panes) {
+      for (const tab of pane.tabs) {
+        if (tab.kind === 'formula' && tab.id === formulaTabId) {
+          return { paneId: pane.id, tab };
+        }
+      }
+    }
+    return null;
+  }
 
   const timelinePreview = $derived.by((): { values: Float64Array | null; invertY: boolean } => {
     const focusedPane = store.activePane ?? store.panes[0] ?? null;
@@ -675,6 +698,11 @@
             onUpdateFormulaExpression={(paneId, tabId, exprId, patch, recordHistory) =>
               store.updateFormulaExpression(paneId, tabId, exprId, patch, recordHistory)}
             onRemoveFormulaExpression={(paneId, tabId, exprId) => store.removeFormulaExpression(paneId, tabId, exprId)}
+            onReorderFormulaExpressions={(paneId, tabId, fromIndex, toIndex) =>
+              store.reorderFormulaExpressions(paneId, tabId, fromIndex, toIndex)}
+            {detachedFormulaTabIds}
+            {resolveFormulaTab}
+            onDetachFormulaEditor={(paneId, formulaTabId) => store.detachFormulaEditorToTab(formulaTabId, paneId)}
             onSetMetric={(datasetId, metric) => store.setDatasetMetric(datasetId, metric)}
             onSetQnormExp={(datasetId, qnormExp) => store.setDatasetQnormExp(datasetId, qnormExp)}
             onSetOutlierSigma={(paneId, tabId, sigma) => store.setGraphTabOutlierSigma(paneId, tabId, sigma)}

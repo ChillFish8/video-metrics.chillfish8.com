@@ -1,8 +1,6 @@
 <script lang="ts">
-  import { BookOpen, PanelLeftClose, PanelLeftOpen, Plus, Sparkles, SquareFunction, X } from '@lucide/svelte';
-  import { tick } from 'svelte';
+  import { Columns2, PanelLeftClose, PanelLeftOpen } from '@lucide/svelte';
 
-  import { clickOutside } from '../clickOutside';
   import {
     copyChartCardToClipboard,
     downloadChartCardPng,
@@ -18,9 +16,15 @@
   import Badge from '../ui/Badge.svelte';
   import Tooltip from '../ui/Tooltip.svelte';
   import { decimateViewport, isWasmReady } from '../wasm/client';
-  import { evaluateFormula, type FormulaEvalResult } from '../wasm/exprClient';
-  import FormulaExprRow from './FormulaExprRow.svelte';
+  import { evaluateFormulaExpressions } from '../wasm/exprClient';
+  import FormulaExprSidebar from './FormulaExprSidebar.svelte';
+  import FormulaHelpPopover from './FormulaHelpPopover.svelte';
   import MetricChart from './MetricChart.svelte';
+
+  const DEFAULT_SIDEBAR_WIDTH_PX = 300;
+  const MIN_SIDEBAR_WIDTH_PX = 220;
+  const MAX_SIDEBAR_WIDTH_RATIO = 0.68;
+  const FALLBACK_MAX_SIDEBAR_WIDTH_PX = 800;
 
   interface Props {
     tab: FormulaTab;
@@ -31,6 +35,7 @@
     windowEnd: number;
     fps: number | null;
     wheelZoomEnabled?: boolean;
+    editorDetached?: boolean;
     onUpdateTab: (patch: Partial<Omit<FormulaTab, 'id' | 'kind'>>) => void;
     onAddExpression: (initial?: { expression?: string; label?: string }) => FormulaExpression | null;
     onUpdateExpression: (
@@ -39,6 +44,8 @@
       recordHistory?: boolean,
     ) => void;
     onRemoveExpression: (exprId: string) => void;
+    onReorderExpressions?: (fromIndex: number, toIndex: number) => void;
+    onDetachEditor?: () => void;
     onWindowChange: (startLocal: number, endLocal: number) => void;
     onRequestFocus?: () => void;
   }
@@ -52,68 +59,41 @@
     windowEnd,
     fps,
     wheelZoomEnabled = true,
+    editorDetached = false,
     onUpdateTab,
     onAddExpression,
     onUpdateExpression,
     onRemoveExpression,
+    onReorderExpressions,
+    onDetachEditor,
     onWindowChange,
     onRequestFocus,
   }: Props = $props();
 
   let chartRef: MetricChart | undefined = $state();
+  let sidebarRef: FormulaExprSidebar | undefined = $state();
+  let splitBodyEl: HTMLDivElement | undefined = $state();
   let sidebarOpen = $state(true);
-  let fnHelpOpen = $state(false);
-  let presetsMenuOpen = $state(false);
-  let focusedExprId = $state<string | null>(null);
-  let focusedInputEl: HTMLInputElement | null = null;
-  let rowRefs = $state<Record<string, FormulaExprRow | undefined>>({});
+  let sidebarWidth = $state(DEFAULT_SIDEBAR_WIDTH_PX);
+  let draggingSidebar = $state(false);
+  let dragPointerId = $state<number | null>(null);
+  let dragStartX = 0;
+  let dragStartWidth = DEFAULT_SIDEBAR_WIDTH_PX;
 
   const formulaContext = $derived(buildFormulaContext(datasets, fps));
   const atMaxExpressions = $derived(tab.expressions.length >= MAX_FORMULA_EXPRESSIONS);
+  const showInlineSidebar = $derived(!editorDetached && sidebarOpen);
 
-  const evalResults = $derived.by((): ReadonlyMap<string, FormulaEvalResult | null> => {
-    const map = new Map<string, FormulaEvalResult | null>();
-    const wasmReady = isWasmReady();
-
-    for (const expr of tab.expressions) {
-      if (expr.expression.trim().length === 0) {
-        map.set(expr.id, null);
-        continue;
-      }
-
-      if (!wasmReady) {
-        map.set(expr.id, {
-          ok: false,
-          error: {
-            message: 'Expression engine is still initializing',
-            start: 0,
-            end: 0,
-          },
-        });
-        continue;
-      }
-
-      try {
-        const result = evaluateFormula({
-          source: expr.expression,
-          frameCount,
-          frameOffset,
-          fps,
-          variables: formulaContext.variables,
-          seriesArrays: formulaContext.seriesArrays,
-        });
-        map.set(expr.id, result);
-      } catch (error: unknown) {
-        const message = error instanceof Error ? error.message : 'Formula evaluation failed';
-        map.set(expr.id, {
-          ok: false,
-          error: { message, start: 0, end: 0 },
-        });
-      }
-    }
-
-    return map;
-  });
+  const evalResults = $derived(
+    evaluateFormulaExpressions({
+      expressions: tab.expressions,
+      frameCount,
+      frameOffset,
+      fps,
+      variables: formulaContext.variables,
+      seriesArrays: formulaContext.seriesArrays,
+    }),
+  );
 
   const validCount = $derived.by((): number => {
     let count = 0;
@@ -126,7 +106,7 @@
     return count;
   });
 
-  const chartSeries = $derived.by((): ChartSeriesInput[] => {
+  const orderedSeries = $derived.by((): ChartSeriesInput[] => {
     const items: ChartSeriesInput[] = [];
     for (let idx = 0; idx < tab.expressions.length; idx += 1) {
       const expr = tab.expressions[idx];
@@ -151,10 +131,13 @@
     return items;
   });
 
+  // Reverse so the top expression in the layer list paints last (highest z-order) on the ECharts canvas.
+  const chartSeries = $derived(orderedSeries.slice().reverse());
+
   const exportStats = $derived.by((): ExportStatItem[] => {
-    const items: ExportStatItem[] = [{ label: 'series', value: String(chartSeries.length) }];
-    if (chartSeries.length === 1) {
-      const firstResult = evalResults.get(chartSeries[0].id);
+    const items: ExportStatItem[] = [{ label: 'series', value: String(orderedSeries.length) }];
+    if (orderedSeries.length === 1) {
+      const firstResult = evalResults.get(orderedSeries[0].id);
       if (firstResult && firstResult.ok && firstResult.stats.finiteCount > 0) {
         items.push({ label: 'mean', value: formatScore(firstResult.stats.mean, 'butteraugli') });
         items.push({ label: 'p95', value: formatScore(firstResult.stats.p95, 'butteraugli') });
@@ -165,7 +148,7 @@
   });
 
   const exportLegend = $derived.by((): ExportLegendItem[] =>
-    chartSeries.map((entry) => ({ label: entry.label, color: entry.color })),
+    orderedSeries.map((entry) => ({ label: entry.label, color: entry.color })),
   );
 
   function buildExportOptions(): ExportChartCardOptions | null {
@@ -215,71 +198,72 @@
     }
   }
 
-  async function handleAddEmptyExpression(): Promise<void> {
-    const added = onAddExpression();
-    if (!added) {
+  function clampSidebarWidth(widthPx: number): number {
+    const containerWidth = splitBodyEl?.getBoundingClientRect().width ?? 0;
+    const maxWidth =
+      containerWidth > 0
+        ? Math.max(MIN_SIDEBAR_WIDTH_PX, Math.round(containerWidth * MAX_SIDEBAR_WIDTH_RATIO))
+        : FALLBACK_MAX_SIDEBAR_WIDTH_PX;
+    return Math.max(MIN_SIDEBAR_WIDTH_PX, Math.min(maxWidth, Math.round(widthPx)));
+  }
+
+  function handleSidebarGutterPointerDown(event: PointerEvent): void {
+    if (event.button !== 0) {
       return;
     }
 
-    focusedExprId = added.id;
-    await tick();
-    rowRefs[added.id]?.focusInput();
+    event.preventDefault();
+    draggingSidebar = true;
+    dragPointerId = event.pointerId;
+    dragStartX = event.clientX;
+    dragStartWidth = sidebarWidth;
+    (event.currentTarget as HTMLElement).setPointerCapture?.(event.pointerId);
   }
 
-  async function handleApplyPreset(preset: FormulaPreset): Promise<void> {
+  function handleSidebarGutterPointerMove(event: PointerEvent): void {
+    if (!draggingSidebar || dragPointerId !== event.pointerId) {
+      return;
+    }
+
+    sidebarWidth = clampSidebarWidth(dragStartWidth + (event.clientX - dragStartX));
+  }
+
+  function endSidebarGutterDrag(event: PointerEvent): void {
+    if (!draggingSidebar || dragPointerId !== event.pointerId) {
+      return;
+    }
+
+    const target = event.currentTarget as HTMLElement;
+    if (target.hasPointerCapture?.(event.pointerId)) {
+      target.releasePointerCapture?.(event.pointerId);
+    }
+
+    draggingSidebar = false;
+    dragPointerId = null;
+  }
+
+  function handleSidebarGutterDoubleClick(): void {
+    sidebarWidth = DEFAULT_SIDEBAR_WIDTH_PX;
+  }
+
+  function handleSidebarGutterKeydown(event: KeyboardEvent): void {
+    const step = 24;
+    if (event.key === 'ArrowLeft') {
+      event.preventDefault();
+      sidebarWidth = clampSidebarWidth(sidebarWidth - step);
+    } else if (event.key === 'ArrowRight') {
+      event.preventDefault();
+      sidebarWidth = clampSidebarWidth(sidebarWidth + step);
+    }
+  }
+
+  async function handleApplyHelpPreset(preset: FormulaPreset): Promise<void> {
     const added = onAddExpression({ expression: preset.expression, label: preset.label });
     if (!added) {
       return;
     }
 
-    focusedExprId = added.id;
-    await tick();
-    rowRefs[added.id]?.focusInput();
-  }
-
-  function handleFocusRowInput(exprId: string, inputEl: HTMLInputElement): void {
-    focusedExprId = exprId;
-    focusedInputEl = inputEl;
-  }
-
-  async function handleInsertVariable(varName: string): Promise<void> {
-    const activeExpr =
-      focusedExprId !== null ? (tab.expressions.find((entry) => entry.id === focusedExprId) ?? null) : null;
-
-    if (activeExpr === null) {
-      const added = onAddExpression({ expression: varName });
-      if (!added) {
-        return;
-      }
-
-      focusedExprId = added.id;
-      await tick();
-      rowRefs[added.id]?.focusInput();
-      return;
-    }
-
-    const inputEl = focusedInputEl;
-    const currentValue = activeExpr.expression;
-    const start =
-      inputEl && inputEl.isConnected ? (inputEl.selectionStart ?? currentValue.length) : currentValue.length;
-    const end = inputEl && inputEl.isConnected ? (inputEl.selectionEnd ?? start) : start;
-    const nextValue = `${currentValue.slice(0, start)}${varName}${currentValue.slice(end)}`;
-    const nextCursor = start + varName.length;
-
-    onUpdateExpression(activeExpr.id, { expression: nextValue }, false);
-    await tick();
-    if (inputEl && inputEl.isConnected) {
-      inputEl.focus();
-      inputEl.setSelectionRange?.(nextCursor, nextCursor);
-    }
-  }
-
-  function handleRemoveRow(exprId: string): void {
-    if (focusedExprId === exprId) {
-      focusedExprId = null;
-      focusedInputEl = null;
-    }
-    onRemoveExpression(exprId);
+    await sidebarRef?.focusExpression(added.id);
   }
 </script>
 
@@ -288,22 +272,36 @@
     data-formula-toolbar
     class="flex shrink-0 flex-wrap items-center gap-2 border-b border-rule bg-page/50 px-3 py-1.5 text-xs"
   >
-    <Tooltip text={sidebarOpen ? 'Hide expressions panel' : 'Show expressions panel'} side="bottom">
+    <FormulaHelpPopover presets={formulaContext.presets} {atMaxExpressions} onApplyPreset={handleApplyHelpPreset} />
+
+    {#if editorDetached}
       <button
         type="button"
-        data-formula-sidebar-toggle
-        aria-label={sidebarOpen ? 'Hide expressions panel' : 'Show expressions panel'}
-        aria-expanded={sidebarOpen}
-        onclick={() => (sidebarOpen = !sidebarOpen)}
-        class="inline-flex size-7 items-center justify-center rounded-md border border-rule bg-panel text-muted transition-colors hover:border-rule-strong hover:text-fg"
+        data-formula-focus-detached
+        onclick={() => onDetachEditor?.()}
+        class="inline-flex h-6 items-center gap-1 rounded-md border border-accent/50 bg-accent-soft px-2 text-[11px] font-medium text-accent transition-colors hover:border-accent/80 hover:bg-accent/20"
       >
-        {#if sidebarOpen}
-          <PanelLeftClose size={13} aria-hidden="true" />
-        {:else}
-          <PanelLeftOpen size={13} aria-hidden="true" />
-        {/if}
+        <Columns2 size={11} aria-hidden="true" />
+        <span>Focus expressions</span>
       </button>
-    </Tooltip>
+    {:else}
+      <Tooltip text={sidebarOpen ? 'Hide expressions panel' : 'Show expressions panel'} side="bottom">
+        <button
+          type="button"
+          data-formula-sidebar-toggle
+          aria-label={sidebarOpen ? 'Hide expressions panel' : 'Show expressions panel'}
+          aria-expanded={sidebarOpen}
+          onclick={() => (sidebarOpen = !sidebarOpen)}
+          class="inline-flex size-6 items-center justify-center rounded-md border border-rule bg-panel text-muted transition-colors hover:border-rule-strong hover:text-fg"
+        >
+          {#if sidebarOpen}
+            <PanelLeftClose size={13} aria-hidden="true" />
+          {:else}
+            <PanelLeftOpen size={13} aria-hidden="true" />
+          {/if}
+        </button>
+      </Tooltip>
+    {/if}
 
     <span data-formula-count-badge class="inline-flex items-center gap-1.5">
       <Badge tone="neutral" mono>
@@ -326,235 +324,53 @@
     >
       Invert Y
     </button>
-
-    {#if formulaContext.presets.length > 0}
-      <div
-        class="relative ml-auto"
-        use:clickOutside={{ enabled: presetsMenuOpen, onClose: () => (presetsMenuOpen = false) }}
-      >
-        <button
-          type="button"
-          data-formula-presets-trigger
-          aria-expanded={presetsMenuOpen}
-          disabled={atMaxExpressions}
-          onclick={() => (presetsMenuOpen = !presetsMenuOpen)}
-          class="inline-flex h-6 items-center gap-1 rounded-md border px-2 text-[11px] font-medium transition-colors disabled:opacity-45 {presetsMenuOpen
-            ? 'border-accent/60 bg-accent-soft text-accent'
-            : 'border-rule bg-panel text-muted hover:border-rule-strong hover:text-fg'}"
-        >
-          <Sparkles size={11} aria-hidden="true" />
-          <span>Presets</span>
-        </button>
-
-        {#if presetsMenuOpen}
-          <div
-            data-formula-presets-popover
-            class="absolute top-full right-0 z-30 mt-1.5 w-72 rounded-lg border border-rule-strong bg-raised p-2 text-xs shadow-xl"
-          >
-            <div class="mb-1.5 flex items-center justify-between text-[11px] font-medium text-muted">
-              <span>Starter Formulas</span>
-              <button
-                type="button"
-                aria-label="Close starter formulas"
-                onclick={() => (presetsMenuOpen = false)}
-                class="text-hint hover:text-fg"
-              >
-                <X size={12} aria-hidden="true" />
-              </button>
-            </div>
-
-            <div class="flex flex-col gap-1">
-              {#each formulaContext.presets as preset (preset.id)}
-                <button
-                  type="button"
-                  data-formula-preset-menu-item={preset.id}
-                  disabled={atMaxExpressions}
-                  onclick={() => handleApplyPreset(preset)}
-                  class="flex flex-col items-start gap-0.5 rounded border border-rule bg-page/80 px-2 py-1.5 text-left transition-colors hover:border-accent/60 hover:bg-panel disabled:opacity-45"
-                >
-                  <span class="text-[11px] font-medium text-fg">{preset.label}</span>
-                  <code class="font-mono text-[10px] text-accent">{preset.expression}</code>
-                  <span class="text-[10px] leading-snug text-muted">{preset.description}</span>
-                </button>
-              {/each}
-            </div>
-          </div>
-        {/if}
-      </div>
-    {/if}
   </div>
 
-  <div class="flex min-h-0 flex-1 flex-col md:flex-row">
-    {#if sidebarOpen}
+  <div bind:this={splitBodyEl} class="flex min-h-0 flex-1 flex-col md:flex-row">
+    {#if showInlineSidebar}
       <aside
         data-formula-sidebar
-        class="flex w-full shrink-0 flex-col border-b border-rule bg-page/30 md:w-80 md:border-r md:border-b-0"
+        style:width="{sidebarWidth}px"
+        class="flex max-w-full shrink-0 flex-col border-b border-rule bg-page/30 max-md:!w-full md:border-b-0"
       >
-        <div class="flex items-center justify-between border-b border-rule px-2.5 py-2">
-          <span class="inline-flex items-center gap-1.5 text-[11px] font-semibold tracking-wide text-muted uppercase">
-            <SquareFunction size={12} aria-hidden="true" class="text-accent" />
-            <span>Expressions</span>
-          </span>
-
-          <button
-            type="button"
-            data-formula-add-btn
-            disabled={atMaxExpressions}
-            onclick={handleAddEmptyExpression}
-            class="inline-flex h-6 items-center gap-1 rounded border border-rule-strong bg-panel px-2 text-[11px] font-medium text-fg transition-colors hover:border-accent/60 hover:text-accent disabled:cursor-not-allowed disabled:opacity-45"
-          >
-            <Plus size={11} aria-hidden="true" />
-            <span>Add</span>
-          </button>
-        </div>
-
-        <div class="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto p-2">
-          {#if tab.expressions.length === 0}
-            <div
-              data-formula-empty-state
-              class="flex flex-col items-center gap-2.5 rounded-md border border-dashed border-rule-strong bg-page/50 px-3 py-5 text-center"
-            >
-              <p class="m-0 text-xs font-medium text-fg">Plot custom metric expressions</p>
-              <p class="m-0 text-[11px] leading-relaxed text-muted">
-                Combine loaded series, Butteraugli sub-norms, aggregates, and custom composite metrics.
-              </p>
-
-              <button
-                type="button"
-                data-formula-empty-add
-                onclick={handleAddEmptyExpression}
-                class="inline-flex h-7 items-center gap-1.5 rounded-md border border-accent/60 bg-accent-soft px-3 text-xs font-medium text-accent transition-colors hover:bg-accent/25"
-              >
-                <Plus size={12} aria-hidden="true" />
-                <span>Add expression</span>
-              </button>
-
-              {#if formulaContext.presets.length > 0}
-                <div class="mt-1 flex w-full flex-col gap-1 border-t border-rule pt-2.5 text-left">
-                  <span class="text-[10px] font-medium tracking-wide text-hint uppercase">Starter presets</span>
-                  {#each formulaContext.presets as preset (preset.id)}
-                    <button
-                      type="button"
-                      data-formula-preset={preset.id}
-                      onclick={() => handleApplyPreset(preset)}
-                      class="flex flex-col items-start gap-0.5 rounded border border-rule bg-panel/70 px-2 py-1.5 text-left transition-colors hover:border-accent/60 hover:bg-raised"
-                    >
-                      <span class="text-[11px] font-medium text-fg">{preset.label}</span>
-                      <code class="font-mono text-[10px] text-accent">{preset.expression}</code>
-                      <span class="text-[10px] leading-snug text-muted">{preset.description}</span>
-                    </button>
-                  {/each}
-                </div>
-              {/if}
-            </div>
-          {:else}
-            {#each tab.expressions as expr, index (expr.id)}
-              <FormulaExprRow
-                bind:this={rowRefs[expr.id]}
-                {expr}
-                {index}
-                isLast={index === tab.expressions.length - 1}
-                isFocused={focusedExprId === expr.id}
-                evalResult={evalResults.get(expr.id) ?? null}
-                onChangeExpression={(expression) => onUpdateExpression(expr.id, { expression }, false)}
-                onChangeLabel={(label) => onUpdateExpression(expr.id, { label }, false)}
-                onChangeColor={(color, recordHistory) => onUpdateExpression(expr.id, { color }, recordHistory)}
-                onToggleVisible={() => onUpdateExpression(expr.id, { visible: !expr.visible }, true)}
-                onRemove={() => handleRemoveRow(expr.id)}
-                onAddAfter={handleAddEmptyExpression}
-                onFocusInput={(inputEl) => handleFocusRowInput(expr.id, inputEl)}
-              />
-            {/each}
-          {/if}
-        </div>
-
-        <div data-formula-var-bar class="shrink-0 border-t border-rule bg-page/70 p-2">
-          <div class="mb-1.5 flex items-center justify-between">
-            <span class="text-[10px] font-medium tracking-wide text-hint uppercase">Variables</span>
-
-            <div class="relative" use:clickOutside={{ enabled: fnHelpOpen, onClose: () => (fnHelpOpen = false) }}>
-              <button
-                type="button"
-                data-formula-fn-help-trigger
-                aria-expanded={fnHelpOpen}
-                onclick={() => (fnHelpOpen = !fnHelpOpen)}
-                class="inline-flex h-5 items-center gap-1 rounded border px-1.5 font-mono text-[10px] transition-colors {fnHelpOpen
-                  ? 'border-accent/60 bg-accent-soft text-accent'
-                  : 'border-rule bg-panel text-muted hover:border-rule-strong hover:text-fg'}"
-              >
-                <BookOpen size={10} aria-hidden="true" />
-                <span>f(x)</span>
-              </button>
-
-              {#if fnHelpOpen}
-                <div
-                  data-formula-fn-help-popover
-                  class="absolute right-0 bottom-full z-40 mb-1.5 w-72 rounded-lg border border-rule-strong bg-raised p-2.5 text-[11px] shadow-xl"
-                >
-                  <div class="mb-1.5 flex items-center justify-between font-medium text-fg">
-                    <span>Function Reference</span>
-                    <button
-                      type="button"
-                      aria-label="Close function reference"
-                      onclick={() => (fnHelpOpen = false)}
-                      class="text-hint hover:text-fg"
-                    >
-                      <X size={12} aria-hidden="true" />
-                    </button>
-                  </div>
-
-                  <div class="flex flex-col gap-1.5 text-[10px] leading-relaxed text-muted">
-                    <div>
-                      <span class="font-medium text-fg">Operators:</span>
-                      <code class="ml-1 font-mono text-accent">+ - * / ^ ( )</code>
-                    </div>
-                    <div>
-                      <span class="font-medium text-fg">Conditional:</span>
-                      <code class="ml-1 font-mono text-accent">if(a &gt; b, then, else)</code>
-                    </div>
-                    <div>
-                      <span class="font-medium text-fg">Constants:</span>
-                      <code class="ml-1 font-mono text-accent">pi, e, tau</code>
-                    </div>
-                    <div>
-                      <span class="font-medium text-fg">Math:</span>
-                      <code class="ml-1 font-mono text-accent">
-                        min, max, clamp, pow, sqrt, abs, ln, log10, log2, exp, floor, ceil, round, trunc, sin, cos, tan,
-                        sign
-                      </code>
-                    </div>
-                    <div>
-                      <span class="font-medium text-fg">Aggregates:</span>
-                      <code class="ml-1 font-mono text-accent">
-                        mean, median, std, min_all, max_all, p1, p5, p95, p99
-                      </code>
-                    </div>
-                  </div>
-                </div>
-              {/if}
-            </div>
-          </div>
-
-          <div class="flex flex-wrap gap-1">
-            {#each formulaContext.chips as chip (chip.name)}
-              <Tooltip text={chip.description} side="top">
-                <button
-                  type="button"
-                  data-formula-var-chip={chip.name}
-                  onmousedown={(event) => event.preventDefault()}
-                  onclick={() => handleInsertVariable(chip.name)}
-                  class="inline-flex h-5 items-center gap-1 rounded border border-rule bg-panel px-1.5 font-mono text-[10px] text-fg transition-colors hover:border-accent/60 hover:text-accent"
-                >
-                  {#if chip.color}
-                    <span class="size-1.5 shrink-0 rounded-full" style:background-color={chip.color}></span>
-                  {/if}
-                  <span>{chip.name}</span>
-                </button>
-              </Tooltip>
-            {/each}
-          </div>
-        </div>
+        <FormulaExprSidebar
+          bind:this={sidebarRef}
+          {tab}
+          {formulaContext}
+          {evalResults}
+          {onAddExpression}
+          {onUpdateExpression}
+          {onRemoveExpression}
+          {onReorderExpressions}
+          {onDetachEditor}
+        />
       </aside>
+
+      <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+      <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+      <div
+        role="separator"
+        tabindex="0"
+        aria-label="Resize expressions panel"
+        aria-orientation="vertical"
+        aria-valuenow={Math.round(sidebarWidth)}
+        aria-valuemin={MIN_SIDEBAR_WIDTH_PX}
+        data-formula-sidebar-gutter
+        onpointerdown={handleSidebarGutterPointerDown}
+        onpointermove={handleSidebarGutterPointerMove}
+        onpointerup={endSidebarGutterDrag}
+        onpointercancel={endSidebarGutterDrag}
+        ondblclick={handleSidebarGutterDoubleClick}
+        onkeydown={handleSidebarGutterKeydown}
+        class="group hidden w-2 shrink-0 cursor-col-resize items-center justify-center select-none focus-visible:outline-2 focus-visible:outline-accent md:flex"
+      >
+        <span
+          aria-hidden="true"
+          class="h-full w-0.5 rounded-full transition-colors {draggingSidebar
+            ? 'bg-accent'
+            : 'bg-rule group-hover:bg-accent/70'}"
+        ></span>
+      </div>
     {/if}
 
     <div class="relative flex min-h-[260px] min-w-0 flex-1 flex-col p-3">
@@ -585,9 +401,13 @@
           class="pointer-events-none absolute inset-3 flex items-center justify-center rounded-md bg-well/40 text-center"
         >
           <p class="m-0 rounded border border-rule bg-panel/90 px-3 py-1.5 text-xs text-muted">
-            {tab.expressions.length === 0
-              ? 'Add an expression on the left to plot.'
-              : 'Enter a valid visible expression to plot.'}
+            {#if tab.expressions.length === 0}
+              {editorDetached
+                ? 'Add an expression in the detached editor tab to plot.'
+                : 'Add an expression on the left to plot.'}
+            {:else}
+              Enter a valid visible expression to plot.
+            {/if}
           </p>
         </div>
       {/if}

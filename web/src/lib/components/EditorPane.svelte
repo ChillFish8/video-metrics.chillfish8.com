@@ -39,6 +39,7 @@
   import Badge from '../ui/Badge.svelte';
   import Tooltip from '../ui/Tooltip.svelte';
   import AnalyticsTabView from './AnalyticsTabView.svelte';
+  import FormulaEditorTabView from './FormulaEditorTabView.svelte';
   import FormulaTabView from './FormulaTabView.svelte';
   import GraphTabView from './GraphTabView.svelte';
   import PaneTabBar from './PaneTabBar.svelte';
@@ -123,6 +124,11 @@
       recordHistory?: boolean,
     ) => void;
     onRemoveFormulaExpression?: (tabId: string, exprId: string) => void;
+    onReorderFormulaExpressions?: (tabId: string, fromIndex: number, toIndex: number) => void;
+    detachedFormulaTabIds?: ReadonlySet<string>;
+    resolveFormulaTab?: (formulaTabId: string) => { paneId: string; tab: FormulaTab } | null;
+    onDetachFormulaEditor?: (formulaTabId: string) => void;
+    onFocusTab?: (paneId: string, tabId: string) => void;
     onSetMetric: (datasetId: string, metric: MetricKind) => void;
     onSetQnormExp?: (datasetId: string, qnormExp: number) => void;
     onSetOutlierSigma: (tabId: string, sigma: number) => void;
@@ -164,6 +170,11 @@
     onAddFormulaExpression,
     onUpdateFormulaExpression,
     onRemoveFormulaExpression,
+    onReorderFormulaExpressions,
+    detachedFormulaTabIds,
+    resolveFormulaTab,
+    onDetachFormulaEditor,
+    onFocusTab,
     onSetMetric,
     onSetOutlierSigma,
     onSetDatasetOutlierSigma,
@@ -1029,14 +1040,38 @@
           {windowEnd}
           {fps}
           wheelZoomEnabled={isActivePane}
+          editorDetached={detachedFormulaTabIds?.has(activeTab.id) ?? false}
           onRequestFocus={handlePaneFocus}
           onUpdateTab={(patch) => onUpdateFormulaTab?.(activeTab.id, patch)}
           onAddExpression={(initial) => onAddFormulaExpression?.(activeTab.id, initial) ?? null}
           onUpdateExpression={(exprId, patch, recordHistory) =>
             onUpdateFormulaExpression?.(activeTab.id, exprId, patch, recordHistory)}
           onRemoveExpression={(exprId) => onRemoveFormulaExpression?.(activeTab.id, exprId)}
+          onReorderExpressions={onReorderFormulaExpressions
+            ? (fromIndex, toIndex) => onReorderFormulaExpressions(activeTab.id, fromIndex, toIndex)
+            : undefined}
+          onDetachEditor={onDetachFormulaEditor ? () => onDetachFormulaEditor(activeTab.id) : undefined}
           {onWindowChange}
         />
+      {:else if activeTab?.kind === 'formula-editor'}
+        {@const linkedFormula = resolveFormulaTab?.(activeTab.formulaTabId) ?? null}
+        {#if linkedFormula !== null}
+          <FormulaEditorTabView
+            formulaTab={linkedFormula.tab}
+            {datasets}
+            {frameCount}
+            {frameOffset}
+            {fps}
+            onAddExpression={(initial) => onAddFormulaExpression?.(linkedFormula.tab.id, initial) ?? null}
+            onUpdateExpression={(exprId, patch, recordHistory) =>
+              onUpdateFormulaExpression?.(linkedFormula.tab.id, exprId, patch, recordHistory)}
+            onRemoveExpression={(exprId) => onRemoveFormulaExpression?.(linkedFormula.tab.id, exprId)}
+            onReorderExpressions={onReorderFormulaExpressions
+              ? (fromIndex, toIndex) => onReorderFormulaExpressions(linkedFormula.tab.id, fromIndex, toIndex)
+              : undefined}
+            onFocusGraphTab={onFocusTab ? () => onFocusTab(linkedFormula.paneId, linkedFormula.tab.id) : undefined}
+          />
+        {/if}
       {:else}
         <div
           data-empty-pane-launcher

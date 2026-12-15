@@ -441,4 +441,175 @@ describe('FormulaTabView', () => {
     flushSync();
     expect(container.querySelector('[data-formula-sidebar]')).not.toBeNull();
   });
+
+  it('places Formula Help at the top-left of the toolbar and removes the old Presets button', () => {
+    const butter = makeButteraugliDataset('ds-b', 'butter.json', '#a78bfa');
+
+    const container = render(FormulaTabView, {
+      tab: makeFormulaTab([]),
+      datasets: [butter],
+      frameCount: 120,
+      frameOffset: 0,
+      windowStart: 0,
+      windowEnd: 119,
+      fps: 24,
+      onUpdateTab: vi.fn(),
+      onAddExpression: vi.fn(() => null),
+      onUpdateExpression: vi.fn(),
+      onRemoveExpression: vi.fn(),
+      onWindowChange: vi.fn(),
+    });
+
+    expect(container.querySelector('[data-formula-presets-trigger]')).toBeNull();
+    const toolbar = container.querySelector('[data-formula-toolbar]')!;
+    const firstToolbarButton = toolbar.querySelector('button');
+    expect(firstToolbarButton?.hasAttribute('data-formula-fn-help-trigger')).toBe(true);
+    expect(firstToolbarButton?.textContent).toContain('Formula Help');
+  });
+
+  it('resizes the expression sidebar via gutter drag (clamped to 220px..68%) and resets to 300px on double-click', () => {
+    const butter = makeButteraugliDataset('ds-b', 'butter.json', '#a78bfa');
+
+    const container = render(FormulaTabView, {
+      tab: makeFormulaTab([]),
+      datasets: [butter],
+      frameCount: 120,
+      frameOffset: 0,
+      windowStart: 0,
+      windowEnd: 119,
+      fps: 24,
+      onUpdateTab: vi.fn(),
+      onAddExpression: vi.fn(() => null),
+      onUpdateExpression: vi.fn(),
+      onRemoveExpression: vi.fn(),
+      onWindowChange: vi.fn(),
+    });
+
+    const sidebar = container.querySelector<HTMLElement>('[data-formula-sidebar]')!;
+    const gutter = container.querySelector<HTMLElement>('[data-formula-sidebar-gutter]')!;
+    const splitBody = sidebar.parentElement!;
+    vi.spyOn(splitBody, 'getBoundingClientRect').mockReturnValue({
+      x: 0,
+      y: 0,
+      left: 0,
+      top: 0,
+      right: 1000,
+      bottom: 600,
+      width: 1000,
+      height: 600,
+      toJSON: () => ({}),
+    });
+
+    expect(sidebar.style.width).toBe('300px');
+
+    const PointerEventCtor = globalThis.PointerEvent ?? MouseEvent;
+    gutter.dispatchEvent(new PointerEventCtor('pointerdown', { button: 0, clientX: 300, bubbles: true }));
+    gutter.dispatchEvent(new PointerEventCtor('pointermove', { button: 0, clientX: 440, bubbles: true }));
+    flushSync();
+    expect(sidebar.style.width).toBe('440px');
+
+    // Clamps to 68% of 1000px = 680px.
+    gutter.dispatchEvent(new PointerEventCtor('pointermove', { button: 0, clientX: 900, bubbles: true }));
+    flushSync();
+    expect(sidebar.style.width).toBe('680px');
+
+    // Clamps to minimum 220px.
+    gutter.dispatchEvent(new PointerEventCtor('pointermove', { button: 0, clientX: 50, bubbles: true }));
+    flushSync();
+    expect(sidebar.style.width).toBe('220px');
+
+    gutter.dispatchEvent(new PointerEventCtor('pointerup', { button: 0, clientX: 50, bubbles: true }));
+    flushSync();
+
+    // Double-click resets to default 300px.
+    gutter.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+    flushSync();
+    expect(sidebar.style.width).toBe('300px');
+  });
+
+  it('triggers onDetachEditor from Split to tab button and hides inline sidebar when editorDetached is true', () => {
+    const butter = makeButteraugliDataset('ds-b', 'butter.json', '#a78bfa');
+    const onDetachEditor = vi.fn();
+
+    const inlineContainer = render(FormulaTabView, {
+      tab: makeFormulaTab([]),
+      datasets: [butter],
+      frameCount: 120,
+      frameOffset: 0,
+      windowStart: 0,
+      windowEnd: 119,
+      fps: 24,
+      editorDetached: false,
+      onDetachEditor,
+      onUpdateTab: vi.fn(),
+      onAddExpression: vi.fn(() => null),
+      onUpdateExpression: vi.fn(),
+      onRemoveExpression: vi.fn(),
+      onWindowChange: vi.fn(),
+    });
+
+    const detachBtn = inlineContainer.querySelector<HTMLButtonElement>('[data-formula-detach-btn]')!;
+    expect(detachBtn).not.toBeNull();
+    expect(detachBtn.getAttribute('title')).toBeNull();
+    detachBtn.click();
+    expect(onDetachEditor).toHaveBeenCalledTimes(1);
+
+    const detachedContainer = render(FormulaTabView, {
+      tab: makeFormulaTab([]),
+      datasets: [butter],
+      frameCount: 120,
+      frameOffset: 0,
+      windowStart: 0,
+      windowEnd: 119,
+      fps: 24,
+      editorDetached: true,
+      onDetachEditor,
+      onUpdateTab: vi.fn(),
+      onAddExpression: vi.fn(() => null),
+      onUpdateExpression: vi.fn(),
+      onRemoveExpression: vi.fn(),
+      onWindowChange: vi.fn(),
+    });
+
+    expect(detachedContainer.querySelector('[data-formula-sidebar]')).toBeNull();
+    expect(detachedContainer.querySelector('[data-formula-sidebar-gutter]')).toBeNull();
+    const focusDetachedBtn = detachedContainer.querySelector<HTMLButtonElement>('[data-formula-focus-detached]')!;
+    expect(focusDetachedBtn).not.toBeNull();
+    focusDetachedBtn.click();
+    expect(onDetachEditor).toHaveBeenCalledTimes(2);
+  });
+
+  it('reverses visible series order for MetricChart z-order and triggers onReorderExpressions from layer buttons', () => {
+    const butter = makeButteraugliDataset('ds-b', 'butter.json', '#a78bfa');
+    const onReorderExpressions = vi.fn();
+
+    const container = render(FormulaTabView, {
+      tab: makeFormulaTab([
+        { id: 'expr-top', expression: 'norm3', label: 'Top', color: '#a78bfa', visible: true },
+        { id: 'expr-bottom', expression: 'qnorm', label: 'Bottom', color: '#60a5fa', visible: true },
+      ]),
+      datasets: [butter],
+      frameCount: 120,
+      frameOffset: 0,
+      windowStart: 0,
+      windowEnd: 119,
+      fps: 24,
+      onReorderExpressions,
+      onUpdateTab: vi.fn(),
+      onAddExpression: vi.fn(() => null),
+      onUpdateExpression: vi.fn(),
+      onRemoveExpression: vi.fn(),
+      onWindowChange: vi.fn(),
+    });
+
+    // Top expression in list is passed last to ECharts so it renders on top (highest z-order).
+    const lastCall = chartMocks.instances[0].setOption.mock.calls.at(-1);
+    const option = lastCall?.[0] as { series?: Array<{ id?: string; type?: string }> } | undefined;
+    const lineSeriesIds = (option?.series ?? []).filter((entry) => entry.type === 'line').map((entry) => entry.id);
+    expect(lineSeriesIds).toEqual(['expr-bottom', 'expr-top']);
+
+    // Clicking Move Up on the second expression moves index 1 -> 0.
+    container.querySelector<HTMLButtonElement>('[data-formula-move-up="expr-bottom"]')?.click();
+    expect(onReorderExpressions).toHaveBeenCalledWith(1, 0);
+  });
 });

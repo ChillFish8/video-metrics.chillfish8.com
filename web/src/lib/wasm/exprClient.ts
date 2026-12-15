@@ -1,4 +1,5 @@
-import { getWasm } from './loader';
+import type { FormulaExpression } from '../types';
+import { getWasm, isWasmReady } from './loader';
 
 export interface FormulaVariableInput {
   name: string;
@@ -78,4 +79,55 @@ export function evaluateFormula(request: FormulaEvalRequest): FormulaEvalResult 
   } catch (error: unknown) {
     throw normalizeError(error);
   }
+}
+
+export function evaluateFormulaExpressions(input: {
+  expressions: readonly FormulaExpression[];
+  frameCount: number;
+  frameOffset: number;
+  fps: number | null;
+  variables: readonly FormulaVariableInput[];
+  seriesArrays: readonly Float64Array[];
+}): Map<string, FormulaEvalResult | null> {
+  const results = new Map<string, FormulaEvalResult | null>();
+  const wasmReady = isWasmReady();
+
+  for (const expr of input.expressions) {
+    if (expr.expression.trim().length === 0) {
+      results.set(expr.id, null);
+      continue;
+    }
+
+    if (!wasmReady) {
+      results.set(expr.id, {
+        ok: false,
+        error: {
+          message: 'Expression engine is still initializing',
+          start: 0,
+          end: 0,
+        },
+      });
+      continue;
+    }
+
+    try {
+      const result = evaluateFormula({
+        source: expr.expression,
+        frameCount: input.frameCount,
+        frameOffset: input.frameOffset,
+        fps: input.fps,
+        variables: input.variables,
+        seriesArrays: input.seriesArrays,
+      });
+      results.set(expr.id, result);
+    } catch (error: unknown) {
+      const message = error instanceof Error ? error.message : 'Formula evaluation failed';
+      results.set(expr.id, {
+        ok: false,
+        error: { message, start: 0, end: 0 },
+      });
+    }
+  }
+
+  return results;
 }

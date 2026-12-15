@@ -211,6 +211,21 @@ function cloneEditorTab(tab: EditorTab): EditorTab | null {
     return cloneFormulaTab(tab);
   }
 
+  if (tab.kind === 'formula-editor') {
+    const raw = tab as unknown as Record<string, unknown>;
+    const formulaTabId = typeof raw.formulaTabId === 'string' ? raw.formulaTabId : '';
+    if (formulaTabId.length === 0) {
+      return null;
+    }
+
+    return {
+      id: tab.id,
+      kind: 'formula-editor',
+      title: typeof raw.title === 'string' && raw.title.trim().length > 0 ? raw.title : 'Formula Expressions',
+      formulaTabId,
+    };
+  }
+
   return null;
 }
 

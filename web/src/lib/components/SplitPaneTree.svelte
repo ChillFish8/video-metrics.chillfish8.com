@@ -75,6 +75,10 @@
       recordHistory?: boolean,
     ) => void;
     onRemoveFormulaExpression?: (paneId: string, tabId: string, exprId: string) => void;
+    onReorderFormulaExpressions?: (paneId: string, tabId: string, fromIndex: number, toIndex: number) => void;
+    detachedFormulaTabIds?: ReadonlySet<string>;
+    resolveFormulaTab?: (formulaTabId: string) => { paneId: string; tab: FormulaTab } | null;
+    onDetachFormulaEditor?: (paneId: string, formulaTabId: string) => void;
     onSetMetric: (datasetId: string, metric: MetricKind) => void;
     onSetQnormExp: (datasetId: string, qnormExp: number) => void;
     onSetOutlierSigma: (paneId: string, tabId: string, sigma: number) => void;
@@ -124,6 +128,10 @@
     onAddFormulaExpression,
     onUpdateFormulaExpression,
     onRemoveFormulaExpression,
+    onReorderFormulaExpressions,
+    detachedFormulaTabIds,
+    resolveFormulaTab,
+    onDetachFormulaEditor,
     onSetMetric,
     onSetQnormExp,
     onSetOutlierSigma,
@@ -312,6 +320,15 @@
         onRemoveFormulaExpression={onRemoveFormulaExpression
           ? (tabId, exprId) => onRemoveFormulaExpression(pane.id, tabId, exprId)
           : undefined}
+        onReorderFormulaExpressions={onReorderFormulaExpressions
+          ? (tabId, fromIndex, toIndex) => onReorderFormulaExpressions(pane.id, tabId, fromIndex, toIndex)
+          : undefined}
+        {detachedFormulaTabIds}
+        {resolveFormulaTab}
+        onDetachFormulaEditor={onDetachFormulaEditor
+          ? (formulaTabId) => onDetachFormulaEditor(pane.id, formulaTabId)
+          : undefined}
+        onFocusTab={onSelectTab}
         {onSetMetric}
         {onSetQnormExp}
         onSetOutlierSigma={(tabId, sigma) => onSetOutlierSigma(pane.id, tabId, sigma)}
@@ -378,6 +395,10 @@
         {onAddFormulaExpression}
         {onUpdateFormulaExpression}
         {onRemoveFormulaExpression}
+        {onReorderFormulaExpressions}
+        {detachedFormulaTabIds}
+        {resolveFormulaTab}
+        {onDetachFormulaEditor}
         {onSetMetric}
         {onSetQnormExp}
         {onSetOutlierSigma}
@@ -456,6 +477,10 @@
         {onAddFormulaExpression}
         {onUpdateFormulaExpression}
         {onRemoveFormulaExpression}
+        {onReorderFormulaExpressions}
+        {detachedFormulaTabIds}
+        {resolveFormulaTab}
+        {onDetachFormulaEditor}
         {onSetMetric}
         {onSetQnormExp}
         {onSetOutlierSigma}
@@ -521,6 +546,10 @@
           {onAddFormulaExpression}
           {onUpdateFormulaExpression}
           {onRemoveFormulaExpression}
+          {onReorderFormulaExpressions}
+          {detachedFormulaTabIds}
+          {resolveFormulaTab}
+          {onDetachFormulaEditor}
           {onSetMetric}
           {onSetQnormExp}
           {onSetOutlierSigma}

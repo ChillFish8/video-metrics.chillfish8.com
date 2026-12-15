@@ -1057,4 +1057,74 @@ describe('WorkspaceStore', () => {
       expect(restoredFormula.expressions[0].visible).toBe(false);
     }
   });
+
+  it('detaches FormulaEditorTab into a split pane, focuses existing without duplicating, skips it in URL share, and prunes on FormulaTab close', () => {
+    const store = new WorkspaceStore();
+    store.ingestRawFiles([{ filename: 'clip_ssimu2.json', raw: makeSeriesJson(32, 84) }]);
+
+    const sourcePaneId = store.panes[0].id;
+    const formulaTab = store.openFormulaTab(sourcePaneId);
+    store.updateFormulaTab(sourcePaneId, formulaTab.id, { title: 'Custom Metric' });
+
+    const detached = store.detachFormulaEditorToTab(formulaTab.id, sourcePaneId);
+    expect(detached).not.toBeNull();
+    expect(detached?.kind).toBe('formula-editor');
+    expect(detached?.title).toBe('Custom Metric Expressions');
+    expect(detached?.formulaTabId).toBe(formulaTab.id);
+    expect(store.panes).toHaveLength(2);
+
+    const detachedPane = store.panes.find((pane) => pane.tabs.some((tab) => tab.id === detached!.id))!;
+    expect(detachedPane.id).not.toBe(sourcePaneId);
+    expect(store.activePaneId).toBe(detachedPane.id);
+
+    // Detaching again focuses the existing formula-editor tab without creating a duplicate.
+    store.focusPane(sourcePaneId);
+    const refocused = store.detachFormulaEditorToTab(formulaTab.id, sourcePaneId);
+    expect(refocused?.id).toBe(detached?.id);
+    expect(store.panes).toHaveLength(2);
+    expect(store.activePaneId).toBe(detachedPane.id);
+
+    // Mutating expressions from the detached pane's context updates the linked FormulaTab.
+    const added = store.addFormulaExpression(detachedPane.id, formulaTab.id, { expression: 'd1 + 1', label: 'A' });
+    expect(added).not.toBeNull();
+    const linked = store.panes.find((pane) => pane.id === sourcePaneId)?.tabs.find((tab) => tab.id === formulaTab.id);
+    expect(linked?.kind === 'formula' && linked.expressions).toHaveLength(1);
+
+    // URL share encoding skips formula-editor tabs cleanly.
+    const share = store.buildSharePayload({ precision: 'high' });
+    expect(share.allowed).toBe(true);
+    const restored = new WorkspaceStore();
+    restored.hydrateFromEncodedShare(share.encoded!);
+    expect(restored.panes.flatMap((pane) => pane.tabs).some((tab) => tab.kind === 'formula-editor')).toBe(false);
+
+    // Closing the linked FormulaTab automatically prunes the orphan formula-editor tab and its empty pane.
+    store.closeTab(sourcePaneId, formulaTab.id);
+    expect(store.panes.flatMap((pane) => pane.tabs).some((tab) => tab.kind === 'formula-editor')).toBe(false);
+    expect(store.panes).toHaveLength(1);
+  });
+
+  it('reorders formula expressions with undo/redo support', () => {
+    const store = new WorkspaceStore();
+    store.ingestRawFiles([{ filename: 'clip_ssimu2.json', raw: makeSeriesJson(24, 84) }]);
+
+    const paneId = store.panes[0].id;
+    const formulaTab = store.openFormulaTab(paneId);
+    const first = store.addFormulaExpression(paneId, formulaTab.id, { expression: 'd1', label: 'First' })!;
+    const second = store.addFormulaExpression(paneId, formulaTab.id, { expression: 'd1 + 1', label: 'Second' })!;
+    const third = store.addFormulaExpression(paneId, formulaTab.id, { expression: 'd1 + 2', label: 'Third' })!;
+
+    store.reorderFormulaExpressions(paneId, formulaTab.id, 2, 0);
+    const getIds = () => {
+      const tab = store.panes[0].tabs.find((entry) => entry.id === formulaTab.id);
+      return tab?.kind === 'formula' ? tab.expressions.map((entry) => entry.id) : [];
+    };
+
+    expect(getIds()).toEqual([third.id, first.id, second.id]);
+
+    expect(store.undo()).toBe(true);
+    expect(getIds()).toEqual([first.id, second.id, third.id]);
+
+    expect(store.redo()).toBe(true);
+    expect(getIds()).toEqual([third.id, first.id, second.id]);
+  });
 });

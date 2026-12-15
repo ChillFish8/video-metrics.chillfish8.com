@@ -16,7 +16,7 @@ export type ShiftUnit = 'score' | 'jod_per_frame';
 export type OutlierDisplayMode = 'markers' | 'raw' | 'prune';
 export type PaneOrientation = 'horizontal' | 'vertical';
 export type DropZoneDirection = 'left' | 'right' | 'top' | 'bottom' | 'center';
-export type EditorTabKind = 'graph' | 'analytics' | 'formula';
+export type EditorTabKind = 'graph' | 'analytics' | 'formula' | 'formula-editor';
 export type SharePaneOrientation = PaneOrientation;
 
 export interface LayoutLeafNode {
@@ -252,7 +252,14 @@ export interface FormulaTab {
   invertY: boolean;
 }
 
-export type EditorTab = GraphTab | AnalyticsTab | FormulaTab;
+export interface FormulaEditorTab {
+  id: string;
+  kind: 'formula-editor';
+  title: string;
+  formulaTabId: string;
+}
+
+export type EditorTab = GraphTab | AnalyticsTab | FormulaTab | FormulaEditorTab;
 
 export interface ShareBannerInfo {
   precision: ShareBundleQuality;

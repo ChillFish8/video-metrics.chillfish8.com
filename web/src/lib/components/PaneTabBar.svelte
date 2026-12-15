@@ -1,5 +1,16 @@
 <script lang="ts">
-  import { BarChart3, Check, Copy, GripVertical, LineChart, Pencil, Plus, SquareFunction, X } from '@lucide/svelte';
+  import {
+    BarChart3,
+    Check,
+    Copy,
+    GripVertical,
+    LineChart,
+    Pencil,
+    Plus,
+    Sigma,
+    SquareFunction,
+    X,
+  } from '@lucide/svelte';
   import type { Snippet } from 'svelte';
 
   import { clickOutside } from '../clickOutside';
@@ -405,6 +416,8 @@
               <LineChart size={12} class="shrink-0 text-muted" aria-hidden="true" data-tab-icon="graph" />
             {:else if tab.kind === 'formula'}
               <SquareFunction size={12} class="shrink-0 text-accent" aria-hidden="true" data-tab-icon="formula" />
+            {:else if tab.kind === 'formula-editor'}
+              <Sigma size={12} class="shrink-0 text-accent" aria-hidden="true" data-tab-icon="formula-editor" />
             {:else}
               <BarChart3 size={12} class="shrink-0 text-muted" aria-hidden="true" data-tab-icon="analytics" />
             {/if}
@@ -422,15 +435,17 @@
               >
                 <Pencil size={11} aria-hidden="true" />
               </button>
-              <button
-                type="button"
-                aria-label="Duplicate tab {tab.title}"
-                title="Duplicate tab"
-                onclick={() => onDuplicateTab(tab.id)}
-                class="inline-flex size-5 items-center justify-center rounded text-hint hover:bg-white/[0.08] hover:text-fg"
-              >
-                <Copy size={11} aria-hidden="true" />
-              </button>
+              {#if tab.kind !== 'formula-editor'}
+                <button
+                  type="button"
+                  aria-label="Duplicate tab {tab.title}"
+                  title="Duplicate tab"
+                  onclick={() => onDuplicateTab(tab.id)}
+                  class="inline-flex size-5 items-center justify-center rounded text-hint hover:bg-white/[0.08] hover:text-fg"
+                >
+                  <Copy size={11} aria-hidden="true" />
+                </button>
+              {/if}
             {/if}
 
             <button

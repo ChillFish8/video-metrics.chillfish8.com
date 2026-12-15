@@ -10,10 +10,8 @@ import {
   dockTabAtRootEdge,
   dockTabInLayout,
   equalizeSplitRatios,
-  getRootOrientation,
   mergeAllPanesIntoSingle,
   moveTabBetweenPanes,
-  removeLeafFromTree,
   splitPaneInLayout,
   updateSplitRatio,
   type PaneLayoutMutationResult,
@@ -34,6 +32,7 @@ import type {
   DropZoneDirection,
   EditorPaneState,
   EditorTab,
+  FormulaEditorTab,
   FormulaExpression,
   FormulaTab,
   GraphTab,
@@ -59,10 +58,14 @@ import {
   buildAnalyticsTab as createAnalyticsTab,
   buildFormulaTab as createFormulaTab,
   buildGraphTab as createGraphTab,
+  closePaneInWorkspace,
+  detachFormulaEditorInWorkspace,
   ensureActivePaneInWorkspace,
   insertTabIntoPanes,
+  pruneOrphanFormulaEditorTabsInLayout,
   removeFormulaExpressionInPanes,
   renameTabInPanes,
+  reorderFormulaExpressionsInPanes,
   resolveSplitFallbackTab,
   updateFormulaExpressionInPanes,
   updateFormulaTabInPanes,
@@ -97,6 +100,7 @@ export type {
   EditorPaneState,
   EditorTab,
   EditorTabKind,
+  FormulaEditorTab,
   FormulaExpression,
   FormulaTab,
   GraphTab,
@@ -617,19 +621,16 @@ export class WorkspaceStore {
   }
 
   closePane(paneId: string): void {
-    if (this.panes.length <= 1) return;
-    const index = this.panes.findIndex((pane) => pane.id === paneId);
-    if (index === -1) return;
-
+    const result = closePaneInWorkspace({
+      panes: this.panes,
+      layoutTree: this.layoutTree,
+      paneOrientation: this.paneOrientation,
+      activePaneId: this.activePaneId,
+      paneId,
+    });
+    if (result === null) return;
     this.recordUndoCheckpoint();
-    const paneMap = new Map(this.panes.filter((pane) => pane.id !== paneId).map((pane) => [pane.id, pane]));
-    const nextTree = removeLeafFromTree(this.layoutTree, paneId);
-    this.syncTreeAndPanes(nextTree, paneMap);
-    this.paneOrientation = getRootOrientation(this.layoutTree, this.paneOrientation);
-
-    if (this.activePaneId === paneId) {
-      this.activePaneId = this.panes[Math.min(index, this.panes.length - 1)]?.id ?? null;
-    }
+    this.applyLayoutMutation(result);
   }
 
   private clearPaneFlash(): void {
@@ -695,6 +696,31 @@ export class WorkspaceStore {
     return tab;
   }
 
+  detachFormulaEditorToTab(formulaTabId: string, sourcePaneId: string): FormulaEditorTab | null {
+    const result = detachFormulaEditorInWorkspace({
+      panes: this.panes,
+      layoutTree: this.layoutTree,
+      activePane: this.activePane,
+      paneOrientation: this.paneOrientation,
+      formulaTabId,
+      sourcePaneId,
+      maxPanes: MAX_EDITOR_PANES,
+      createTabId: () => this.createId('tab'),
+      createPaneId: () => this.createId('pane'),
+      createSplitId: () => this.createId('split'),
+      ensureActivePane: () => this.ensureActivePane(),
+    });
+    if (result === null) return null;
+    if (result.kind === 'focus') {
+      this.selectTab(result.paneId, result.tab.id);
+      this.flashPane(result.paneId);
+      return result.tab;
+    }
+    this.recordUndoCheckpoint();
+    this.applyLayoutMutation(result.mutation);
+    return result.tab;
+  }
+
   selectTab(paneId: string, tabId: string): void {
     const pane = this.panes.find((entry) => entry.id === paneId);
     if (!pane || !pane.tabs.some((tab) => tab.id === tabId)) return;
@@ -736,7 +762,7 @@ export class WorkspaceStore {
     });
     if (result === null) return;
     this.recordUndoCheckpoint();
-    this.applyLayoutMutation(result);
+    this.applyLayoutMutation(pruneOrphanFormulaEditorTabsInLayout(result));
   }
 
   reorderTabsInPane(paneId: string, fromIndex: number, toIndex: number): void {
@@ -955,6 +981,13 @@ export class WorkspaceStore {
 
   removeFormulaExpression(paneId: string, tabId: string, exprId: string): void {
     const nextPanes = removeFormulaExpressionInPanes(this.panes, paneId, tabId, exprId);
+    if (nextPanes === null) return;
+    this.recordUndoCheckpoint();
+    this.panes = nextPanes;
+  }
+
+  reorderFormulaExpressions(paneId: string, tabId: string, fromIndex: number, toIndex: number): void {
+    const nextPanes = reorderFormulaExpressionsInPanes(this.panes, paneId, tabId, fromIndex, toIndex);
     if (nextPanes === null) return;
     this.recordUndoCheckpoint();
     this.panes = nextPanes;

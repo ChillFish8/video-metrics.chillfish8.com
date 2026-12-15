@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { AlertTriangle, Eye, EyeOff, Trash2, X } from '@lucide/svelte';
+  import { AlertTriangle, ChevronDown, ChevronUp, Eye, EyeOff, GripVertical, Trash2, X } from '@lucide/svelte';
 
   import { clickOutside } from '../clickOutside';
   import { formatScore, HIGHLIGHT_PALETTE } from '../metricScale';
@@ -11,9 +11,13 @@
   interface Props {
     expr: FormulaExpression;
     index: number;
+    totalCount?: number;
     isLast: boolean;
     isFocused: boolean;
     evalResult: FormulaEvalResult | null;
+    canReorder?: boolean;
+    isDragging?: boolean;
+    dropEdge?: 'before' | 'after' | null;
     onChangeExpression: (expression: string) => void;
     onChangeLabel: (label: string) => void;
     onChangeColor: (color: string, recordHistory?: boolean) => void;
@@ -21,14 +25,24 @@
     onRemove: () => void;
     onAddAfter: () => void;
     onFocusInput: (inputEl: HTMLInputElement) => void;
+    onMoveUp?: () => void;
+    onMoveDown?: () => void;
+    onDragStartRow?: (event: DragEvent) => void;
+    onDragOverRow?: (event: DragEvent) => void;
+    onDropRow?: (event: DragEvent) => void;
+    onDragEndRow?: () => void;
   }
 
   let {
     expr,
     index,
+    totalCount = 1,
     isLast,
     isFocused,
     evalResult,
+    canReorder = false,
+    isDragging = false,
+    dropEdge = null,
     onChangeExpression,
     onChangeLabel,
     onChangeColor,
@@ -36,6 +50,12 @@
     onRemove,
     onAddAfter,
     onFocusInput,
+    onMoveUp,
+    onMoveDown,
+    onDragStartRow,
+    onDragOverRow,
+    onDropRow,
+    onDragEndRow,
   }: Props = $props();
 
   const oklchHueGradient = buildOklchHueGradient();
@@ -71,6 +91,18 @@
   }
 
   function handleExprKeydown(event: KeyboardEvent): void {
+    if (event.altKey && event.key === 'ArrowUp' && canReorder && index > 0 && onMoveUp) {
+      event.preventDefault();
+      onMoveUp();
+      return;
+    }
+
+    if (event.altKey && event.key === 'ArrowDown' && canReorder && index < totalCount - 1 && onMoveDown) {
+      event.preventDefault();
+      onMoveDown();
+      return;
+    }
+
     if (event.key === 'Enter' && isLast) {
       event.preventDefault();
       onAddAfter();
@@ -79,16 +111,47 @@
 </script>
 
 <div
+  role="presentation"
   data-formula-row={expr.id}
   data-formula-row-focused={isFocused ? 'true' : 'false'}
-  class="flex rounded-md border transition-colors {hasError
+  ondragover={canReorder ? onDragOverRow : undefined}
+  ondrop={canReorder ? onDropRow : undefined}
+  class="relative flex rounded-md border transition-colors {isDragging ? 'opacity-50' : ''} {hasError
     ? 'border-danger/60 bg-page/80'
     : isFocused
       ? 'border-accent/60 bg-page/90'
       : 'border-rule bg-page/65 hover:border-rule-strong'}"
 >
+  {#if dropEdge !== null}
+    <span
+      data-formula-row-drop-indicator={dropEdge}
+      aria-hidden="true"
+      class="pointer-events-none absolute inset-x-1 z-20 h-0.5 rounded-full bg-accent shadow-[0_0_6px_rgba(167,139,250,0.65)] {dropEdge ===
+      'before'
+        ? '-top-1'
+        : '-bottom-1'}"
+    ></span>
+  {/if}
+
   <div class="flex w-9 shrink-0 flex-col items-center justify-between gap-1.5 border-r border-rule bg-page/70 py-2">
-    <span class="font-mono text-[10px] text-hint select-none">{index + 1}</span>
+    {#if canReorder}
+      <Tooltip text="Drag to reorder layer" side="right">
+        <button
+          type="button"
+          draggable="true"
+          data-formula-drag-handle={expr.id}
+          aria-label="Drag to reorder expression {index + 1}"
+          ondragstart={onDragStartRow}
+          ondragend={onDragEndRow}
+          class="inline-flex h-4 w-6 cursor-grab items-center justify-center gap-0.5 rounded text-hint transition-colors hover:bg-white/[0.06] hover:text-fg active:cursor-grabbing"
+        >
+          <GripVertical size={10} aria-hidden="true" />
+          <span class="font-mono text-[9px] select-none">{index + 1}</span>
+        </button>
+      </Tooltip>
+    {:else}
+      <span class="font-mono text-[10px] text-hint select-none">{index + 1}</span>
+    {/if}
 
     <div class="relative" use:clickOutside={{ enabled: colorPickerOpen, onClose: () => (colorPickerOpen = false) }}>
       <Tooltip text="Expression color" side="right">
@@ -193,6 +256,34 @@
         oninput={(event) => onChangeLabel((event.currentTarget as HTMLInputElement).value)}
         class="h-5 min-w-0 flex-1 rounded border border-transparent bg-transparent px-1 text-[11px] font-medium text-muted placeholder:text-hint/70 hover:border-rule focus:border-accent focus:bg-well focus:text-fg focus:outline-none"
       />
+
+      {#if canReorder && totalCount > 1}
+        <Tooltip text="Move layer up" side="top">
+          <button
+            type="button"
+            data-formula-move-up={expr.id}
+            aria-label="Move expression {index + 1} up"
+            disabled={index === 0}
+            onclick={onMoveUp}
+            class="inline-flex size-5 shrink-0 items-center justify-center rounded text-hint transition-colors hover:bg-white/[0.06] hover:text-fg disabled:cursor-not-allowed disabled:opacity-30"
+          >
+            <ChevronUp size={12} aria-hidden="true" />
+          </button>
+        </Tooltip>
+
+        <Tooltip text="Move layer down" side="top">
+          <button
+            type="button"
+            data-formula-move-down={expr.id}
+            aria-label="Move expression {index + 1} down"
+            disabled={isLast}
+            onclick={onMoveDown}
+            class="inline-flex size-5 shrink-0 items-center justify-center rounded text-hint transition-colors hover:bg-white/[0.06] hover:text-fg disabled:cursor-not-allowed disabled:opacity-30"
+          >
+            <ChevronDown size={12} aria-hidden="true" />
+          </button>
+        </Tooltip>
+      {/if}
 
       <Tooltip text="Remove expression" side="top">
         <button

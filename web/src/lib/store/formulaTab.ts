@@ -1,10 +1,20 @@
-import { buildBalancedSplitTree, collectLeafPaneIds, createLeafNode, splitLeafInTree } from '../layoutTree';
+import {
+  buildBalancedSplitTree,
+  closeTabInLayout,
+  collectLeafPaneIds,
+  createLeafNode,
+  getRootOrientation,
+  removeLeafFromTree,
+  splitLeafInTree,
+  type PaneLayoutMutationResult,
+} from '../layoutTree';
 import { defaultInvertY } from '../metricScale';
 import { pickNonConflictingOklchColor } from '../oklchColor';
 import type {
   AnalyticsTab,
   EditorPaneState,
   EditorTab,
+  FormulaEditorTab,
   FormulaExpression,
   FormulaTab,
   GraphTab,
@@ -149,19 +159,72 @@ export function updateGraphTabInPanes(
   );
 }
 
+export function buildFormulaEditorTab(createTabId: () => string, formulaTab: FormulaTab): FormulaEditorTab {
+  return {
+    id: createTabId(),
+    kind: 'formula-editor',
+    title: `${formulaTab.title} Expressions`,
+    formulaTabId: formulaTab.id,
+  };
+}
+
+export function findFormulaTabById(
+  panes: readonly EditorPaneState[],
+  formulaTabId: string,
+): { pane: EditorPaneState; tab: FormulaTab } | null {
+  for (const pane of panes) {
+    for (const tab of pane.tabs) {
+      if (tab.kind === 'formula' && tab.id === formulaTabId) {
+        return { pane, tab };
+      }
+    }
+  }
+
+  return null;
+}
+
+export function findFormulaEditorTabFor(
+  panes: readonly EditorPaneState[],
+  formulaTabId: string,
+): { pane: EditorPaneState; tab: FormulaEditorTab } | null {
+  for (const pane of panes) {
+    for (const tab of pane.tabs) {
+      if (tab.kind === 'formula-editor' && tab.formulaTabId === formulaTabId) {
+        return { pane, tab };
+      }
+    }
+  }
+
+  return null;
+}
+
+function resolveFormulaTargetPane(
+  panes: readonly EditorPaneState[],
+  paneId: string,
+  tabId: string,
+): { paneId: string; tab: FormulaTab } | null {
+  const direct = panes.find((pane) => pane.id === paneId)?.tabs.find((tab) => tab.id === tabId);
+  if (direct && direct.kind === 'formula') {
+    return { paneId, tab: direct };
+  }
+
+  const found = findFormulaTabById(panes, tabId);
+  return found !== null ? { paneId: found.pane.id, tab: found.tab } : null;
+}
+
 export function updateFormulaTabInPanes(
   panes: readonly EditorPaneState[],
   paneId: string,
   tabId: string,
   patch: Partial<Omit<FormulaTab, 'id' | 'kind'>>,
 ): EditorPaneState[] | null {
-  const target = panes.find((pane) => pane.id === paneId)?.tabs.find((tab) => tab.id === tabId);
-  if (!target || target.kind !== 'formula') {
+  const resolved = resolveFormulaTargetPane(panes, paneId, tabId);
+  if (resolved === null) {
     return null;
   }
 
   return panes.map((pane) =>
-    pane.id === paneId
+    pane.id === resolved.paneId
       ? {
           ...pane,
           tabs: pane.tabs.map((tab) => (tab.id === tabId && tab.kind === 'formula' ? { ...tab, ...patch } : tab)),
@@ -178,8 +241,8 @@ export function addFormulaExpressionInPanes(
   initial: { expression?: string; label?: string } = {},
   datasetColors: readonly string[] = [],
 ): { panes: EditorPaneState[]; added: FormulaExpression } | null {
-  const target = panes.find((pane) => pane.id === paneId)?.tabs.find((tab) => tab.id === tabId);
-  if (!target || target.kind !== 'formula' || target.expressions.length >= MAX_FORMULA_EXPRESSIONS) {
+  const resolved = resolveFormulaTargetPane(panes, paneId, tabId);
+  if (resolved === null || resolved.tab.expressions.length >= MAX_FORMULA_EXPRESSIONS) {
     return null;
   }
 
@@ -187,12 +250,12 @@ export function addFormulaExpressionInPanes(
     id: createExprId(),
     expression: initial.expression ?? '',
     label: initial.label ?? '',
-    color: pickNextFormulaColor(target.expressions, datasetColors),
+    color: pickNextFormulaColor(resolved.tab.expressions, datasetColors),
     visible: true,
   };
 
   const nextPanes = panes.map((pane) =>
-    pane.id === paneId
+    pane.id === resolved.paneId
       ? {
           ...pane,
           tabs: pane.tabs.map((tab) =>
@@ -212,17 +275,17 @@ export function updateFormulaExpressionInPanes(
   exprId: string,
   patch: Partial<Omit<FormulaExpression, 'id'>>,
 ): EditorPaneState[] | null {
-  const target = panes.find((pane) => pane.id === paneId)?.tabs.find((tab) => tab.id === tabId);
-  if (!target || target.kind !== 'formula') {
+  const resolved = resolveFormulaTargetPane(panes, paneId, tabId);
+  if (resolved === null) {
     return null;
   }
 
-  if (!target.expressions.some((entry) => entry.id === exprId)) {
+  if (!resolved.tab.expressions.some((entry) => entry.id === exprId)) {
     return null;
   }
 
   return panes.map((pane) =>
-    pane.id === paneId
+    pane.id === resolved.paneId
       ? {
           ...pane,
           tabs: pane.tabs.map((tab) =>
@@ -244,17 +307,17 @@ export function removeFormulaExpressionInPanes(
   tabId: string,
   exprId: string,
 ): EditorPaneState[] | null {
-  const target = panes.find((pane) => pane.id === paneId)?.tabs.find((tab) => tab.id === tabId);
-  if (!target || target.kind !== 'formula') {
+  const resolved = resolveFormulaTargetPane(panes, paneId, tabId);
+  if (resolved === null) {
     return null;
   }
 
-  if (!target.expressions.some((entry) => entry.id === exprId)) {
+  if (!resolved.tab.expressions.some((entry) => entry.id === exprId)) {
     return null;
   }
 
   return panes.map((pane) =>
-    pane.id === paneId
+    pane.id === resolved.paneId
       ? {
           ...pane,
           tabs: pane.tabs.map((tab) =>
@@ -268,6 +331,154 @@ export function removeFormulaExpressionInPanes(
         }
       : pane,
   );
+}
+
+export function reorderFormulaExpressionsInPanes(
+  panes: readonly EditorPaneState[],
+  paneId: string,
+  tabId: string,
+  fromIndex: number,
+  toIndex: number,
+): EditorPaneState[] | null {
+  const resolved = resolveFormulaTargetPane(panes, paneId, tabId);
+  if (resolved === null || resolved.tab.expressions.length <= 1) {
+    return null;
+  }
+
+  const maxIdx = resolved.tab.expressions.length - 1;
+  const from = Math.max(0, Math.min(maxIdx, Math.trunc(fromIndex)));
+  const to = Math.max(0, Math.min(maxIdx, Math.trunc(toIndex)));
+  if (from === to) {
+    return null;
+  }
+
+  const nextExpressions = resolved.tab.expressions.slice();
+  const [moved] = nextExpressions.splice(from, 1);
+  nextExpressions.splice(to, 0, moved);
+
+  return panes.map((pane) =>
+    pane.id === resolved.paneId
+      ? {
+          ...pane,
+          tabs: pane.tabs.map((tab) =>
+            tab.id === tabId && tab.kind === 'formula' ? { ...tab, expressions: nextExpressions } : tab,
+          ),
+        }
+      : pane,
+  );
+}
+
+export function pruneOrphanFormulaEditorTabsInLayout(state: PaneLayoutMutationResult): PaneLayoutMutationResult {
+  const survivingFormulaIds = new Set<string>();
+  for (const pane of state.panes) {
+    for (const tab of pane.tabs) {
+      if (tab.kind === 'formula') {
+        survivingFormulaIds.add(tab.id);
+      }
+    }
+  }
+
+  let current = state;
+  let removedAny = true;
+  while (removedAny) {
+    removedAny = false;
+    for (const pane of current.panes) {
+      const orphan = pane.tabs.find(
+        (tab) => tab.kind === 'formula-editor' && !survivingFormulaIds.has(tab.formulaTabId),
+      );
+      if (orphan) {
+        const next = closeTabInLayout({
+          panes: current.panes,
+          layoutTree: current.layoutTree,
+          paneOrientation: current.paneOrientation,
+          activePaneId: current.activePaneId,
+          paneId: pane.id,
+          tabId: orphan.id,
+        });
+        if (next !== null) {
+          current = next;
+          removedAny = true;
+          break;
+        }
+      }
+    }
+  }
+
+  return current;
+}
+
+export function detachFormulaEditorInWorkspace(input: {
+  panes: readonly EditorPaneState[];
+  layoutTree: LayoutNode | null;
+  activePane: EditorPaneState | null;
+  paneOrientation: PaneOrientation;
+  formulaTabId: string;
+  sourcePaneId: string;
+  maxPanes: number;
+  createTabId: () => string;
+  createPaneId: () => string;
+  createSplitId: () => string;
+  ensureActivePane: () => EditorPaneState;
+}):
+  | { kind: 'focus'; paneId: string; tab: FormulaEditorTab }
+  | { kind: 'created'; tab: FormulaEditorTab; mutation: PaneLayoutMutationResult }
+  | null {
+  const formulaEntry = findFormulaTabById(input.panes, input.formulaTabId);
+  if (formulaEntry === null) {
+    return null;
+  }
+
+  const existing = findFormulaEditorTabFor(input.panes, input.formulaTabId);
+  if (existing !== null) {
+    return { kind: 'focus', paneId: existing.pane.id, tab: existing.tab };
+  }
+
+  const tab = buildFormulaEditorTab(input.createTabId, formulaEntry.tab);
+  const mutation = insertTabIntoPanes({
+    panes: input.panes,
+    layoutTree: input.layoutTree,
+    activePane: input.activePane,
+    paneOrientation: input.paneOrientation,
+    tab,
+    paneId: input.sourcePaneId,
+    splitOrientation: 'horizontal',
+    maxPanes: input.maxPanes,
+    createPaneId: input.createPaneId,
+    createSplitId: input.createSplitId,
+    ensureActivePane: input.ensureActivePane,
+  });
+
+  return { kind: 'created', tab, mutation };
+}
+
+export function closePaneInWorkspace(input: {
+  panes: readonly EditorPaneState[];
+  layoutTree: LayoutNode | null;
+  paneOrientation: PaneOrientation;
+  activePaneId: string | null;
+  paneId: string;
+}): PaneLayoutMutationResult | null {
+  if (input.panes.length <= 1) return null;
+  const index = input.panes.findIndex((pane) => pane.id === input.paneId);
+  if (index === -1) return null;
+
+  const paneMap = new Map(input.panes.filter((pane) => pane.id !== input.paneId).map((pane) => [pane.id, pane]));
+  const nextTree = removeLeafFromTree(input.layoutTree, input.paneId);
+  const nextPanes = collectLeafPaneIds(nextTree)
+    .map((id) => paneMap.get(id))
+    .filter((pane): pane is EditorPaneState => pane !== undefined);
+  const nextOrientation = getRootOrientation(nextTree, input.paneOrientation);
+  const nextActivePaneId =
+    input.activePaneId === input.paneId
+      ? (nextPanes[Math.min(index, nextPanes.length - 1)]?.id ?? null)
+      : input.activePaneId;
+
+  return pruneOrphanFormulaEditorTabsInLayout({
+    panes: nextPanes,
+    layoutTree: nextTree,
+    paneOrientation: nextOrientation,
+    activePaneId: nextActivePaneId,
+  });
 }
 
 export function renameTabInPanes(
