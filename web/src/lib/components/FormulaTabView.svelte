@@ -280,6 +280,59 @@
   >
     <FormulaHelpPopover presets={formulaContext.presets} {atMaxExpressions} onApplyPreset={handleApplyHelpPreset} />
 
+    {#if formulaContext.presets.length > 0}
+      <div class="relative" use:clickOutside={{ enabled: presetsOpen, onClose: () => (presetsOpen = false) }}>
+        <button
+          type="button"
+          data-formula-presets-trigger
+          aria-expanded={presetsOpen}
+          disabled={atMaxExpressions}
+          onclick={() => (presetsOpen = !presetsOpen)}
+          class="inline-flex h-6 items-center gap-1 rounded-md border px-2 text-[11px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-45 {presetsOpen
+            ? 'border-accent/60 bg-accent-soft text-accent'
+            : 'border-rule bg-panel text-muted hover:border-rule-strong hover:text-fg'}"
+        >
+          <BookOpen size={12} aria-hidden="true" />
+          <span>Presets</span>
+        </button>
+
+        {#if presetsOpen}
+          <div
+            data-formula-presets-popover
+            class="absolute top-full left-0 z-40 mt-1.5 w-80 max-w-[calc(100vw-2rem)] rounded-lg border border-rule-strong bg-raised p-2.5 text-[11px] shadow-xl"
+          >
+            <div class="mb-2 flex items-center justify-between font-medium text-fg">
+              <span>Presets</span>
+              <button
+                type="button"
+                aria-label="Close presets"
+                onclick={() => (presetsOpen = false)}
+                class="text-hint hover:text-fg"
+              >
+                <X size={12} aria-hidden="true" />
+              </button>
+            </div>
+
+            <div class="flex max-h-64 flex-col gap-1 overflow-y-auto">
+              {#each formulaContext.presets as preset (preset.id)}
+                <button
+                  type="button"
+                  data-formula-toolbar-preset={preset.id}
+                  disabled={atMaxExpressions}
+                  onclick={() => handleApplyToolbarPreset(preset)}
+                  class="flex flex-col items-start gap-0.5 rounded border border-rule bg-page/80 px-2 py-1.5 text-left transition-colors hover:border-accent/60 hover:bg-panel disabled:opacity-45"
+                >
+                  <span class="text-[11px] font-medium text-fg">{preset.label}</span>
+                  <code class="font-mono text-[10px] text-accent">{preset.expression}</code>
+                  <span class="text-[10px] leading-snug text-muted">{preset.description}</span>
+                </button>
+              {/each}
+            </div>
+          </div>
+        {/if}
+      </div>
+    {/if}
+
     {#if editorDetached}
       <button
         type="button"
@@ -330,59 +383,6 @@
     >
       Invert Y
     </button>
-
-    {#if formulaContext.presets.length > 0}
-      <div class="relative ml-auto" use:clickOutside={{ enabled: presetsOpen, onClose: () => (presetsOpen = false) }}>
-        <button
-          type="button"
-          data-formula-presets-trigger
-          aria-expanded={presetsOpen}
-          disabled={atMaxExpressions}
-          onclick={() => (presetsOpen = !presetsOpen)}
-          class="inline-flex h-6 items-center gap-1 rounded-md border px-2 text-[11px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-45 {presetsOpen
-            ? 'border-accent/60 bg-accent-soft text-accent'
-            : 'border-rule bg-panel text-muted hover:border-rule-strong hover:text-fg'}"
-        >
-          <BookOpen size={12} aria-hidden="true" />
-          <span>Presets</span>
-        </button>
-
-        {#if presetsOpen}
-          <div
-            data-formula-presets-popover
-            class="absolute top-full right-0 z-40 mt-1.5 w-80 max-w-[calc(100vw-2rem)] rounded-lg border border-rule-strong bg-raised p-2.5 text-[11px] shadow-xl"
-          >
-            <div class="mb-2 flex items-center justify-between font-medium text-fg">
-              <span>Presets</span>
-              <button
-                type="button"
-                aria-label="Close presets"
-                onclick={() => (presetsOpen = false)}
-                class="text-hint hover:text-fg"
-              >
-                <X size={12} aria-hidden="true" />
-              </button>
-            </div>
-
-            <div class="flex max-h-64 flex-col gap-1 overflow-y-auto">
-              {#each formulaContext.presets as preset (preset.id)}
-                <button
-                  type="button"
-                  data-formula-toolbar-preset={preset.id}
-                  disabled={atMaxExpressions}
-                  onclick={() => handleApplyToolbarPreset(preset)}
-                  class="flex flex-col items-start gap-0.5 rounded border border-rule bg-page/80 px-2 py-1.5 text-left transition-colors hover:border-accent/60 hover:bg-panel disabled:opacity-45"
-                >
-                  <span class="text-[11px] font-medium text-fg">{preset.label}</span>
-                  <code class="font-mono text-[10px] text-accent">{preset.expression}</code>
-                  <span class="text-[10px] leading-snug text-muted">{preset.description}</span>
-                </button>
-              {/each}
-            </div>
-          </div>
-        {/if}
-      </div>
-    {/if}
   </div>
 
   <div bind:this={splitBodyEl} class="flex min-h-0 flex-1 flex-col md:flex-row">

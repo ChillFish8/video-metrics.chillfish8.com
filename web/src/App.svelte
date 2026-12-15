@@ -438,8 +438,9 @@
     data-loading-screen
     role="status"
     aria-live="polite"
-    class="fixed inset-0 z-50 flex flex-col items-center justify-center gap-3 bg-page text-fg"
+    class="fixed inset-0 z-50 flex flex-col items-center justify-center gap-3 bg-page text-center text-fg"
   >
+    <h1 class="m-0 font-mono text-2xl font-semibold tracking-tight text-fg sm:text-3xl">Video Metrics</h1>
     <p class="m-0 text-sm font-medium text-muted">{loadingOverlayLabel}</p>
     <Loader2 size={20} class="animate-spin text-accent" aria-hidden="true" />
   </div>

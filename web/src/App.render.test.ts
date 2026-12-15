@@ -284,6 +284,7 @@ describe('App boot and session loading screen', () => {
     expect(container.querySelector('[data-landing-view]')).toBeNull();
     const loadingScreen = container.querySelector('[data-loading-screen]');
     expect(loadingScreen).not.toBeNull();
+    expect(loadingScreen?.querySelector('h1')?.textContent).toBe('Video Metrics');
     expect(loadingScreen?.textContent).toContain('Picking up where you left off...');
     expect(loadingScreen?.querySelector('svg.animate-spin')).not.toBeNull();
 
@@ -315,6 +316,7 @@ describe('App boot and session loading screen', () => {
     expect(container.querySelector('[data-landing-view]')).toBeNull();
     const loadingScreen = container.querySelector('[data-loading-screen]');
     expect(loadingScreen).not.toBeNull();
+    expect(loadingScreen?.querySelector('h1')?.textContent).toBe('Video Metrics');
     expect(loadingScreen?.textContent).toContain('Loading shared snapshot...');
     expect(loadingScreen?.querySelector('svg.animate-spin')).not.toBeNull();
 
@@ -372,6 +374,7 @@ describe('App boot and session loading screen', () => {
 
     const loadingScreen = container.querySelector('[data-loading-screen]');
     expect(loadingScreen).not.toBeNull();
+    expect(loadingScreen?.querySelector('h1')?.textContent).toBe('Video Metrics');
     expect(loadingScreen?.textContent).toContain('Loading session...');
     expect(loadingScreen?.querySelector('svg.animate-spin')).not.toBeNull();
 
