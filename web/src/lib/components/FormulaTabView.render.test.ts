@@ -198,9 +198,13 @@ describe('FormulaTabView', () => {
     expect(container.querySelector('[data-formula-preset="butter-spike-overshoot"]')?.textContent).toContain(
       'butter.inf - butter.3norm',
     );
-    expect(container.querySelector('[data-formula-preset="normalized-ssimu2-butter"]')?.textContent).toContain(
-      '0.5 * rescale(ssimu2) + 0.5 * (1 - rescale(butter.3norm))',
+    expect(container.querySelector('[data-formula-preset="rescaled-ssimu2"]')?.textContent).toContain(
+      'rescale(ssimu2)',
     );
+    expect(container.querySelector('[data-formula-preset="rescaled-butter"]')?.textContent).toContain(
+      '1 - rescale(butter.3norm)',
+    );
+    expect(container.querySelector('[data-formula-preset="normalized-ssimu2-butter"]')).toBeNull();
     expect(container.querySelector('[data-formula-preset="normalized-ssimu2-butter-diff"]')?.textContent).toContain(
       'rescale(ssimu2) - (1 - rescale(butter.3norm))',
     );

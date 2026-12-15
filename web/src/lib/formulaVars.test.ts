@@ -98,7 +98,9 @@ describe('formulaVars', () => {
     expect(ctx.presets.map((preset) => preset.id)).toEqual([
       'inf-norm-spike-limiter',
       'butter-spike-overshoot',
-      'normalized-ssimu2-butter',
+      'rescaled-ssimu2',
+      'rescaled-butter',
+      'rescaled-cvvdp',
       'normalized-ssimu2-butter-diff',
       'normalized-cvvdp-butter-shift',
       'normalized-ssimu2-cvvdp-shift',
@@ -108,9 +110,13 @@ describe('formulaVars', () => {
       'clip_butter.3norm + 0.25 * max(0, clip_butter.inf - 2.5)',
     );
     expect(presetById.get('butter-spike-overshoot')?.expression).toBe('clip_butter.inf - clip_butter.3norm');
-    expect(presetById.get('normalized-ssimu2-butter')?.expression).toBe(
-      '0.5 * rescale(clip_ssimu2) + 0.5 * (1 - rescale(clip_butter.3norm))',
-    );
+    expect(presetById.get('rescaled-ssimu2')?.label).toBe('Rescaled SSIMU2 (0-1)');
+    expect(presetById.get('rescaled-ssimu2')?.expression).toBe('rescale(clip_ssimu2)');
+    expect(presetById.get('rescaled-butter')?.label).toBe('Rescaled Butteraugli (0-1)');
+    expect(presetById.get('rescaled-butter')?.expression).toBe('1 - rescale(clip_butter.3norm)');
+    expect(presetById.get('rescaled-cvvdp')?.label).toBe('Rescaled CVVDP (0-1)');
+    expect(presetById.get('rescaled-cvvdp')?.expression).toBe('rescale(clip_cvvdp)');
+    expect(presetById.has('normalized-ssimu2-butter')).toBe(false);
     expect(presetById.get('normalized-ssimu2-butter-diff')?.expression).toBe(
       'rescale(clip_ssimu2) - (1 - rescale(clip_butter.3norm))',
     );
@@ -220,26 +226,37 @@ describe('formulaVars', () => {
     const butterNoCols = makeDataset('ds-b1', 'butter_3norm_only.json', 'butteraugli', { primary: [1.1, 1.3] });
 
     const ssimu2OnlyCtx = buildFormulaContext([ssimu2A], 24);
-    expect(ssimu2OnlyCtx.presets.map((preset) => preset.id)).toEqual(['zscore-d1']);
+    expect(ssimu2OnlyCtx.presets.map((preset) => preset.id)).toEqual(['rescaled-ssimu2', 'zscore-d1']);
+    expect(ssimu2OnlyCtx.presets[0].expression).toBe('rescale(encode_a)');
 
     const cvvdpOnlyCtx = buildFormulaContext([cvvdpOnly], 24);
-    expect(cvvdpOnlyCtx.presets.map((preset) => preset.id)).toEqual(['zscore-d1']);
+    expect(cvvdpOnlyCtx.presets.map((preset) => preset.id)).toEqual(['rescaled-cvvdp', 'zscore-d1']);
+    expect(cvvdpOnlyCtx.presets[0].expression).toBe('rescale(clip_cvvdp)');
 
     const singleColButterCtx = buildFormulaContext([butterNoCols], 24);
-    expect(singleColButterCtx.presets.map((preset) => preset.id)).toEqual(['zscore-d1']);
+    expect(singleColButterCtx.presets.map((preset) => preset.id)).toEqual(['rescaled-butter', 'zscore-d1']);
+    expect(singleColButterCtx.presets[0].expression).toBe('1 - rescale(butter_3norm_only)');
 
     const mixedNoSameMetricCtx = buildFormulaContext([ssimu2A, cvvdpOnly], 24);
     expect(mixedNoSameMetricCtx.presets.map((preset) => preset.id)).toEqual([
+      'rescaled-ssimu2',
+      'rescaled-cvvdp',
       'normalized-ssimu2-cvvdp-shift',
       'zscore-d1',
     ]);
 
     const cvvdpButterCtx = buildFormulaContext([cvvdpOnly, butterNoCols], 24);
-    expect(cvvdpButterCtx.presets.map((preset) => preset.id)).toEqual(['normalized-cvvdp-butter-shift', 'zscore-d1']);
+    expect(cvvdpButterCtx.presets.map((preset) => preset.id)).toEqual([
+      'rescaled-butter',
+      'rescaled-cvvdp',
+      'normalized-cvvdp-butter-shift',
+      'zscore-d1',
+    ]);
 
     const ssimu2ButterCtx = buildFormulaContext([ssimu2A, butterNoCols], 24);
     expect(ssimu2ButterCtx.presets.map((preset) => preset.id)).toEqual([
-      'normalized-ssimu2-butter',
+      'rescaled-ssimu2',
+      'rescaled-butter',
       'normalized-ssimu2-butter-diff',
       'zscore-d1',
     ]);

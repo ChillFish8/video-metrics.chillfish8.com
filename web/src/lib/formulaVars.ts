@@ -295,15 +295,39 @@ function buildFormulaPresets(entries: readonly ResolvedDatasetEntry[]): FormulaP
     });
   }
 
+  if (ssimu2Entries.length >= 1) {
+    const ssimu2 = ssimu2Entries[0].primaryExpr;
+    presets.push({
+      id: 'rescaled-ssimu2',
+      label: 'Rescaled SSIMU2 (0-1)',
+      expression: `rescale(${ssimu2})`,
+      description: 'SSIMU2 rescaled to 0-1 (higher is better) for shared-axis comparison',
+    });
+  }
+
+  if (butterEntries.length >= 1) {
+    const butter = butterEntries[0].primaryExpr;
+    presets.push({
+      id: 'rescaled-butter',
+      label: 'Rescaled Butteraugli (0-1)',
+      expression: `1 - rescale(${butter})`,
+      description: 'Inverted Butteraugli 3-norm rescaled to 0-1 (higher is better) for shared-axis comparison',
+    });
+  }
+
+  if (cvvdpEntries.length >= 1) {
+    const cvvdp = cvvdpEntries[0].primaryExpr;
+    presets.push({
+      id: 'rescaled-cvvdp',
+      label: 'Rescaled CVVDP (0-1)',
+      expression: `rescale(${cvvdp})`,
+      description: 'CVVDP rescaled to 0-1 (higher is better) for shared-axis comparison',
+    });
+  }
+
   if (ssimu2Entries.length >= 1 && butterEntries.length >= 1) {
     const ssimu2 = ssimu2Entries[0].primaryExpr;
     const butter = butterEntries[0].primaryExpr;
-    presets.push({
-      id: 'normalized-ssimu2-butter',
-      label: 'SSIMU2 + Butteraugli blend (0-1)',
-      expression: `0.5 * rescale(${ssimu2}) + 0.5 * (1 - rescale(${butter}))`,
-      description: 'Relative 0-1 quality composite combining SSIMU2 and inverted Butteraugli',
-    });
     presets.push({
       id: 'normalized-ssimu2-butter-diff',
       label: 'SSIMU2 vs Butteraugli disagreement',

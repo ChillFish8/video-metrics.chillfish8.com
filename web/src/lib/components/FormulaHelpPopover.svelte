@@ -37,7 +37,7 @@
   {#if open}
     <div
       data-formula-fn-help-popover
-      class="absolute top-full left-0 z-40 mt-1.5 w-80 max-w-[calc(100vw-2rem)] rounded-lg border border-rule-strong bg-raised p-3 text-[11px] shadow-xl"
+      class="absolute top-full left-0 z-40 mt-1.5 max-h-[82vh] w-[38rem] max-w-[calc(100vw-2rem)] overflow-y-auto rounded-lg border border-rule-strong bg-raised p-3 text-[11px] shadow-xl"
     >
       <div class="mb-2 flex items-center justify-between font-medium text-fg">
         <span>Formula Reference</span>
@@ -84,7 +84,7 @@
       {#if presets.length > 0 && onApplyPreset}
         <div class="mt-2.5 flex flex-col gap-1 border-t border-rule pt-2">
           <span class="text-[10px] font-medium tracking-wide text-hint uppercase">Starter Formulas</span>
-          <div class="flex max-h-44 flex-col gap-1 overflow-y-auto">
+          <div class="flex flex-col gap-1">
             {#each presets as preset (preset.id)}
               <button
                 type="button"
