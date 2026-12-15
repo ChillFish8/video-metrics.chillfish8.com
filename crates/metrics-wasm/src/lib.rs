@@ -6,6 +6,8 @@ pub mod changepoints;
 pub mod codec;
 mod codec_layout;
 pub mod decimate;
+pub mod expr;
+mod expr_bridge;
 pub mod fft;
 mod js_bridge;
 pub mod outliers;
@@ -180,4 +182,9 @@ pub fn deflate_bytes(bytes: &[u8]) -> Result<Vec<u8>, JsValue> {
 #[wasm_bindgen]
 pub fn inflate_bytes(bytes: &[u8]) -> Result<Vec<u8>, JsValue> {
     self::bundle::inflate_raw(bytes).map_err(|err| JsValue::from_str(&err))
+}
+
+#[wasm_bindgen]
+pub fn evaluate_formula(source: &str, meta: JsValue, series_arrays: Array) -> Result<JsValue, JsValue> {
+    self::expr_bridge::evaluate_formula_js(source, meta, series_arrays)
 }

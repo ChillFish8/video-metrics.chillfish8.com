@@ -6,6 +6,7 @@ import init, {
   deflate_bytes,
   encode_bundle_payload,
   encode_share_payload,
+  evaluate_formula,
   inflate_bytes,
   initSync,
   parse_ffvship_json,
@@ -23,6 +24,7 @@ export interface WasmBindings {
   decode_bundle_payload: typeof decode_bundle_payload;
   deflate_bytes: typeof deflate_bytes;
   inflate_bytes: typeof inflate_bytes;
+  evaluate_formula: typeof evaluate_formula;
 }
 
 const BINDINGS: WasmBindings = {
@@ -35,6 +37,7 @@ const BINDINGS: WasmBindings = {
   decode_bundle_payload,
   deflate_bytes,
   inflate_bytes,
+  evaluate_formula,
 };
 
 let ready = false;
