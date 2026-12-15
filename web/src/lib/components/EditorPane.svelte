@@ -176,11 +176,16 @@
     activeTab?.kind === 'analytics' ? (datasets.find((dataset) => dataset.id === activeTab.datasetId) ?? null) : null,
   );
 
+  let lastActiveTabId: string | null = null;
+
   $effect(() => {
-    void activeTab?.id;
-    overlaysOpen = false;
-    saveMenuOpen = false;
-    settingsOpen = false;
+    const nextTabId = activeTab?.id ?? null;
+    if (nextTabId !== lastActiveTabId) {
+      lastActiveTabId = nextTabId;
+      overlaysOpen = false;
+      saveMenuOpen = false;
+      settingsOpen = false;
+    }
   });
 
   $effect(() => {

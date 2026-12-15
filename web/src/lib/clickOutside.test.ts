@@ -170,4 +170,29 @@ describe('clickOutside', () => {
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
     expect(onClose).not.toHaveBeenCalled();
   });
+
+  it('does not call onClose when a pointer drag starts inside node and releases outside', () => {
+    const wrapper = document.createElement('div');
+    const slider = document.createElement('input');
+    slider.type = 'range';
+    const outside = document.createElement('div');
+    wrapper.append(slider);
+    document.body.append(wrapper, outside);
+
+    const onClose = vi.fn();
+    const action = clickOutside(wrapper, { enabled: true, onClose });
+
+    // Dragging a range slider starts with mousedown inside, then mouseup + click may land outside.
+    slider.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+    outside.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+    outside.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    expect(onClose).not.toHaveBeenCalled();
+
+    // A subsequent genuine outside interaction still closes normally.
+    outside.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+    outside.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    expect(onClose).toHaveBeenCalledTimes(1);
+
+    action.destroy();
+  });
 });

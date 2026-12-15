@@ -29,6 +29,21 @@ export function clickOutside(
   let current = normalizeOptions(options);
   let attached = false;
   let closedOnMousedown = false;
+  let pointerDownInside = false;
+  let clearPointerDownTimer: ReturnType<typeof setTimeout> | null = null;
+
+  function clearPointerDownReset(): void {
+    if (clearPointerDownTimer !== null) {
+      clearTimeout(clearPointerDownTimer);
+      clearPointerDownTimer = null;
+    }
+  }
+
+  function resetPointerState(): void {
+    clearPointerDownReset();
+    closedOnMousedown = false;
+    pointerDownInside = false;
+  }
 
   function isInside(event: MouseEvent): boolean {
     const path = typeof event.composedPath === 'function' ? event.composedPath() : [];
@@ -65,18 +80,42 @@ export function clickOutside(
   }
 
   function handleMousedown(event: MouseEvent): void {
+    clearPointerDownReset();
+
     if (isDetachedTarget(event) || isInside(event)) {
       closedOnMousedown = false;
+      pointerDownInside = true;
       return;
     }
 
+    pointerDownInside = false;
     closedOnMousedown = true;
     current.onClose();
   }
 
+  function handleMouseup(): void {
+    if (!pointerDownInside) {
+      return;
+    }
+
+    clearPointerDownReset();
+    clearPointerDownTimer = setTimeout(() => {
+      pointerDownInside = false;
+      clearPointerDownTimer = null;
+    }, 0);
+  }
+
   function handleClick(event: MouseEvent): void {
+    clearPointerDownReset();
+
     if (closedOnMousedown) {
       closedOnMousedown = false;
+      pointerDownInside = false;
+      return;
+    }
+
+    if (pointerDownInside) {
+      pointerDownInside = false;
       return;
     }
 
@@ -99,6 +138,7 @@ export function clickOutside(
     }
 
     document.addEventListener('mousedown', handleMousedown, true);
+    document.addEventListener('mouseup', handleMouseup, true);
     document.addEventListener('click', handleClick, true);
     document.addEventListener('keydown', handleKeydown, true);
     attached = true;
@@ -110,6 +150,7 @@ export function clickOutside(
     }
 
     document.removeEventListener('mousedown', handleMousedown, true);
+    document.removeEventListener('mouseup', handleMouseup, true);
     document.removeEventListener('click', handleClick, true);
     document.removeEventListener('keydown', handleKeydown, true);
     attached = false;
@@ -125,15 +166,15 @@ export function clickOutside(
       current = normalizeOptions(next);
 
       if (current.enabled && !wasEnabled) {
-        closedOnMousedown = false;
+        resetPointerState();
         attach();
       } else if (!current.enabled && wasEnabled) {
-        closedOnMousedown = false;
+        resetPointerState();
         detach();
       }
     },
     destroy(): void {
-      closedOnMousedown = false;
+      resetPointerState();
       detach();
     },
   };

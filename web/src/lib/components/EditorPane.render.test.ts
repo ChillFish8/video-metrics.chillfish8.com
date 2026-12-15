@@ -2,7 +2,7 @@
 import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { flushSync, mount, unmount, type Component } from 'svelte';
+import { flushSync, mount, unmount, type Component, type ComponentProps } from 'svelte';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
 const chartMocks = vi.hoisted(() => {
@@ -68,6 +68,7 @@ vi.mock('../exportChart', async (importOriginal) => {
   };
 });
 
+import { WorkspaceStore } from '../store/workspace.svelte';
 import { EDITOR_PANE_DRAG_MIME, EDITOR_TAB_DRAG_MIME, tabDrag } from '../tabDrag.svelte';
 import type { AnalyticsReport, EditorPaneState, EditorTab, GraphTab, WorkspaceDataset } from '../types';
 import { analyzeSeries, initWasmFromBytes } from '../wasm/client';
@@ -87,7 +88,7 @@ class MockResizeObserver {
 
 const mounted: Array<Record<string, unknown>> = [];
 
-function render<Props extends Record<string, unknown>>(ComponentType: Component<Props>, props: Props): HTMLElement {
+function render<Props extends Record<string, any>>(ComponentType: Component<Props>, props: Props): HTMLElement {
   const target = document.createElement('div');
   document.body.appendChild(target);
   const instance = mount(ComponentType, { target, props });
@@ -418,24 +419,16 @@ describe('AnalyticsTabView', () => {
 });
 
 describe('EditorPane', () => {
-  it('renders empty pane launcher when a pane has no tabs and opens graph or analytics tabs', () => {
-    const dataset = makeSsimu2Dataset('ds-a', 'clip-a.json', '#a78bfa');
-    const onOpenGraphTab = vi.fn();
-    const onOpenAnalyticsTab = vi.fn();
+  type EditorPaneProps = ComponentProps<typeof EditorPane>;
 
-    const emptyPane: EditorPaneState = {
-      id: 'pane-empty',
-      tabs: [],
-      activeTabId: null,
-    };
-
-    const container = render(EditorPane, {
-      pane: emptyPane,
+  function makeEditorPaneProps(
+    overrides: Partial<EditorPaneProps> & Pick<EditorPaneProps, 'pane' | 'datasets'>,
+  ): EditorPaneProps {
+    return {
       paneIndex: 0,
       paneCount: 1,
       isActivePane: true,
       otherPanes: [],
-      datasets: [dataset],
       frameCount: 240,
       frameOffset: 0,
       windowStart: 0,
@@ -444,8 +437,8 @@ describe('EditorPane', () => {
       canSplit: true,
       onFocusPane: vi.fn(),
       onSelectTab: vi.fn(),
-      onOpenGraphTab,
-      onOpenAnalyticsTab,
+      onOpenGraphTab: vi.fn(),
+      onOpenAnalyticsTab: vi.fn(),
       onRenameTab: vi.fn(),
       onDuplicateTab: vi.fn(),
       onCloseTab: vi.fn(),
@@ -463,7 +456,30 @@ describe('EditorPane', () => {
       onToggleOverlay: vi.fn(),
       onWindowChange: vi.fn(),
       onZoomToFrame: vi.fn(),
-    });
+      ...overrides,
+    };
+  }
+
+  it('renders empty pane launcher when a pane has no tabs and opens graph or analytics tabs', () => {
+    const dataset = makeSsimu2Dataset('ds-a', 'clip-a.json', '#a78bfa');
+    const onOpenGraphTab = vi.fn();
+    const onOpenAnalyticsTab = vi.fn();
+
+    const emptyPane: EditorPaneState = {
+      id: 'pane-empty',
+      tabs: [],
+      activeTabId: null,
+    };
+
+    const container = render(
+      EditorPane,
+      makeEditorPaneProps({
+        pane: emptyPane,
+        datasets: [dataset],
+        onOpenGraphTab,
+        onOpenAnalyticsTab,
+      }),
+    );
 
     expect(container.querySelector('[data-empty-pane-launcher]')).not.toBeNull();
     container.querySelector<HTMLButtonElement>('[data-empty-open-graph="ds-a"]')?.click();
@@ -501,41 +517,16 @@ describe('EditorPane', () => {
       activeTabId: 'tab-1',
     };
 
-    const container = render(EditorPane, {
-      pane,
-      paneIndex: 0,
-      paneCount: 2,
-      isActivePane: true,
-      otherPanes: [{ id: 'pane-source', label: 'Pane 2' }],
-      datasets: [dataset],
-      frameCount: 240,
-      frameOffset: 0,
-      windowStart: 0,
-      windowEnd: 239,
-      fps: 24,
-      canSplit: true,
-      onFocusPane: vi.fn(),
-      onSelectTab: vi.fn(),
-      onOpenGraphTab: vi.fn(),
-      onOpenAnalyticsTab: vi.fn(),
-      onRenameTab: vi.fn(),
-      onDuplicateTab: vi.fn(),
-      onCloseTab: vi.fn(),
-      onReorderTabs: vi.fn(),
-      onMoveTabToPane: vi.fn(),
-      onReceiveExternalTab: vi.fn(),
-      onDockTab,
-      onSplitPane: vi.fn(),
-      onClosePane: vi.fn(),
-      onUpdateGraphTab: vi.fn(),
-      onSetMetric: vi.fn(),
-      onSetQnormExp: vi.fn(),
-      onSetOutlierSigma: vi.fn(),
-      onSetDatasetOutlierSigma: vi.fn(),
-      onToggleOverlay: vi.fn(),
-      onWindowChange: vi.fn(),
-      onZoomToFrame: vi.fn(),
-    });
+    const container = render(
+      EditorPane,
+      makeEditorPaneProps({
+        pane,
+        paneCount: 2,
+        otherPanes: [{ id: 'pane-source', label: 'Pane 2' }],
+        datasets: [dataset],
+        onDockTab,
+      }),
+    );
 
     const body = container.querySelector<HTMLDivElement>('[data-editor-pane-body="pane-target"]')!;
     vi.spyOn(body, 'getBoundingClientRect').mockReturnValue({
@@ -589,41 +580,14 @@ describe('EditorPane', () => {
       activeTabId: 'tab-only',
     };
 
-    const container = render(EditorPane, {
-      pane,
-      paneIndex: 0,
-      paneCount: 1,
-      isActivePane: true,
-      otherPanes: [],
-      datasets: [dataset],
-      frameCount: 240,
-      frameOffset: 0,
-      windowStart: 0,
-      windowEnd: 239,
-      fps: 24,
-      canSplit: true,
-      onFocusPane: vi.fn(),
-      onSelectTab: vi.fn(),
-      onOpenGraphTab: vi.fn(),
-      onOpenAnalyticsTab: vi.fn(),
-      onRenameTab: vi.fn(),
-      onDuplicateTab: vi.fn(),
-      onCloseTab: vi.fn(),
-      onReorderTabs: vi.fn(),
-      onMoveTabToPane: vi.fn(),
-      onReceiveExternalTab: vi.fn(),
-      onDockTab,
-      onSplitPane: vi.fn(),
-      onClosePane: vi.fn(),
-      onUpdateGraphTab: vi.fn(),
-      onSetMetric: vi.fn(),
-      onSetQnormExp: vi.fn(),
-      onSetOutlierSigma: vi.fn(),
-      onSetDatasetOutlierSigma: vi.fn(),
-      onToggleOverlay: vi.fn(),
-      onWindowChange: vi.fn(),
-      onZoomToFrame: vi.fn(),
-    });
+    const container = render(
+      EditorPane,
+      makeEditorPaneProps({
+        pane,
+        datasets: [dataset],
+        onDockTab,
+      }),
+    );
 
     const body = container.querySelector<HTMLDivElement>('[data-editor-pane-body="pane-single"]')!;
     vi.spyOn(body, 'getBoundingClientRect').mockReturnValue({
@@ -729,41 +693,17 @@ describe('EditorPane', () => {
       activeTabId: 'tab-g',
     };
 
-    const container = render(EditorPane, {
-      pane,
-      paneIndex: 0,
-      paneCount: 1,
-      isActivePane: true,
-      otherPanes: [],
-      datasets: [butteraugli, ssimu2],
-      frameCount: 240,
-      frameOffset: 0,
-      windowStart: 0,
-      windowEnd: 239,
-      fps: 24,
-      canSplit: true,
-      onFocusPane: vi.fn(),
-      onSelectTab: vi.fn(),
-      onOpenGraphTab: vi.fn(),
-      onOpenAnalyticsTab,
-      onRenameTab: vi.fn(),
-      onDuplicateTab: vi.fn(),
-      onCloseTab: vi.fn(),
-      onReorderTabs: vi.fn(),
-      onMoveTabToPane: vi.fn(),
-      onReceiveExternalTab: vi.fn(),
-      onDockTab: vi.fn(),
-      onSplitPane: vi.fn(),
-      onClosePane: vi.fn(),
-      onUpdateGraphTab,
-      onSetMetric: vi.fn(),
-      onSetQnormExp: vi.fn(),
-      onSetOutlierSigma,
-      onSetDatasetOutlierSigma: vi.fn(),
-      onToggleOverlay,
-      onWindowChange: vi.fn(),
-      onZoomToFrame: vi.fn(),
-    });
+    const container = render(
+      EditorPane,
+      makeEditorPaneProps({
+        pane,
+        datasets: [butteraugli, ssimu2],
+        onOpenAnalyticsTab,
+        onUpdateGraphTab,
+        onSetOutlierSigma,
+        onToggleOverlay,
+      }),
+    );
 
     const tabBar = container.querySelector('[data-pane-tab-bar="pane-graph"]')!;
     const actionsSlot = tabBar.querySelector('[data-pane-tab-actions]')!;
@@ -892,43 +832,17 @@ describe('EditorPane', () => {
         activeTabId: 'tab-1',
       };
 
-      const container = render(EditorPane, {
-        pane,
-        paneIndex: 0,
-        paneCount: 2,
-        isActivePane: true,
-        flashed: true,
-        otherPanes: [{ id: 'pane-source', label: 'Pane 2' }],
-        datasets: [dataset],
-        frameCount: 240,
-        frameOffset: 0,
-        windowStart: 0,
-        windowEnd: 239,
-        fps: 24,
-        canSplit: true,
-        onFocusPane: vi.fn(),
-        onSelectTab: vi.fn(),
-        onOpenGraphTab: vi.fn(),
-        onOpenAnalyticsTab: vi.fn(),
-        onRenameTab: vi.fn(),
-        onDuplicateTab: vi.fn(),
-        onCloseTab: vi.fn(),
-        onReorderTabs: vi.fn(),
-        onMoveTabToPane: vi.fn(),
-        onReceiveExternalTab: vi.fn(),
-        onDockTab: vi.fn(),
-        onDockPane,
-        onSplitPane: vi.fn(),
-        onClosePane: vi.fn(),
-        onUpdateGraphTab: vi.fn(),
-        onSetMetric: vi.fn(),
-        onSetQnormExp: vi.fn(),
-        onSetOutlierSigma: vi.fn(),
-        onSetDatasetOutlierSigma: vi.fn(),
-        onToggleOverlay: vi.fn(),
-        onWindowChange: vi.fn(),
-        onZoomToFrame: vi.fn(),
-      });
+      const container = render(
+        EditorPane,
+        makeEditorPaneProps({
+          pane,
+          paneCount: 2,
+          flashed: true,
+          otherPanes: [{ id: 'pane-source', label: 'Pane 2' }],
+          datasets: [dataset],
+          onDockPane,
+        }),
+      );
 
       const section = container.querySelector<HTMLElement>('[data-editor-pane="pane-target"]')!;
       expect(section.getAttribute('data-pane-flashed')).toBe('true');
@@ -1010,41 +924,18 @@ describe('EditorPane', () => {
       activeTabId: 'tab-inactive',
     };
 
-    const inactiveContainer = render(EditorPane, {
-      pane: inactivePane,
-      paneIndex: 0,
-      paneCount: 2,
-      isActivePane: false,
-      otherPanes: [{ id: 'pane-active', label: 'Pane 2' }],
-      datasets: [dataset],
-      frameCount: 240,
-      frameOffset: 0,
-      windowStart: 0,
-      windowEnd: 239,
-      fps: 24,
-      canSplit: true,
-      onFocusPane: onFocusInactive,
-      onSelectTab: vi.fn(),
-      onOpenGraphTab: vi.fn(),
-      onOpenAnalyticsTab: vi.fn(),
-      onRenameTab: vi.fn(),
-      onDuplicateTab: vi.fn(),
-      onCloseTab: vi.fn(),
-      onReorderTabs: vi.fn(),
-      onMoveTabToPane: vi.fn(),
-      onReceiveExternalTab: vi.fn(),
-      onDockTab: vi.fn(),
-      onSplitPane: vi.fn(),
-      onClosePane: vi.fn(),
-      onUpdateGraphTab: vi.fn(),
-      onSetMetric: vi.fn(),
-      onSetQnormExp: vi.fn(),
-      onSetOutlierSigma: vi.fn(),
-      onSetDatasetOutlierSigma: vi.fn(),
-      onToggleOverlay: vi.fn(),
-      onWindowChange: onWindowChangeInactive,
-      onZoomToFrame: vi.fn(),
-    });
+    const inactiveContainer = render(
+      EditorPane,
+      makeEditorPaneProps({
+        pane: inactivePane,
+        paneCount: 2,
+        isActivePane: false,
+        otherPanes: [{ id: 'pane-active', label: 'Pane 2' }],
+        datasets: [dataset],
+        onFocusPane: onFocusInactive,
+        onWindowChange: onWindowChangeInactive,
+      }),
+    );
 
     const inactiveSection = inactiveContainer.querySelector<HTMLElement>('[data-editor-pane="pane-inactive"]')!;
     expect(inactiveSection.getAttribute('data-pane-active')).toBe('false');
@@ -1071,41 +962,17 @@ describe('EditorPane', () => {
       activeTabId: 'tab-active',
     };
 
-    const activeContainer = render(EditorPane, {
-      pane: activePane,
-      paneIndex: 1,
-      paneCount: 2,
-      isActivePane: true,
-      otherPanes: [{ id: 'pane-inactive', label: 'Pane 1' }],
-      datasets: [dataset],
-      frameCount: 240,
-      frameOffset: 0,
-      windowStart: 0,
-      windowEnd: 239,
-      fps: 24,
-      canSplit: true,
-      onFocusPane: vi.fn(),
-      onSelectTab: vi.fn(),
-      onOpenGraphTab: vi.fn(),
-      onOpenAnalyticsTab: vi.fn(),
-      onRenameTab: vi.fn(),
-      onDuplicateTab: vi.fn(),
-      onCloseTab: vi.fn(),
-      onReorderTabs: vi.fn(),
-      onMoveTabToPane: vi.fn(),
-      onReceiveExternalTab: vi.fn(),
-      onDockTab: vi.fn(),
-      onSplitPane: vi.fn(),
-      onClosePane: vi.fn(),
-      onUpdateGraphTab: vi.fn(),
-      onSetMetric: vi.fn(),
-      onSetQnormExp: vi.fn(),
-      onSetOutlierSigma: vi.fn(),
-      onSetDatasetOutlierSigma: vi.fn(),
-      onToggleOverlay: vi.fn(),
-      onWindowChange: onWindowChangeActive,
-      onZoomToFrame: vi.fn(),
-    });
+    const activeContainer = render(
+      EditorPane,
+      makeEditorPaneProps({
+        pane: activePane,
+        paneIndex: 1,
+        paneCount: 2,
+        otherPanes: [{ id: 'pane-inactive', label: 'Pane 1' }],
+        datasets: [dataset],
+        onWindowChange: onWindowChangeActive,
+      }),
+    );
 
     const activeSection = activeContainer.querySelector<HTMLElement>('[data-editor-pane="pane-active"]')!;
     expect(activeSection.getAttribute('data-pane-active')).toBe('true');
@@ -1133,41 +1000,17 @@ describe('EditorPane', () => {
         activeTabId: 'tab-hover',
       };
 
-      const container = render(EditorPane, {
-        pane,
-        paneIndex: 0,
-        paneCount: 2,
-        isActivePane: false,
-        otherPanes: [{ id: 'pane-other', label: 'Pane 2' }],
-        datasets: [dataset],
-        frameCount: 240,
-        frameOffset: 0,
-        windowStart: 0,
-        windowEnd: 239,
-        fps: 24,
-        canSplit: true,
-        onFocusPane,
-        onSelectTab: vi.fn(),
-        onOpenGraphTab: vi.fn(),
-        onOpenAnalyticsTab: vi.fn(),
-        onRenameTab: vi.fn(),
-        onDuplicateTab: vi.fn(),
-        onCloseTab: vi.fn(),
-        onReorderTabs: vi.fn(),
-        onMoveTabToPane: vi.fn(),
-        onReceiveExternalTab: vi.fn(),
-        onDockTab: vi.fn(),
-        onSplitPane: vi.fn(),
-        onClosePane: vi.fn(),
-        onUpdateGraphTab: vi.fn(),
-        onSetMetric: vi.fn(),
-        onSetQnormExp: vi.fn(),
-        onSetOutlierSigma: vi.fn(),
-        onSetDatasetOutlierSigma: vi.fn(),
-        onToggleOverlay: vi.fn(),
-        onWindowChange: vi.fn(),
-        onZoomToFrame: vi.fn(),
-      });
+      const container = render(
+        EditorPane,
+        makeEditorPaneProps({
+          pane,
+          paneCount: 2,
+          isActivePane: false,
+          otherPanes: [{ id: 'pane-other', label: 'Pane 2' }],
+          datasets: [dataset],
+          onFocusPane,
+        }),
+      );
 
       const section = container.querySelector<HTMLElement>('[data-editor-pane="pane-hover"]')!;
 
@@ -1213,5 +1056,121 @@ describe('EditorPane', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('keeps Chart Settings and Overlay popovers open during reactive tab updates, slider drags, and unfocused pane clicks, and closes on outside click or tab switch', () => {
+    const store = new WorkspaceStore();
+    store.loadDemoDatasets();
+
+    const butteraugliDataset = store.datasets.find((entry) => entry.metric === 'butteraugli') ?? store.datasets[0];
+    const secondaryDataset = store.datasets.find((entry) => entry.id !== butteraugliDataset.id)!;
+    const paneId = store.panes[0].id;
+    store.openGraphTab(butteraugliDataset.id, paneId);
+    store.unfocusPane();
+
+    const reactiveProps = makeEditorPaneProps({
+      pane: store.panes[0],
+      datasets: store.datasets,
+      frameCount: store.frameCount,
+      windowEnd: Math.max(store.frameCount - 1, 0),
+      isActivePane: false,
+      onFocusPane: () => store.focusPane(paneId),
+      onSelectTab: (tabId) => store.selectTab(paneId, tabId),
+      onUpdateGraphTab: (tabId, patch) => store.updateGraphTab(paneId, tabId, patch),
+      onSetOutlierSigma: (tabId, sigma) => store.setGraphTabOutlierSigma(paneId, tabId, sigma),
+      onToggleOverlay: (tabId, datasetId) => store.toggleOverlayOnGraphTab(paneId, tabId, datasetId),
+    });
+
+    Object.defineProperties(reactiveProps, {
+      pane: { enumerable: true, get: () => store.panes.find((entry) => entry.id === paneId)! },
+      datasets: { enumerable: true, get: () => store.datasets },
+      isActivePane: { enumerable: true, get: () => store.activePaneId === paneId },
+    });
+
+    const container = render(EditorPane, reactiveProps);
+    const tabBar = container.querySelector(`[data-pane-tab-bar="${paneId}"]`)!;
+    const settingsBtn = tabBar.querySelector<HTMLButtonElement>('[data-chart-settings-trigger]')!;
+    const overlaysBtn = tabBar.querySelector<HTMLButtonElement>('[data-dataset-overlays-trigger]')!;
+
+    // 1. Opening Chart Settings on an initially unfocused pane focuses it and stays open.
+    expect(store.activePaneId).toBeNull();
+    settingsBtn.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }));
+    settingsBtn.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+    settingsBtn.click();
+    flushSync();
+    expect(store.activePaneId).toBe(paneId);
+    expect(tabBar.querySelector('[data-chart-settings-popover]')).not.toBeNull();
+
+    // 2. Clicking toggles, outlier mode, norms, popover background, and dragging sensitivity slider keeps Chart Settings open.
+    const clickCheckbox = (selector: string): void => {
+      const input = tabBar.querySelector<HTMLInputElement>(selector)!;
+      expect(input).not.toBeNull();
+      input.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+      input.click();
+      flushSync();
+      expect(tabBar.querySelector('[data-chart-settings-popover]')).not.toBeNull();
+    };
+
+    clickCheckbox('[data-setting-shifts]');
+    clickCheckbox('[data-setting-rolling]');
+    clickCheckbox('[data-norm-toggle="three"]');
+    clickCheckbox('[data-norm-toggle="qnorm"]');
+
+    const pruneBtn = tabBar.querySelector<HTMLButtonElement>('[data-outlier-mode="prune"]')!;
+    pruneBtn.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+    pruneBtn.click();
+    flushSync();
+    expect(tabBar.querySelector('[data-chart-settings-popover]')).not.toBeNull();
+
+    // Dragging the sensitivity slider and releasing outside the popover keeps Chart Settings open.
+    const slider = tabBar.querySelector<HTMLInputElement>('[data-outlier-sensitivity-slider]')!;
+    slider.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+    slider.value = '75';
+    slider.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+    document.body.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+    document.body.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    flushSync();
+    expect(tabBar.querySelector('[data-chart-settings-popover]')).not.toBeNull();
+
+    // Clicking inside the popover background keeps it open.
+    const settingsPopover = tabBar.querySelector<HTMLElement>('[data-chart-settings-popover]')!;
+    settingsPopover.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+    settingsPopover.click();
+    flushSync();
+    expect(tabBar.querySelector('[data-chart-settings-popover]')).not.toBeNull();
+
+    // Clicking outside closes Chart Settings cleanly.
+    document.body.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+    document.body.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    flushSync();
+    expect(tabBar.querySelector('[data-chart-settings-popover]')).toBeNull();
+
+    // 3. Clicking overlay checkboxes keeps Overlay popover open even as pane.tabs updates reactively.
+    overlaysBtn.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+    overlaysBtn.click();
+    flushSync();
+    expect(tabBar.querySelector('[data-dataset-overlays-popover]')).not.toBeNull();
+
+    const overlayCheckbox = tabBar.querySelector<HTMLInputElement>(`[data-overlay-checkbox="${secondaryDataset.id}"]`)!;
+    overlayCheckbox.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+    overlayCheckbox.click();
+    flushSync();
+    expect(tabBar.querySelector('[data-dataset-overlays-popover]')).not.toBeNull();
+
+    // Switching to another tab closes open popovers cleanly.
+    const otherTab = store.panes[0].tabs.find((entry) => entry.id !== store.panes[0].activeTabId)!;
+    store.selectTab(paneId, otherTab.id);
+    flushSync();
+    expect(tabBar.querySelector('[data-dataset-overlays-popover]')).toBeNull();
+
+    // Re-open Overlay on the active graph tab and verify outside click closes it.
+    overlaysBtn.click();
+    flushSync();
+    expect(tabBar.querySelector('[data-dataset-overlays-popover]')).not.toBeNull();
+    document.body.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+    document.body.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    flushSync();
+    expect(tabBar.querySelector('[data-dataset-overlays-popover]')).toBeNull();
   });
 });
