@@ -260,6 +260,7 @@
           isLast={index === tab.expressions.length - 1}
           isFocused={focusedExprId === expr.id}
           evalResult={evalResults.get(expr.id) ?? null}
+          {formulaContext}
           {canReorder}
           isDragging={draggedIndex === index}
           dropEdge={showDropEdge}

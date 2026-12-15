@@ -193,22 +193,22 @@ describe('FormulaTabView', () => {
     expect(container.querySelector('[data-formula-empty-add]')).not.toBeNull();
     expect(container.textContent).not.toMatch(/av1ate/i);
     expect(container.querySelector('[data-formula-preset="inf-norm-spike-limiter"]')?.textContent).toContain(
-      'norm3 + 0.25 * max(0, max - 2.5)',
+      'butter.3norm + 0.25 * max(0, butter.inf - 2.5)',
     );
     expect(container.querySelector('[data-formula-preset="butter-spike-overshoot"]')?.textContent).toContain(
-      'max - norm3',
+      'butter.inf - butter.3norm',
     );
     expect(container.querySelector('[data-formula-preset="combined-quality"]')?.textContent).toContain(
-      'ssimu2 - 10 * norm3',
+      '0.5 * clamp(ssimu2, 0, 100) + 0.5 * clamp(100 - butter.3norm * 20, 0, 100)',
     );
     expect(container.querySelector('[data-formula-preset="clamped-ssimu2"]')?.textContent).toContain(
       'clamp(ssimu2, 0, 100)',
     );
-    expect(container.querySelector('[data-formula-preset="delta-d1-d2"]')?.textContent).toContain('d1 - d2');
+    expect(container.querySelector('[data-formula-preset="delta-same-metric"]')).toBeNull();
 
     container.querySelector<HTMLButtonElement>('[data-formula-preset="inf-norm-spike-limiter"]')?.click();
     expect(onAddExpression).toHaveBeenCalledWith({
-      expression: 'norm3 + 0.25 * max(0, max - 2.5)',
+      expression: 'butter.3norm + 0.25 * max(0, butter.inf - 2.5)',
       label: 'Inf-norm spike limiter',
     });
   });
@@ -222,15 +222,15 @@ describe('FormulaTabView', () => {
     const tab = makeFormulaTab([
       {
         id: 'expr-1',
-        expression: 'norm3 + 0.25 * max(0, max - 2.5)',
+        expression: 'butter.3norm + 0.25 * max(0, butter.inf - 2.5)',
         label: 'Inf-norm spike limiter',
         color: '#a78bfa',
         visible: true,
       },
       {
         id: 'expr-2',
-        expression: 'd1 - d2',
-        label: 'Delta',
+        expression: 'clamp(ssimu2, 0, 100)',
+        label: 'Clamped SSIMU2',
         color: '#60a5fa',
         visible: false,
       },
@@ -319,8 +319,8 @@ describe('FormulaTabView', () => {
       onWindowChange: vi.fn(),
     });
 
-    emptyContainer.querySelector<HTMLButtonElement>('[data-formula-var-chip="norm3"]')?.click();
-    expect(onAddExpression).toHaveBeenCalledWith({ expression: 'norm3' });
+    emptyContainer.querySelector<HTMLButtonElement>('[data-formula-var-chip="butter.3norm"]')?.click();
+    expect(onAddExpression).toHaveBeenCalledWith({ expression: 'butter.3norm' });
 
     const populatedContainer = render(FormulaTabView, {
       tab: makeFormulaTab([
@@ -350,11 +350,11 @@ describe('FormulaTabView', () => {
     input.setSelectionRange(4, 4);
     flushSync();
 
-    populatedContainer.querySelector<HTMLButtonElement>('[data-formula-var-chip="qnorm"]')?.click();
-    expect(onUpdateExpression).toHaveBeenCalledWith('expr-1', { expression: 'max(qnorm, 1)' }, false);
+    populatedContainer.querySelector<HTMLButtonElement>('[data-formula-var-chip="butter.qnorm"]')?.click();
+    expect(onUpdateExpression).toHaveBeenCalledWith('expr-1', { expression: 'max(butter.qnorm, 1)' }, false);
   });
 
-  it('displays inline column errors for invalid syntax/variables and amber warnings for division by zero', () => {
+  it('displays inline column errors with error-span highlights and amber warnings for division by zero', () => {
     const butter1 = makeButteraugliDataset('ds-b1', 'butter1.json', '#a78bfa', 10);
     const butter2 = makeButteraugliDataset('ds-b2', 'butter2.json', '#60a5fa', 10);
 
@@ -362,14 +362,21 @@ describe('FormulaTabView', () => {
       tab: makeFormulaTab([
         {
           id: 'expr-err',
-          expression: 'norm3 + 1',
-          label: 'Ambiguous',
+          expression: '1 + nope',
+          label: 'Unknown',
           color: '#a78bfa',
           visible: true,
         },
         {
+          id: 'expr-eof',
+          expression: 'butter1.3norm + ',
+          label: 'EOF',
+          color: '#34d399',
+          visible: true,
+        },
+        {
           id: 'expr-warn',
-          expression: 'if(frame > 0, d1 / frame, d1 / 0)',
+          expression: 'if(frame > 0, butter1.3norm / frame, butter1.3norm / 0)',
           label: 'Partial NaN',
           color: '#60a5fa',
           visible: true,
@@ -389,8 +396,16 @@ describe('FormulaTabView', () => {
     });
 
     const errText = container.querySelector('[data-formula-error="expr-err"]')?.textContent ?? '';
-    expect(errText).toContain('col 1:');
-    expect(errText).toContain('ambiguous');
+    expect(errText).toContain('col 5:');
+    expect(errText).toContain("unknown variable 'nope'");
+
+    const errHighlight = container.querySelector('[data-expr-error-backdrop="expr-err"] [data-expr-error-highlight]');
+    expect(errHighlight).not.toBeNull();
+    expect(errHighlight?.textContent).toBe('nope');
+
+    const eofHighlight = container.querySelector('[data-expr-error-backdrop="expr-eof"] [data-expr-error-highlight]');
+    expect(eofHighlight).not.toBeNull();
+    expect(eofHighlight?.textContent?.length).toBe(1);
 
     const warnText = container.querySelector('[data-formula-warning="expr-warn"]')?.textContent ?? '';
     expect(warnText).toContain('division by zero');
@@ -442,8 +457,9 @@ describe('FormulaTabView', () => {
     expect(container.querySelector('[data-formula-sidebar]')).not.toBeNull();
   });
 
-  it('places Formula Help at the top-left of the toolbar and removes the old Presets button', () => {
+  it('places Formula Help and Presets at the top-left of the toolbar and applies gated presets from the dropdown', () => {
     const butter = makeButteraugliDataset('ds-b', 'butter.json', '#a78bfa');
+    const onAddExpression = vi.fn(() => null);
 
     const container = render(FormulaTabView, {
       tab: makeFormulaTab([]),
@@ -454,20 +470,40 @@ describe('FormulaTabView', () => {
       windowEnd: 119,
       fps: 24,
       onUpdateTab: vi.fn(),
-      onAddExpression: vi.fn(() => null),
+      onAddExpression,
       onUpdateExpression: vi.fn(),
       onRemoveExpression: vi.fn(),
       onWindowChange: vi.fn(),
     });
 
-    expect(container.querySelector('[data-formula-presets-trigger]')).toBeNull();
     const toolbar = container.querySelector('[data-formula-toolbar]')!;
-    const firstToolbarButton = toolbar.querySelector('button');
-    expect(firstToolbarButton?.hasAttribute('data-formula-fn-help-trigger')).toBe(true);
-    expect(firstToolbarButton?.textContent).toContain('Formula Help');
+    const toolbarButtons = toolbar.querySelectorAll('button');
+    expect(toolbarButtons[0]?.hasAttribute('data-formula-fn-help-trigger')).toBe(true);
+    expect(toolbarButtons[0]?.textContent).toContain('Formula Help');
+    expect(toolbarButtons[1]?.hasAttribute('data-formula-presets-trigger')).toBe(true);
+    expect(toolbarButtons[1]?.textContent).toContain('Presets');
+
+    // Open Presets dropdown, verify click-inside stays open, and apply a Butteraugli preset.
+    toolbarButtons[1].click();
+    flushSync();
+    const presetsPopover = container.querySelector<HTMLElement>('[data-formula-presets-popover]')!;
+    expect(presetsPopover).not.toBeNull();
+    expect(presetsPopover.querySelector('[data-formula-toolbar-preset="clamped-ssimu2"]')).toBeNull();
+
+    const presetBtn = presetsPopover.querySelector<HTMLButtonElement>(
+      '[data-formula-toolbar-preset="inf-norm-spike-limiter"]',
+    )!;
+    expect(presetBtn).not.toBeNull();
+    presetBtn.click();
+    flushSync();
+    expect(onAddExpression).toHaveBeenCalledWith({
+      expression: 'butter.3norm + 0.25 * max(0, butter.inf - 2.5)',
+      label: 'Inf-norm spike limiter',
+    });
+    expect(container.querySelector('[data-formula-presets-popover]')).toBeNull();
   });
 
-  it('resizes the expression sidebar via gutter drag (clamped to 220px..68%) and resets to 300px on double-click', () => {
+  it('resizes the expression sidebar via gutter drag (clamped to 260px..68%) and resets to 420px on double-click', () => {
     const butter = makeButteraugliDataset('ds-b', 'butter.json', '#a78bfa');
 
     const container = render(FormulaTabView, {
@@ -500,31 +536,31 @@ describe('FormulaTabView', () => {
       toJSON: () => ({}),
     });
 
-    expect(sidebar.style.width).toBe('300px');
+    expect(sidebar.style.width).toBe('420px');
 
     const PointerEventCtor = globalThis.PointerEvent ?? MouseEvent;
-    gutter.dispatchEvent(new PointerEventCtor('pointerdown', { button: 0, clientX: 300, bubbles: true }));
-    gutter.dispatchEvent(new PointerEventCtor('pointermove', { button: 0, clientX: 440, bubbles: true }));
+    gutter.dispatchEvent(new PointerEventCtor('pointerdown', { button: 0, clientX: 420, bubbles: true }));
+    gutter.dispatchEvent(new PointerEventCtor('pointermove', { button: 0, clientX: 520, bubbles: true }));
     flushSync();
-    expect(sidebar.style.width).toBe('440px');
+    expect(sidebar.style.width).toBe('520px');
 
     // Clamps to 68% of 1000px = 680px.
     gutter.dispatchEvent(new PointerEventCtor('pointermove', { button: 0, clientX: 900, bubbles: true }));
     flushSync();
     expect(sidebar.style.width).toBe('680px');
 
-    // Clamps to minimum 220px.
+    // Clamps to minimum 260px.
     gutter.dispatchEvent(new PointerEventCtor('pointermove', { button: 0, clientX: 50, bubbles: true }));
     flushSync();
-    expect(sidebar.style.width).toBe('220px');
+    expect(sidebar.style.width).toBe('260px');
 
     gutter.dispatchEvent(new PointerEventCtor('pointerup', { button: 0, clientX: 50, bubbles: true }));
     flushSync();
 
-    // Double-click resets to default 300px.
+    // Double-click resets to default 420px.
     gutter.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
     flushSync();
-    expect(sidebar.style.width).toBe('300px');
+    expect(sidebar.style.width).toBe('420px');
   });
 
   it('triggers onDetachEditor from Split to tab button and hides inline sidebar when editorDetached is true', () => {
@@ -585,8 +621,8 @@ describe('FormulaTabView', () => {
 
     const container = render(FormulaTabView, {
       tab: makeFormulaTab([
-        { id: 'expr-top', expression: 'norm3', label: 'Top', color: '#a78bfa', visible: true },
-        { id: 'expr-bottom', expression: 'qnorm', label: 'Bottom', color: '#60a5fa', visible: true },
+        { id: 'expr-top', expression: 'butter.3norm', label: 'Top', color: '#a78bfa', visible: true },
+        { id: 'expr-bottom', expression: 'butter.qnorm', label: 'Bottom', color: '#60a5fa', visible: true },
       ]),
       datasets: [butter],
       frameCount: 120,
@@ -611,5 +647,76 @@ describe('FormulaTabView', () => {
     // Clicking Move Up on the second expression moves index 1 -> 0.
     container.querySelector<HTMLButtonElement>('[data-formula-move-up="expr-bottom"]')?.click();
     expect(onReorderExpressions).toHaveBeenCalledWith(1, 0);
+  });
+
+  it('shows formula autocomplete popover and supports Arrow navigation, Tab completion, Escape, and click selection', () => {
+    const butter = makeButteraugliDataset('ds-b', 'butter.json', '#a78bfa');
+    const onUpdateExpression = vi.fn();
+
+    const container = render(FormulaTabView, {
+      tab: makeFormulaTab([
+        { id: 'expr-1', expression: 'but', label: '', color: '#a78bfa', visible: true },
+        { id: 'expr-2', expression: 'cla', label: '', color: '#60a5fa', visible: true },
+      ]),
+      datasets: [butter],
+      frameCount: 120,
+      frameOffset: 0,
+      windowStart: 0,
+      windowEnd: 119,
+      fps: 24,
+      onUpdateTab: vi.fn(),
+      onAddExpression: vi.fn(() => null),
+      onUpdateExpression,
+      onRemoveExpression: vi.fn(),
+      onWindowChange: vi.fn(),
+    });
+
+    const input1 = container.querySelector<HTMLInputElement>('[data-formula-input="expr-1"]')!;
+    input1.focus();
+    input1.setSelectionRange(3, 3);
+    input1.dispatchEvent(new FocusEvent('focus'));
+    flushSync();
+
+    const listbox1 = container.querySelector('[data-formula-autocomplete="expr-1"]');
+    expect(listbox1).not.toBeNull();
+    expect(listbox1?.querySelector('[data-formula-autocomplete-option="butter.3norm"]')).not.toBeNull();
+
+    // ArrowDown moves selection to the second option, then Tab accepts it.
+    input1.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+    flushSync();
+    const secondOption = listbox1?.querySelectorAll('[role="option"]')[1];
+    expect(secondOption?.getAttribute('aria-selected')).toBe('true');
+
+    input1.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }));
+    flushSync();
+    expect(onUpdateExpression).toHaveBeenCalledWith(
+      'expr-1',
+      { expression: secondOption?.getAttribute('data-formula-autocomplete-option') },
+      false,
+    );
+
+    // Function completion inserts () and Escape dismisses without errors.
+    const input2 = container.querySelector<HTMLInputElement>('[data-formula-input="expr-2"]')!;
+    input2.focus();
+    input2.setSelectionRange(3, 3);
+    input2.dispatchEvent(new FocusEvent('focus'));
+    flushSync();
+
+    const listbox2 = container.querySelector('[data-formula-autocomplete="expr-2"]');
+    expect(listbox2).not.toBeNull();
+
+    input2.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    flushSync();
+    expect(container.querySelector('[data-formula-autocomplete="expr-2"]')).toBeNull();
+
+    // Re-focusing re-opens autocomplete; clicking clamp inserts clamp().
+    input2.dispatchEvent(new FocusEvent('focus'));
+    flushSync();
+    const clampBtn = container.querySelector<HTMLButtonElement>('[data-formula-autocomplete-option="clamp"]')!;
+    expect(clampBtn).not.toBeNull();
+    clampBtn.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+    clampBtn.click();
+    flushSync();
+    expect(onUpdateExpression).toHaveBeenCalledWith('expr-2', { expression: 'clamp()' }, false);
   });
 });

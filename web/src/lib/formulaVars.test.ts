@@ -100,7 +100,7 @@ describe('formulaVars', () => {
       'qnorm-blend',
       'combined-quality',
       'clamped-ssimu2',
-      'delta-d1-d2',
+      'cvvdp-jod-drop',
       'centered-d1',
       'zscore-d1',
     ]);
@@ -109,12 +109,15 @@ describe('formulaVars', () => {
     );
     expect(presetById.get('butter-spike-overshoot')?.expression).toBe('clip_butter.inf - clip_butter.3norm');
     expect(presetById.get('qnorm-blend')?.expression).toBe('max(clip_butter.3norm, clip_butter.qnorm * 0.85)');
-    expect(presetById.get('combined-quality')?.expression).toBe('clip_ssimu2 - 10 * clip_butter.3norm');
+    expect(presetById.get('combined-quality')?.expression).toBe(
+      '0.5 * clamp(clip_ssimu2, 0, 100) + 0.5 * clamp(100 - clip_butter.3norm * 20, 0, 100)',
+    );
     expect(presetById.get('clamped-ssimu2')?.expression).toBe('clamp(clip_ssimu2, 0, 100)');
-    expect(presetById.get('delta-d1-d2')?.expression).toBe('clip_butter.3norm - clip_ssimu2');
+    expect(presetById.get('cvvdp-jod-drop')?.expression).toBe('max(0, 10 - clip_cvvdp)');
+    expect(presetById.has('delta-same-metric')).toBe(false);
     expect(presetById.get('centered-d1')?.expression).toBe('clip_butter.3norm - mean(clip_butter.3norm)');
     expect(presetById.get('zscore-d1')?.expression).toBe(
-      '(clip_butter.3norm - mean(clip_butter.3norm)) / std(clip_butter.3norm)',
+      '(clip_butter.3norm - mean(clip_butter.3norm)) / max(std(clip_butter.3norm), 1e-6)',
     );
 
     for (const preset of ctx.presets) {
@@ -197,5 +200,34 @@ describe('formulaVars', () => {
       expect(byName.get(`encode_${idx}.inf`)?.seriesIndex).not.toBeNull();
       expect(byName.get(`encode_${idx}`)?.seriesIndex).not.toBeNull();
     }
+  });
+
+  it('strictly gates metric presets and only shows direct difference for same-metric dataset pairs', () => {
+    const ssimu2A = makeDataset('ds-s1', 'encode_a.json', 'ssimu2', { primary: [84, 86] });
+    const ssimu2B = makeDataset('ds-s2', 'encode_b.json', 'ssimu2', { primary: [82, 85] });
+    const cvvdpOnly = makeDataset('ds-c1', 'clip_cvvdp.json', 'cvvdp', { primary: [8.8, 9.2] });
+    const butterNoCols = makeDataset('ds-b1', 'butter_3norm_only.json', 'butteraugli', { primary: [1.1, 1.3] });
+
+    const ssimu2OnlyCtx = buildFormulaContext([ssimu2A], 24);
+    expect(ssimu2OnlyCtx.presets.map((preset) => preset.id)).toEqual(['clamped-ssimu2', 'centered-d1', 'zscore-d1']);
+
+    const cvvdpOnlyCtx = buildFormulaContext([cvvdpOnly], 24);
+    expect(cvvdpOnlyCtx.presets.map((preset) => preset.id)).toEqual(['cvvdp-jod-drop', 'centered-d1', 'zscore-d1']);
+
+    const singleColButterCtx = buildFormulaContext([butterNoCols], 24);
+    expect(singleColButterCtx.presets.map((preset) => preset.id)).toEqual(['centered-d1', 'zscore-d1']);
+
+    const mixedNoSameMetricCtx = buildFormulaContext([ssimu2A, cvvdpOnly], 24);
+    expect(mixedNoSameMetricCtx.presets.map((preset) => preset.id)).toEqual([
+      'clamped-ssimu2',
+      'cvvdp-jod-drop',
+      'centered-d1',
+      'zscore-d1',
+    ]);
+
+    const sameMetricPairCtx = buildFormulaContext([cvvdpOnly, ssimu2A, ssimu2B], 24);
+    const deltaPreset = sameMetricPairCtx.presets.find((preset) => preset.id === 'delta-same-metric');
+    expect(deltaPreset).toBeDefined();
+    expect(deltaPreset?.expression).toBe('encode_a - encode_b');
   });
 });

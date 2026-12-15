@@ -1,6 +1,7 @@
 <script lang="ts">
-  import { Columns2, PanelLeftClose, PanelLeftOpen } from '@lucide/svelte';
+  import { BookOpen, Columns2, PanelLeftClose, PanelLeftOpen, X } from '@lucide/svelte';
 
+  import { clickOutside } from '../clickOutside';
   import {
     copyChartCardToClipboard,
     downloadChartCardPng,
@@ -21,8 +22,8 @@
   import FormulaHelpPopover from './FormulaHelpPopover.svelte';
   import MetricChart from './MetricChart.svelte';
 
-  const DEFAULT_SIDEBAR_WIDTH_PX = 300;
-  const MIN_SIDEBAR_WIDTH_PX = 220;
+  const DEFAULT_SIDEBAR_WIDTH_PX = 420;
+  const MIN_SIDEBAR_WIDTH_PX = 260;
   const MAX_SIDEBAR_WIDTH_RATIO = 0.68;
   const FALLBACK_MAX_SIDEBAR_WIDTH_PX = 800;
 
@@ -74,6 +75,7 @@
   let sidebarRef: FormulaExprSidebar | undefined = $state();
   let splitBodyEl: HTMLDivElement | undefined = $state();
   let sidebarOpen = $state(true);
+  let presetsOpen = $state(false);
   let sidebarWidth = $state(DEFAULT_SIDEBAR_WIDTH_PX);
   let draggingSidebar = $state(false);
   let dragPointerId = $state<number | null>(null);
@@ -265,6 +267,10 @@
 
     await sidebarRef?.focusExpression(added.id);
   }
+  async function handleApplyToolbarPreset(preset: FormulaPreset): Promise<void> {
+    presetsOpen = false;
+    await handleApplyHelpPreset(preset);
+  }
 </script>
 
 <div data-formula-tab-view={tab.id} class="flex min-h-0 min-w-0 flex-1 flex-col">
@@ -273,6 +279,59 @@
     class="flex shrink-0 flex-wrap items-center gap-2 border-b border-rule bg-page/50 px-3 py-1.5 text-xs"
   >
     <FormulaHelpPopover presets={formulaContext.presets} {atMaxExpressions} onApplyPreset={handleApplyHelpPreset} />
+
+    {#if formulaContext.presets.length > 0}
+      <div class="relative" use:clickOutside={{ enabled: presetsOpen, onClose: () => (presetsOpen = false) }}>
+        <button
+          type="button"
+          data-formula-presets-trigger
+          aria-expanded={presetsOpen}
+          disabled={atMaxExpressions}
+          onclick={() => (presetsOpen = !presetsOpen)}
+          class="inline-flex h-6 items-center gap-1 rounded-md border px-2 text-[11px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-45 {presetsOpen
+            ? 'border-accent/60 bg-accent-soft text-accent'
+            : 'border-rule bg-panel text-muted hover:border-rule-strong hover:text-fg'}"
+        >
+          <BookOpen size={12} aria-hidden="true" />
+          <span>Presets</span>
+        </button>
+
+        {#if presetsOpen}
+          <div
+            data-formula-presets-popover
+            class="absolute top-full left-0 z-40 mt-1.5 w-80 max-w-[calc(100vw-2rem)] rounded-lg border border-rule-strong bg-raised p-2.5 text-[11px] shadow-xl"
+          >
+            <div class="mb-2 flex items-center justify-between font-medium text-fg">
+              <span>Presets</span>
+              <button
+                type="button"
+                aria-label="Close presets"
+                onclick={() => (presetsOpen = false)}
+                class="text-hint hover:text-fg"
+              >
+                <X size={12} aria-hidden="true" />
+              </button>
+            </div>
+
+            <div class="flex max-h-64 flex-col gap-1 overflow-y-auto">
+              {#each formulaContext.presets as preset (preset.id)}
+                <button
+                  type="button"
+                  data-formula-toolbar-preset={preset.id}
+                  disabled={atMaxExpressions}
+                  onclick={() => handleApplyToolbarPreset(preset)}
+                  class="flex flex-col items-start gap-0.5 rounded border border-rule bg-page/80 px-2 py-1.5 text-left transition-colors hover:border-accent/60 hover:bg-panel disabled:opacity-45"
+                >
+                  <span class="text-[11px] font-medium text-fg">{preset.label}</span>
+                  <code class="font-mono text-[10px] text-accent">{preset.expression}</code>
+                  <span class="text-[10px] leading-snug text-muted">{preset.description}</span>
+                </button>
+              {/each}
+            </div>
+          </div>
+        {/if}
+      </div>
+    {/if}
 
     {#if editorDetached}
       <button

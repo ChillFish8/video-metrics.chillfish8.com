@@ -1,4 +1,4 @@
-import type { WorkspaceDataset } from './types';
+import type { MetricKind, WorkspaceDataset } from './types';
 import type { FormulaVariableInput } from './wasm/exprClient';
 
 export const MAX_FORMULA_VARIABLES = 128;
@@ -254,54 +254,70 @@ function buildVariableChips(entries: readonly ResolvedDatasetEntry[], fps: numbe
   return chips;
 }
 
+function findSameMetricPair(
+  entries: readonly ResolvedDatasetEntry[],
+): [ResolvedDatasetEntry, ResolvedDatasetEntry] | null {
+  const firstByMetric = new Map<MetricKind, ResolvedDatasetEntry>();
+  for (const entry of entries) {
+    const previous = firstByMetric.get(entry.ds.metric);
+    if (previous !== undefined) {
+      return [previous, entry];
+    }
+
+    firstByMetric.set(entry.ds.metric, entry);
+  }
+
+  return null;
+}
+
 function buildFormulaPresets(entries: readonly ResolvedDatasetEntry[]): FormulaPreset[] {
   const presets: FormulaPreset[] = [];
   const ssimu2Entries = entries.filter((entry) => entry.ds.metric === 'ssimu2');
   const butterEntries = entries.filter((entry) => entry.ds.metric === 'butteraugli');
+  const cvvdpEntries = entries.filter((entry) => entry.ds.metric === 'cvvdp');
 
-  if (butterEntries.length === 1) {
-    const butter = butterEntries[0];
-    const primary = butter.primaryExpr;
-
-    if (butter.ds.infNorm !== null) {
-      const inf = `${butter.varName}.inf`;
-      presets.push({
-        id: 'inf-norm-spike-limiter',
-        label: 'Inf-norm spike limiter',
-        expression: `${primary} + 0.25 * max(0, ${inf} - 2.5)`,
-        description: 'Soft penalty on Butteraugli inf-norm spikes above 2.5',
-      });
-      presets.push({
-        id: 'butter-spike-overshoot',
-        label: 'Peak spike overshoot',
-        expression: `${inf} - ${primary}`,
-        description: 'Gap between worst-pixel inf-norm and frame 3-norm',
-      });
-    }
-
-    if (butter.ds.qnorm !== null) {
-      const qnorm = `${butter.varName}.qnorm`;
-      presets.push({
-        id: 'qnorm-blend',
-        label: 'Q-norm blend',
-        expression: `max(${primary}, ${qnorm} * 0.85)`,
-        description: 'Blends Butteraugli 3-norm with scaled Q-norm',
-      });
-    }
+  const butterWithInf = butterEntries.find((entry) => entry.isMultiColumn && entry.ds.infNorm !== null);
+  if (butterWithInf !== undefined) {
+    const primary = butterWithInf.primaryExpr;
+    const inf = `${butterWithInf.varName}.inf`;
+    presets.push({
+      id: 'inf-norm-spike-limiter',
+      label: 'Inf-norm spike limiter',
+      expression: `${primary} + 0.25 * max(0, ${inf} - 2.5)`,
+      description: 'Soft penalty on Butteraugli inf-norm spikes above 2.5',
+    });
+    presets.push({
+      id: 'butter-spike-overshoot',
+      label: 'Peak spike overshoot',
+      expression: `${inf} - ${primary}`,
+      description: 'Gap between worst-pixel inf-norm and frame 3-norm',
+    });
   }
 
-  if (ssimu2Entries.length === 1 && butterEntries.length === 1) {
+  const butterWithQnorm = butterEntries.find((entry) => entry.isMultiColumn && entry.ds.qnorm !== null);
+  if (butterWithQnorm !== undefined) {
+    const primary = butterWithQnorm.primaryExpr;
+    const qnorm = `${butterWithQnorm.varName}.qnorm`;
+    presets.push({
+      id: 'qnorm-blend',
+      label: 'Q-norm blend',
+      expression: `max(${primary}, ${qnorm} * 0.85)`,
+      description: 'Blends Butteraugli 3-norm with scaled Q-norm',
+    });
+  }
+
+  if (ssimu2Entries.length >= 1 && butterEntries.length >= 1) {
     const ssimu2 = ssimu2Entries[0].primaryExpr;
     const butter = butterEntries[0].primaryExpr;
     presets.push({
       id: 'combined-quality',
       label: 'SSIMU2 + Butteraugli composite',
-      expression: `${ssimu2} - 10 * ${butter}`,
-      description: 'SSIMU2 score penalized by Butteraugli 3-norm',
+      expression: `0.5 * clamp(${ssimu2}, 0, 100) + 0.5 * clamp(100 - ${butter} * 20, 0, 100)`,
+      description: 'Normalized 0-100 quality blend of SSIMU2 and inverted Butteraugli 3-norm',
     });
   }
 
-  if (ssimu2Entries.length === 1) {
+  if (ssimu2Entries.length >= 1) {
     const ssimu2 = ssimu2Entries[0].primaryExpr;
     presets.push({
       id: 'clamped-ssimu2',
@@ -311,12 +327,23 @@ function buildFormulaPresets(entries: readonly ResolvedDatasetEntry[]): FormulaP
     });
   }
 
-  if (entries.length >= 2) {
-    const first = entries[0].primaryExpr;
-    const second = entries[1].primaryExpr;
+  if (cvvdpEntries.length >= 1) {
+    const cvvdp = cvvdpEntries[0].primaryExpr;
     presets.push({
-      id: 'delta-d1-d2',
-      label: `Delta (${first} - ${second})`,
+      id: 'cvvdp-jod-drop',
+      label: 'CVVDP JOD drop',
+      expression: `max(0, 10 - ${cvvdp})`,
+      description: 'Visual quality loss below 10 JOD reference',
+    });
+  }
+
+  const sameMetricPair = findSameMetricPair(entries);
+  if (sameMetricPair !== null) {
+    const first = sameMetricPair[0].primaryExpr;
+    const second = sameMetricPair[1].primaryExpr;
+    presets.push({
+      id: 'delta-same-metric',
+      label: `Difference (${first} - ${second})`,
       expression: `${first} - ${second}`,
       description: `Frame-by-frame difference between ${first} and ${second}`,
     });
@@ -333,7 +360,7 @@ function buildFormulaPresets(entries: readonly ResolvedDatasetEntry[]): FormulaP
     presets.push({
       id: 'zscore-d1',
       label: 'Z-score',
-      expression: `(${first} - mean(${first})) / std(${first})`,
+      expression: `(${first} - mean(${first})) / max(std(${first}), 1e-6)`,
       description: `Standardized Z-score of ${first}`,
     });
   }

@@ -1,7 +1,14 @@
 <script lang="ts">
   import { AlertTriangle, ChevronDown, ChevronUp, Eye, EyeOff, GripVertical, Trash2, X } from '@lucide/svelte';
+  import { tick } from 'svelte';
 
   import { clickOutside } from '../clickOutside';
+  import {
+    applyAutocompleteCompletion,
+    getAutocompleteSuggestions,
+    type AutocompleteCandidate,
+  } from '../formulaAutocomplete';
+  import type { FormulaContext } from '../formulaVars';
   import { formatScore, HIGHLIGHT_PALETTE } from '../metricScale';
   import { buildOklchHueGradient, hexToOklchHue, highlightColorFromHue } from '../oklchColor';
   import type { FormulaExpression } from '../types';
@@ -15,6 +22,7 @@
     isLast: boolean;
     isFocused: boolean;
     evalResult: FormulaEvalResult | null;
+    formulaContext?: FormulaContext | null;
     canReorder?: boolean;
     isDragging?: boolean;
     dropEdge?: 'before' | 'after' | null;
@@ -40,6 +48,7 @@
     isLast,
     isFocused,
     evalResult,
+    formulaContext = null,
     canReorder = false,
     isDragging = false,
     dropEdge = null,
@@ -62,14 +71,94 @@
 
   let colorPickerOpen = $state(false);
   let exprInputEl: HTMLInputElement | undefined = $state();
+  let inputFocused = $state(false);
+  let cursorPos = $state(0);
+  let inputScrollLeft = $state(0);
+  let highlightedIndex = $state(0);
+  let dismissedKey = $state<string | null>(null);
 
   const currentHue = $derived(Math.round(hexToOklchHue(expr.color)));
   const hasError = $derived(evalResult !== null && !evalResult.ok);
   const evalSuccess = $derived(evalResult !== null && evalResult.ok ? evalResult : null);
   const evalError = $derived(evalResult !== null && !evalResult.ok ? evalResult.error : null);
 
+  const autocomplete = $derived.by(() => {
+    if (!inputFocused || formulaContext === null) {
+      return null;
+    }
+
+    const currentKey = `${expr.expression}:${cursorPos}`;
+    if (dismissedKey === currentKey) {
+      return null;
+    }
+
+    return getAutocompleteSuggestions(expr.expression, cursorPos, formulaContext);
+  });
+
+  const activeAutocompleteIndex = $derived(
+    autocomplete !== null && autocomplete.candidates.length > 0
+      ? Math.min(highlightedIndex, autocomplete.candidates.length - 1)
+      : 0,
+  );
+
+  const errorHighlight = $derived.by(() => {
+    if (evalError === null || expr.expression.length === 0) {
+      return null;
+    }
+
+    const length = expr.expression.length;
+    const start = Math.max(0, Math.min(evalError.start, length));
+    const end = Math.max(start, Math.min(evalError.end, length));
+
+    if (end > start) {
+      return {
+        before: expr.expression.slice(0, start),
+        invalid: expr.expression.slice(start, end),
+        after: expr.expression.slice(end),
+      };
+    }
+
+    if (start < length) {
+      return {
+        before: expr.expression.slice(0, start),
+        invalid: expr.expression.slice(start, start + 1),
+        after: expr.expression.slice(start + 1),
+      };
+    }
+
+    return {
+      before: expr.expression,
+      invalid: '\u00A0',
+      after: '',
+    };
+  });
+
   export function focusInput(): void {
     exprInputEl?.focus();
+  }
+
+  function syncCursorFromInput(inputEl: HTMLInputElement): void {
+    cursorPos = inputEl.selectionStart ?? inputEl.value.length;
+    inputScrollLeft = inputEl.scrollLeft;
+  }
+
+  async function acceptAutocompleteCandidate(candidate: AutocompleteCandidate): Promise<void> {
+    if (autocomplete === null) {
+      return;
+    }
+
+    const applied = applyAutocompleteCompletion(expr.expression, autocomplete.token, candidate);
+    dismissedKey = null;
+    highlightedIndex = 0;
+    cursorPos = applied.cursor;
+    onChangeExpression(applied.value);
+
+    await tick();
+    if (exprInputEl && exprInputEl.isConnected) {
+      exprInputEl.focus();
+      exprInputEl.setSelectionRange?.(applied.cursor, applied.cursor);
+      inputScrollLeft = exprInputEl.scrollLeft;
+    }
   }
 
   function handleHueInput(event: Event): void {
@@ -90,7 +179,70 @@
     onChangeColor(highlightColorFromHue(hue), true);
   }
 
+  function handleExprFocus(event: FocusEvent): void {
+    const inputEl = event.currentTarget as HTMLInputElement;
+    inputFocused = true;
+    dismissedKey = null;
+    highlightedIndex = 0;
+    syncCursorFromInput(inputEl);
+    onFocusInput(inputEl);
+  }
+
+  function handleExprBlur(): void {
+    inputFocused = false;
+  }
+
+  function handleExprInput(event: Event): void {
+    const inputEl = event.currentTarget as HTMLInputElement;
+    dismissedKey = null;
+    highlightedIndex = 0;
+    syncCursorFromInput(inputEl);
+    onChangeExpression(inputEl.value);
+  }
+
+  function handleExprKeyup(event: KeyboardEvent): void {
+    if (
+      event.key === 'ArrowDown' ||
+      event.key === 'ArrowUp' ||
+      event.key === 'Escape' ||
+      event.key === 'Tab' ||
+      event.key === 'Enter'
+    ) {
+      return;
+    }
+
+    syncCursorFromInput(event.currentTarget as HTMLInputElement);
+  }
+
   function handleExprKeydown(event: KeyboardEvent): void {
+    if (autocomplete !== null && autocomplete.candidates.length > 0) {
+      if (event.key === 'ArrowDown') {
+        event.preventDefault();
+        highlightedIndex = (activeAutocompleteIndex + 1) % autocomplete.candidates.length;
+        return;
+      }
+
+      if (event.key === 'ArrowUp') {
+        event.preventDefault();
+        highlightedIndex =
+          (activeAutocompleteIndex - 1 + autocomplete.candidates.length) % autocomplete.candidates.length;
+        return;
+      }
+
+      if (event.key === 'Tab' || event.key === 'Enter') {
+        event.preventDefault();
+        void acceptAutocompleteCandidate(autocomplete.candidates[activeAutocompleteIndex]);
+        return;
+      }
+
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        dismissedKey = `${expr.expression}:${cursorPos}`;
+        return;
+      }
+    }
+
     if (event.altKey && event.key === 'ArrowUp' && canReorder && index > 0 && onMoveUp) {
       event.preventDefault();
       onMoveUp();
@@ -298,22 +450,96 @@
       </Tooltip>
     </div>
 
-    <input
-      bind:this={exprInputEl}
-      type="text"
-      spellcheck="false"
-      autocomplete="off"
-      data-formula-input={expr.id}
-      aria-label="Formula expression {index + 1}"
-      placeholder="e.g. max(norm3, qnorm * 0.85)"
-      value={expr.expression}
-      onfocus={(event) => onFocusInput(event.currentTarget as HTMLInputElement)}
-      oninput={(event) => onChangeExpression((event.currentTarget as HTMLInputElement).value)}
-      onkeydown={handleExprKeydown}
-      class="h-7 w-full rounded border bg-well px-2 font-mono text-xs text-fg placeholder:text-hint/70 focus:outline-none {hasError
-        ? 'border-danger/70 focus:border-danger'
-        : 'border-rule-strong focus:border-accent'}"
-    />
+    <div class="relative">
+      <div
+        class="relative h-7 w-full overflow-hidden rounded border bg-well transition-colors {hasError
+          ? 'border-danger/70 focus-within:border-danger'
+          : 'border-rule-strong focus-within:border-accent'}"
+      >
+        {#if errorHighlight !== null}
+          <div
+            aria-hidden="true"
+            data-expr-error-backdrop={expr.id}
+            class="pointer-events-none absolute inset-0 flex items-center overflow-hidden px-2 font-mono text-xs whitespace-pre select-none"
+          >
+            <span style:transform="translateX({-inputScrollLeft}px)" class="inline-block">
+              <span class="text-transparent">{errorHighlight.before}</span><mark
+                data-expr-error-highlight
+                class="rounded-[2px] bg-danger/25 text-transparent underline decoration-danger decoration-wavy decoration-1 underline-offset-2"
+              >
+                {errorHighlight.invalid}
+              </mark><span class="text-transparent">{errorHighlight.after}</span>
+            </span>
+          </div>
+        {/if}
+
+        <input
+          bind:this={exprInputEl}
+          type="text"
+          role="combobox"
+          spellcheck="false"
+          autocomplete="off"
+          data-formula-input={expr.id}
+          aria-label="Formula expression {index + 1}"
+          aria-autocomplete="list"
+          aria-expanded={autocomplete !== null}
+          aria-controls={autocomplete !== null ? `formula-ac-${expr.id}` : undefined}
+          placeholder="e.g. max(butter.3norm, butter.qnorm * 0.85)"
+          value={expr.expression}
+          onfocus={handleExprFocus}
+          onblur={handleExprBlur}
+          oninput={handleExprInput}
+          onclick={(event) => syncCursorFromInput(event.currentTarget as HTMLInputElement)}
+          onkeyup={handleExprKeyup}
+          onscroll={(event) => (inputScrollLeft = (event.currentTarget as HTMLInputElement).scrollLeft)}
+          onkeydown={handleExprKeydown}
+          class="relative z-10 h-full w-full bg-transparent px-2 font-mono text-xs text-fg placeholder:text-hint/70 focus:outline-none"
+        />
+      </div>
+
+      {#if autocomplete !== null && autocomplete.candidates.length > 0}
+        <div
+          id="formula-ac-{expr.id}"
+          role="listbox"
+          data-formula-autocomplete={expr.id}
+          aria-label="Formula completions"
+          class="absolute top-full right-0 left-0 z-40 mt-1 max-h-48 overflow-y-auto rounded-md border border-rule-strong bg-raised p-1 shadow-xl"
+        >
+          {#each autocomplete.candidates as candidate, candidateIdx (candidate.name)}
+            {@const selected = candidateIdx === activeAutocompleteIndex}
+            <button
+              type="button"
+              role="option"
+              aria-selected={selected}
+              data-formula-autocomplete-option={candidate.name}
+              onmousedown={(event) => event.preventDefault()}
+              onmouseenter={() => (highlightedIndex = candidateIdx)}
+              onclick={() => acceptAutocompleteCandidate(candidate)}
+              class="flex w-full items-center justify-between gap-2 rounded px-1.5 py-1 text-left text-[11px] transition-colors {selected
+                ? 'bg-accent-soft text-fg'
+                : 'text-muted hover:bg-white/[0.05] hover:text-fg'}"
+            >
+              <span class="flex min-w-0 items-center gap-1.5">
+                {#if candidate.color}
+                  <span class="size-1.5 shrink-0 rounded-full" style:background-color={candidate.color}></span>
+                {/if}
+                <span class="truncate font-mono font-medium {selected ? 'text-accent' : 'text-fg'}">
+                  {candidate.name}
+                </span>
+                <span
+                  class="shrink-0 rounded border border-rule bg-page/80 px-1 py-px font-mono text-[9px] text-hint uppercase"
+                >
+                  {candidate.kind}
+                </span>
+              </span>
+              <span class="max-w-[46%] shrink-0 truncate font-mono text-[10px] text-hint">
+                {candidate.detail}
+              </span>
+            </button>
+          {/each}
+        </div>
+      {/if}
+    </div>
 
     {#if evalError !== null}
       <p data-formula-error={expr.id} class="m-0 font-mono text-[10px] leading-snug text-danger">
