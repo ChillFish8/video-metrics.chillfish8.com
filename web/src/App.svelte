@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { Upload } from '@lucide/svelte';
+  import { Loader2, Upload } from '@lucide/svelte';
   import { onMount } from 'svelte';
 
   import DashboardView from './lib/components/DashboardView.svelte';
@@ -9,6 +9,7 @@
   import {
     clearActiveDraftSession,
     deleteSavedSession,
+    isSessionsStorageAvailable,
     listSavedSessions,
     loadActiveDraftSession,
     loadSavedSession,
@@ -30,9 +31,14 @@
     store?: WorkspaceStore;
   } = $props();
 
+  const hasInitialSharePayload = extractSharePayloadFromUrl() !== null;
+  const canRestoreDraft = isSessionsStorageAvailable();
+
   let loading = $state(false);
   let fileDragDepth = $state(0);
   let savedSessions = $state<SavedSessionMetadata[]>([]);
+  let bootChecking = $state(hasInitialSharePayload || canRestoreDraft);
+  let loadingOverlayLabel = $state<string | null>(hasInitialSharePayload ? 'Loading shared snapshot...' : null);
   let bootFinished = $state(false);
   let autosaveTimer: ReturnType<typeof setTimeout> | null = null;
   let hasPendingAutosave = false;
@@ -108,37 +114,69 @@
     let cancelled = false;
 
     const bootWorkspace = async (): Promise<void> => {
-      try {
-        await initWasm();
-        if (cancelled) return;
+      let ownsLoadingOverlay = false;
 
+      try {
         const urlPayload = extractSharePayloadFromUrl();
         if (urlPayload !== null) {
-          store.hydrateFromUrl();
-        } else {
-          const draft = await loadActiveDraftSession();
+          ownsLoadingOverlay = true;
+          loadingOverlayLabel = 'Loading shared snapshot...';
+          await initWasm();
           if (cancelled) return;
 
-          if (draft !== null && Array.isArray(draft.datasets) && draft.datasets.length > 0 && !store.hasDatasets) {
-            try {
-              store.hydrateFromSessionSnapshot(draft);
-            } catch {
-              void clearActiveDraftSession();
-            }
-          }
+          store.hydrateFromUrl();
+          bootFinished = true;
+          return;
         }
 
-        if (!cancelled) {
+        const wasmPromise = initWasm();
+        wasmPromise.catch(() => undefined);
+        const draftPromise = loadActiveDraftSession();
+
+        const draft = await draftPromise;
+        if (cancelled) return;
+
+        const hasRestorableDraft =
+          draft !== null && Array.isArray(draft.datasets) && draft.datasets.length > 0 && !store.hasDatasets;
+
+        if (hasRestorableDraft) {
+          ownsLoadingOverlay = true;
+          loadingOverlayLabel = 'Picking up where you left off...';
+          await wasmPromise;
+          if (cancelled) return;
+
+          try {
+            store.hydrateFromSessionSnapshot(draft);
+          } catch {
+            void clearActiveDraftSession();
+          }
+
           bootFinished = true;
+          return;
         }
+
+        bootChecking = false;
+        await wasmPromise;
+        if (cancelled) return;
+
+        bootFinished = true;
       } catch (error: unknown) {
         if (cancelled) return;
         const message = error instanceof Error ? error.message : String(error);
         store.bootError = `Failed to initialize WASM engine: ${message}`;
+      } finally {
+        if (!cancelled) {
+          if (ownsLoadingOverlay) {
+            loadingOverlayLabel = null;
+          }
+          bootChecking = false;
+        }
       }
     };
 
     const hydrateCurrentLocation = () => {
+      if (extractSharePayloadFromUrl() === null) return;
+      loadingOverlayLabel = 'Loading shared snapshot...';
       void initWasm()
         .then(() => {
           if (cancelled) return;
@@ -148,6 +186,10 @@
           if (cancelled) return;
           const message = error instanceof Error ? error.message : String(error);
           store.bootError = `Failed to initialize WASM engine: ${message}`;
+        })
+        .finally(() => {
+          if (cancelled) return;
+          loadingOverlayLabel = null;
         });
     };
 
@@ -292,6 +334,7 @@
 
   async function handleLoadSession(sessionId: string): Promise<void> {
     loading = true;
+    loadingOverlayLabel = 'Loading session...';
     try {
       await initWasm();
       const record = await loadSavedSession(sessionId);
@@ -308,6 +351,7 @@
       toast.error(`Failed to load session: ${message}`);
     } finally {
       loading = false;
+      loadingOverlayLabel = null;
     }
   }
 
@@ -371,6 +415,8 @@
     onDeleteSession={handleDeleteSession}
     {loading}
   />
+{:else if bootChecking}
+  <div data-boot-checking class="min-h-screen bg-page text-fg"></div>
 {:else}
   <div class="flex min-h-screen flex-col bg-page text-fg">
     <HeaderBar mode="landing" />
@@ -384,6 +430,18 @@
       onLoadSession={handleLoadSession}
       onDeleteSession={handleDeleteSession}
     />
+  </div>
+{/if}
+
+{#if loadingOverlayLabel !== null}
+  <div
+    data-loading-screen
+    role="status"
+    aria-live="polite"
+    class="fixed inset-0 z-50 flex flex-col items-center justify-center gap-3 bg-page text-fg"
+  >
+    <p class="m-0 text-sm font-medium text-muted">{loadingOverlayLabel}</p>
+    <Loader2 size={20} class="animate-spin text-accent" aria-hidden="true" />
   </div>
 {/if}
 
