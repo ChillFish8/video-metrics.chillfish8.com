@@ -35,12 +35,36 @@ function makeButterDataset(primary: number[], qnorm: number[], infNorm: number[]
 }
 
 describe('WASM exprClient end-to-end', () => {
-  it('evaluates av1ate score_expr formulas into genuine Float64Array and FormulaStats', () => {
-    const ds = makeButterDataset([1.0, 1.2, 0.8], [1.4, 1.0, 1.6], [1.2, 2.0, 1.5]);
+  it('evaluates normalized dataset-name formulas into genuine Float64Array and FormulaStats', () => {
+    const ds = makeButterDataset([1.0, 1.2, 0.8], [1.4, 1.0, 1.6], [1.2, 3.5, 2.5]);
     const ctx = buildFormulaContext([ds], 24);
 
+    const limiterRes = evaluateFormula({
+      source: 'butter.3norm + 0.25 * max(0, butter.inf - 2.5)',
+      frameCount: ctx.frameCount,
+      frameOffset: 0,
+      fps: 24,
+      variables: ctx.variables,
+      seriesArrays: ctx.seriesArrays,
+    });
+
+    expect(limiterRes.ok).toBe(true);
+    if (!limiterRes.ok) return;
+
+    expect(limiterRes.values).toBeInstanceOf(Float64Array);
+    expect(limiterRes.values.length).toBe(3);
+    expect(limiterRes.values[0]).toBeCloseTo(1.0, 10);
+    expect(limiterRes.values[1]).toBeCloseTo(1.45, 10);
+    expect(limiterRes.values[2]).toBeCloseTo(0.8, 10);
+    expect(limiterRes.stats.frameCount).toBe(3);
+    expect(limiterRes.stats.finiteCount).toBe(3);
+    expect(limiterRes.stats.missingCount).toBe(0);
+    expect(limiterRes.stats.min).toBeCloseTo(0.8, 10);
+    expect(limiterRes.stats.max).toBeCloseTo(1.45, 10);
+    expect(limiterRes.warning).toBeNull();
+
     const scoreRes = evaluateFormula({
-      source: 'max(norm3, qnorm * 0.85)',
+      source: 'max(butter.3norm, butter.qnorm * 0.85)',
       frameCount: ctx.frameCount,
       frameOffset: 0,
       fps: 24,
@@ -51,20 +75,12 @@ describe('WASM exprClient end-to-end', () => {
     expect(scoreRes.ok).toBe(true);
     if (!scoreRes.ok) return;
 
-    expect(scoreRes.values).toBeInstanceOf(Float64Array);
-    expect(scoreRes.values.length).toBe(3);
     expect(scoreRes.values[0]).toBeCloseTo(1.19, 10);
     expect(scoreRes.values[1]).toBeCloseTo(1.2, 10);
     expect(scoreRes.values[2]).toBeCloseTo(1.36, 10);
-    expect(scoreRes.stats.frameCount).toBe(3);
-    expect(scoreRes.stats.finiteCount).toBe(3);
-    expect(scoreRes.stats.missingCount).toBe(0);
-    expect(scoreRes.stats.min).toBeCloseTo(1.19, 10);
-    expect(scoreRes.stats.max).toBeCloseTo(1.36, 10);
-    expect(scoreRes.warning).toBeNull();
 
     const spikeRes = evaluateFormula({
-      source: 'if(max > 1.5, max * 0.6, norm3)',
+      source: 'if(butter.inf > 2.5, butter.inf * 0.6, butter)',
       frameCount: ctx.frameCount,
       frameOffset: 0,
       fps: 24,
@@ -73,7 +89,21 @@ describe('WASM exprClient end-to-end', () => {
     });
     expect(spikeRes.ok).toBe(true);
     if (!spikeRes.ok) return;
-    expect(Array.from(spikeRes.values)).toEqual([1.0, 1.2, 0.8]);
+    expect(spikeRes.values[0]).toBeCloseTo(1.0, 10);
+    expect(spikeRes.values[1]).toBeCloseTo(2.1, 10);
+    expect(spikeRes.values[2]).toBeCloseTo(0.8, 10);
+
+    for (const preset of ctx.presets) {
+      const presetRes = evaluateFormula({
+        source: preset.expression,
+        frameCount: ctx.frameCount,
+        frameOffset: 0,
+        fps: 24,
+        variables: ctx.variables,
+        seriesArrays: ctx.seriesArrays,
+      });
+      expect(presetRes.ok, `preset ${preset.id}: ${preset.expression}`).toBe(true);
+    }
   });
 
   it('returns UTF-16 error spans for Unicode input and rejects t without valid FPS', () => {

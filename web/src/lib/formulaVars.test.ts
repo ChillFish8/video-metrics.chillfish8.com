@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { buildFormulaContext, MAX_FORMULA_VARIABLES, sanitizeDatasetAlias } from './formulaVars';
+import { buildFormulaContext, MAX_FORMULA_VARIABLES, normalizeDatasetName } from './formulaVars';
 import type { AnalyticsReport, MetricKind, WorkspaceDataset } from './types';
 
 function makeDataset(
@@ -36,13 +36,28 @@ function makeDataset(
 }
 
 describe('formulaVars', () => {
-  it('binds single Butteraugli, SSIMU2, and CVVDP semantic and positional variables', () => {
-    const butter = makeDataset('ds-1', 'clip_butter.json', 'butteraugli', {
+  it('normalizes dataset names cleanly and handles digits, punctuation, empty names, and reserved words', () => {
+    expect(normalizeDatasetName('My Encode (v2).json')).toBe('my_encode_v2');
+    expect(normalizeDatasetName('  Clip---A  .JSON')).toBe('clip_a');
+    expect(normalizeDatasetName('123clip.json')).toBe('_123clip');
+    expect(normalizeDatasetName('---.json')).toBe('dataset');
+    expect(normalizeDatasetName('')).toBe('dataset');
+    expect(normalizeDatasetName('frame.json')).toBe('frame_data');
+    expect(normalizeDatasetName('t.json')).toBe('t_data');
+    expect(normalizeDatasetName('pi.json')).toBe('pi_data');
+    expect(normalizeDatasetName('e.json')).toBe('e_data');
+    expect(normalizeDatasetName('mean.json')).toBe('mean_data');
+    expect(normalizeDatasetName('sin.json')).toBe('sin_data');
+    expect(normalizeDatasetName('max.json')).toBe('max_data');
+  });
+
+  it('binds single-column and multi-column datasets by normalized name with clean chips and dynamic presets', () => {
+    const butter = makeDataset('ds-1', 'clip-butter.json', 'butteraugli', {
       primary: [1.0, 1.2],
       qnorm: [1.4, 1.1],
       infNorm: [2.0, 1.8],
     });
-    const ssimu2 = makeDataset('ds-2', 'clip_ssimu2.json', 'ssimu2', {
+    const ssimu2 = makeDataset('ds-2', 'Clip SSIMU2.json', 'ssimu2', {
       primary: [85.0, 88.0],
     });
     const cvvdp = makeDataset('ds-3', 'clip_cvvdp.json', 'cvvdp', {
@@ -53,33 +68,33 @@ describe('formulaVars', () => {
     const byName = new Map(ctx.variables.map((v) => [v.name, v]));
 
     expect(ctx.frameCount).toBe(2);
-    expect(byName.get('d1')?.seriesIndex).toBe(byName.get('norm3')?.seriesIndex);
-    expect(byName.get('d1.3norm')?.seriesIndex).toBe(byName.get('norm3')?.seriesIndex);
-    expect(byName.get('d1.norm3')?.seriesIndex).toBe(byName.get('norm3')?.seriesIndex);
-    expect(byName.get('d1.qnorm')?.seriesIndex).toBe(byName.get('qnorm')?.seriesIndex);
-    expect(byName.get('d1.inf')?.seriesIndex).toBe(byName.get('max')?.seriesIndex);
-    expect(byName.get('d1.max')?.seriesIndex).toBe(byName.get('butter.max')?.seriesIndex);
-    expect(byName.get('ssimu2')?.seriesIndex).toBe(byName.get('d2')?.seriesIndex);
-    expect(byName.get('cvvdp')?.seriesIndex).toBe(byName.get('d3')?.seriesIndex);
-    expect(byName.get('clip_butter')?.seriesIndex).toBe(byName.get('d1')?.seriesIndex);
-    expect(byName.get('clip_butter.qnorm')?.seriesIndex).toBe(byName.get('qnorm')?.seriesIndex);
-    expect(byName.get('clip_ssimu2')?.seriesIndex).toBe(byName.get('d2')?.seriesIndex);
-    expect(byName.get('clip_cvvdp')?.seriesIndex).toBe(byName.get('d3')?.seriesIndex);
+    expect(byName.get('clip_butter.3norm')?.seriesIndex).not.toBeNull();
+    expect(byName.get('clip_butter')?.seriesIndex).toBe(byName.get('clip_butter.3norm')?.seriesIndex);
+    expect(byName.get('clip_butter.qnorm')?.seriesIndex).not.toBeNull();
+    expect(byName.get('clip_butter.inf')?.seriesIndex).not.toBeNull();
+    expect(byName.get('clip_ssimu2')?.seriesIndex).not.toBeNull();
+    expect(byName.get('clip_cvvdp')?.seriesIndex).not.toBeNull();
+
+    // Old synthetic aliases are removed.
+    expect(byName.has('d1')).toBe(false);
+    expect(byName.has('d2')).toBe(false);
+    expect(byName.has('norm3')).toBe(false);
+    expect(byName.has('qnorm')).toBe(false);
+    expect(byName.has('max')).toBe(false);
 
     const chipNames = ctx.chips.map((chip) => chip.name);
-    expect(chipNames).toContain('ssimu2');
-    expect(chipNames).toContain('cvvdp');
-    expect(chipNames).toContain('norm3');
-    expect(chipNames).toContain('qnorm');
-    expect(chipNames).toContain('max');
-    expect(chipNames).toContain('d1');
-    expect(chipNames).toContain('d1.qnorm');
-    expect(chipNames).toContain('d1.inf');
-    expect(chipNames).toContain('frame');
-    expect(chipNames).toContain('t');
+    expect(chipNames).toEqual([
+      'clip_butter.3norm',
+      'clip_butter.qnorm',
+      'clip_butter.inf',
+      'clip_ssimu2',
+      'clip_cvvdp',
+      'frame',
+      't',
+    ]);
 
-    const presetIds = ctx.presets.map((preset) => preset.id);
-    expect(presetIds).toEqual([
+    const presetById = new Map(ctx.presets.map((preset) => [preset.id, preset]));
+    expect(ctx.presets.map((preset) => preset.id)).toEqual([
       'inf-norm-spike-limiter',
       'butter-spike-overshoot',
       'qnorm-blend',
@@ -89,82 +104,78 @@ describe('formulaVars', () => {
       'centered-d1',
       'zscore-d1',
     ]);
+    expect(presetById.get('inf-norm-spike-limiter')?.expression).toBe(
+      'clip_butter.3norm + 0.25 * max(0, clip_butter.inf - 2.5)',
+    );
+    expect(presetById.get('butter-spike-overshoot')?.expression).toBe('clip_butter.inf - clip_butter.3norm');
+    expect(presetById.get('qnorm-blend')?.expression).toBe('max(clip_butter.3norm, clip_butter.qnorm * 0.85)');
+    expect(presetById.get('combined-quality')?.expression).toBe('clip_ssimu2 - 10 * clip_butter.3norm');
+    expect(presetById.get('clamped-ssimu2')?.expression).toBe('clamp(clip_ssimu2, 0, 100)');
+    expect(presetById.get('delta-d1-d2')?.expression).toBe('clip_butter.3norm - clip_ssimu2');
+    expect(presetById.get('centered-d1')?.expression).toBe('clip_butter.3norm - mean(clip_butter.3norm)');
+    expect(presetById.get('zscore-d1')?.expression).toBe(
+      '(clip_butter.3norm - mean(clip_butter.3norm)) / std(clip_butter.3norm)',
+    );
+
     for (const preset of ctx.presets) {
       expect(`${preset.id} ${preset.label} ${preset.description}`).not.toMatch(/av1ate/i);
     }
   });
 
-  it('registers ambiguity errors when multiple datasets share a metric', () => {
-    const b1 = makeDataset('ds-1', 'enc_a.json', 'butteraugli', {
-      primary: [1.0],
-      qnorm: [1.1],
-      infNorm: [2.0],
-    });
-    const b2 = makeDataset('ds-2', 'enc_b.json', 'butteraugli', {
-      primary: [1.2],
-      qnorm: [1.3],
-      infNorm: [2.1],
-    });
-    const s1 = makeDataset('ds-3', 'ss_a.json', 'ssimu2', { primary: [80] });
-    const s2 = makeDataset('ds-4', 'ss_b.json', 'ssimu2', { primary: [82] });
-
-    const ctx = buildFormulaContext([b1, b2, s1, s2], null);
-    const byName = new Map(ctx.variables.map((v) => [v.name, v]));
-
-    expect(byName.get('norm3')?.seriesIndex).toBeNull();
-    expect(byName.get('norm3')?.error).toContain('ambiguous');
-    expect(byName.get('norm3')?.error).toContain('d1, d2');
-    expect(byName.get('qnorm')?.error).toContain('d1, d2');
-    expect(byName.get('max')?.error).toContain('d1, d2');
-    expect(byName.get('ssimu2')?.seriesIndex).toBeNull();
-    expect(byName.get('ssimu2')?.error).toContain('d3, d4');
-
-    const chipNames = ctx.chips.map((chip) => chip.name);
-    expect(chipNames).not.toContain('norm3');
-    expect(chipNames).not.toContain('ssimu2');
-    expect(chipNames).not.toContain('t');
-
-    const presetIds = ctx.presets.map((preset) => preset.id);
-    expect(presetIds).toEqual(['delta-d1-d2', 'centered-d1', 'zscore-d1']);
-  });
-
-  it('registers missing-column errors when qnorm or infNorm is absent', () => {
-    const butterOnlyPrimary = makeDataset('ds-1', 'b1.json', 'butteraugli', {
-      primary: [1.0, 1.1],
-    });
-
-    const ctx = buildFormulaContext([butterOnlyPrimary], 0);
-    const byName = new Map(ctx.variables.map((v) => [v.name, v]));
-
-    expect(byName.get('d1.qnorm')?.seriesIndex).toBeNull();
-    expect(byName.get('d1.qnorm')?.error).toContain('qnorm');
-    expect(byName.get('d1.inf')?.seriesIndex).toBeNull();
-    expect(byName.get('d1.inf')?.error).toContain('inf-norm');
-    expect(byName.get('qnorm')?.seriesIndex).toBeNull();
-    expect(byName.get('max')?.seriesIndex).toBeNull();
-    expect(ctx.chips.map((c) => c.name)).not.toContain('t');
-    expect(ctx.presets.map((p) => p.id)).toEqual(['centered-d1', 'zscore-d1']);
-  });
-
-  it('sanitizes aliases safely and skips reserved words, positional names, and duplicates', () => {
-    expect(sanitizeDatasetAlias('My Encode (v2).json')).toBe('my_encode_v2');
-    expect(sanitizeDatasetAlias('mean.json')).toBeNull();
-    expect(sanitizeDatasetAlias('sin.json')).toBeNull();
-    expect(sanitizeDatasetAlias('d1.json')).toBeNull();
-    expect(sanitizeDatasetAlias('123clip.json')).toBeNull();
-
+  it('deduplicates colliding dataset names with _2, _3 suffixes and avoids existing suffixed names', () => {
     const dupA = makeDataset('ds-1', 'clip-a.json', 'ssimu2', { primary: [80] });
     const dupB = makeDataset('ds-2', 'clip_a.json', 'cvvdp', { primary: [9] });
-    const unique = makeDataset('ds-3', 'svt_av1.json', 'butteraugli', { primary: [1.0] });
+    const dupC = makeDataset('ds-3', 'clip a.json', 'butteraugli', {
+      primary: [1.0],
+      qnorm: [1.2],
+      infNorm: [2.1],
+    });
+    const explicitTwo = makeDataset('ds-4', 'enc_2.json', 'ssimu2', { primary: [81] });
+    const encOne = makeDataset('ds-5', 'enc.json', 'ssimu2', { primary: [82] });
+    const encCollide = makeDataset('ds-6', 'enc.json', 'ssimu2', { primary: [83] });
 
-    const ctx = buildFormulaContext([dupA, dupB, unique], null);
-    const byName = new Map(ctx.variables.map((v) => [v.name, v]));
+    const ctx = buildFormulaContext([dupA, dupB, dupC, explicitTwo, encOne, encCollide], null);
+    const chipNames = ctx.chips.map((chip) => chip.name);
 
-    expect(byName.has('clip_a')).toBe(false);
-    expect(byName.get('svt_av1')?.seriesIndex).toBe(byName.get('d3')?.seriesIndex);
+    expect(chipNames).toEqual([
+      'clip_a',
+      'clip_a_2',
+      'clip_a_3.3norm',
+      'clip_a_3.qnorm',
+      'clip_a_3.inf',
+      'enc_2',
+      'enc',
+      'enc_3',
+      'frame',
+    ]);
+    expect(chipNames).not.toContain('t');
   });
 
-  it('preserves all positional and semantic aliases within the 128-variable cap for 16 datasets', () => {
+  it('handles partial multi-column and single-column Butteraugli datasets cleanly', () => {
+    const partialButter = makeDataset('ds-1', 'partial.json', 'butteraugli', {
+      primary: [1.0, 1.1],
+      qnorm: [1.3, 1.4],
+    });
+    const singleColButter = makeDataset('ds-2', 'primary_only.json', 'butteraugli', {
+      primary: [0.9, 1.0],
+    });
+
+    const ctx = buildFormulaContext([partialButter, singleColButter], 0);
+    const byName = new Map(ctx.variables.map((v) => [v.name, v]));
+
+    expect(byName.get('partial.3norm')?.seriesIndex).not.toBeNull();
+    expect(byName.get('partial.qnorm')?.seriesIndex).not.toBeNull();
+    expect(byName.get('partial.inf')?.seriesIndex).toBeNull();
+    expect(byName.get('partial.inf')?.error).toContain('inf-norm');
+
+    expect(byName.get('primary_only')?.seriesIndex).not.toBeNull();
+    expect(byName.has('primary_only.3norm')).toBe(false);
+
+    const chipNames = ctx.chips.map((c) => c.name);
+    expect(chipNames).toEqual(['partial.3norm', 'partial.qnorm', 'primary_only', 'frame']);
+  });
+
+  it('stays within the 128-variable cap for 16 multi-column datasets', () => {
     const datasets: WorkspaceDataset[] = [];
     for (let idx = 0; idx < 16; idx += 1) {
       datasets.push(
@@ -181,12 +192,10 @@ describe('formulaVars', () => {
 
     expect(ctx.variables.length).toBeLessThanOrEqual(MAX_FORMULA_VARIABLES);
     for (let idx = 1; idx <= 16; idx += 1) {
-      expect(byName.get(`d${idx}`)?.seriesIndex).not.toBeNull();
-      expect(byName.get(`d${idx}.qnorm`)?.seriesIndex).not.toBeNull();
-      expect(byName.get(`d${idx}.inf`)?.seriesIndex).not.toBeNull();
+      expect(byName.get(`encode_${idx}.3norm`)?.seriesIndex).not.toBeNull();
+      expect(byName.get(`encode_${idx}.qnorm`)?.seriesIndex).not.toBeNull();
+      expect(byName.get(`encode_${idx}.inf`)?.seriesIndex).not.toBeNull();
+      expect(byName.get(`encode_${idx}`)?.seriesIndex).not.toBeNull();
     }
-    expect(byName.get('norm3')?.error).toContain('ambiguous');
-    expect(byName.get('qnorm')?.error).toContain('ambiguous');
-    expect(byName.get('max')?.error).toContain('ambiguous');
   });
 });

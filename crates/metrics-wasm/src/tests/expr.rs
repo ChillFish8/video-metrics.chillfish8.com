@@ -109,6 +109,48 @@ fn av1ate_score_expr_parity_valid_formulas() {
 }
 
 #[test]
+fn dotted_dataset_identifiers_with_leading_digit_suffix() {
+    let norm3 = [1.0, 1.2, 0.8];
+    let qnorm = [1.4, 1.0, 1.6];
+    let inf_norm = [2.0, 3.5, 2.5];
+    let vars = vec![
+        var_series("butter.3norm", 0),
+        var_series("butter.qnorm", 1),
+        var_series("butter.inf", 2),
+        var_series("_123clip.3norm", 0),
+    ];
+    let series: &[&[f64]] = &[&norm3, &qnorm, &inf_norm];
+
+    let out = eval_ok(
+        "butter.3norm + 0.25 * max(0, butter.inf - 2.5)",
+        3,
+        0,
+        None,
+        &vars,
+        series,
+    );
+    assert!((out.values[0] - 1.0).abs() < 1e-12);
+    assert!((out.values[1] - 1.45).abs() < 1e-12);
+    assert!((out.values[2] - 0.8).abs() < 1e-12);
+    assert!(out.warning.is_none());
+
+    let qnorm_out = eval_ok(
+        "max(butter.3norm, butter.qnorm * 0.85)",
+        3,
+        0,
+        None,
+        &vars,
+        series,
+    );
+    assert!((qnorm_out.values[0] - 1.19).abs() < 1e-12);
+    assert!((qnorm_out.values[1] - 1.2).abs() < 1e-12);
+    assert!((qnorm_out.values[2] - 1.36).abs() < 1e-12);
+
+    let prefixed = eval_ok("_123clip.3norm + 1.5", 3, 0, None, &vars, series);
+    assert!((prefixed.values[0] - 2.5).abs() < 1e-12);
+}
+
+#[test]
 fn if_comparison_operators() {
     let values = [1.0, 2.0, 3.0];
     let vars = vec![var_series("x", 0)];
