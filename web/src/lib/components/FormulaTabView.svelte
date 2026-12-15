@@ -374,6 +374,7 @@
                 >
                   <span class="text-[11px] font-medium text-fg">{preset.label}</span>
                   <code class="font-mono text-[10px] text-accent">{preset.expression}</code>
+                  <span class="text-[10px] leading-snug text-muted">{preset.description}</span>
                 </button>
               {/each}
             </div>
@@ -415,7 +416,7 @@
             >
               <p class="m-0 text-xs font-medium text-fg">Plot custom metric expressions</p>
               <p class="m-0 text-[11px] leading-relaxed text-muted">
-                Combine loaded series, Butteraugli sub-norms, aggregates, and av1ate score formulas.
+                Combine loaded series, Butteraugli sub-norms, aggregates, and custom composite metrics.
               </p>
 
               <button
@@ -440,6 +441,7 @@
                     >
                       <span class="text-[11px] font-medium text-fg">{preset.label}</span>
                       <code class="font-mono text-[10px] text-accent">{preset.expression}</code>
+                      <span class="text-[10px] leading-snug text-muted">{preset.description}</span>
                     </button>
                   {/each}
                 </div>

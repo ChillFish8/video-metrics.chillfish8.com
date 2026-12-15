@@ -383,20 +383,26 @@ function buildFormulaPresets(
 
   if (butterEntries.length === 1) {
     const ds = butterEntries[0].ds;
-    if (ds.qnorm !== null) {
-      presets.push({
-        id: 'av1ate-score',
-        label: 'av1ate score',
-        expression: 'max(norm3, qnorm * 0.85)',
-        description: 'av1ate combined Butteraugli score',
-      });
-    }
     if (ds.infNorm !== null) {
       presets.push({
-        id: 'av1ate-spike-guard',
-        label: 'av1ate spike guard',
-        expression: 'if(max > 1.5, max * 0.6, norm3)',
-        description: 'av1ate peak-spike guard formula',
+        id: 'inf-norm-spike-limiter',
+        label: 'Inf-norm spike limiter',
+        expression: 'norm3 + 0.25 * max(0, max - 2.5)',
+        description: 'Soft penalty on Butteraugli inf-norm spikes above 2.5',
+      });
+      presets.push({
+        id: 'butter-spike-overshoot',
+        label: 'Peak spike overshoot',
+        expression: 'max - norm3',
+        description: 'Gap between worst-pixel inf-norm and frame 3-norm',
+      });
+    }
+    if (ds.qnorm !== null) {
+      presets.push({
+        id: 'qnorm-blend',
+        label: 'Q-norm blend',
+        expression: 'max(norm3, qnorm * 0.85)',
+        description: 'Blends Butteraugli 3-norm with scaled Q-norm',
       });
     }
   }
@@ -404,9 +410,18 @@ function buildFormulaPresets(
   if (ssimu2Entries.length === 1 && butterEntries.length === 1) {
     presets.push({
       id: 'combined-quality',
-      label: 'Combined quality',
-      expression: 'ssimu2 - norm3 * 10',
-      description: 'SSIMU2 penalized by Butteraugli 3-norm',
+      label: 'SSIMU2 + Butteraugli composite',
+      expression: 'ssimu2 - 10 * norm3',
+      description: 'SSIMU2 score penalized by Butteraugli 3-norm',
+    });
+  }
+
+  if (ssimu2Entries.length === 1) {
+    presets.push({
+      id: 'clamped-ssimu2',
+      label: 'Clamped SSIMU2 (0-100)',
+      expression: 'clamp(ssimu2, 0, 100)',
+      description: 'Clamps negative SSIMU2 drops to a 0-100 quality range',
     });
   }
 

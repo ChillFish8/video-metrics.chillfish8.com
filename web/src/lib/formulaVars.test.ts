@@ -80,13 +80,18 @@ describe('formulaVars', () => {
 
     const presetIds = ctx.presets.map((preset) => preset.id);
     expect(presetIds).toEqual([
-      'av1ate-score',
-      'av1ate-spike-guard',
+      'inf-norm-spike-limiter',
+      'butter-spike-overshoot',
+      'qnorm-blend',
       'combined-quality',
+      'clamped-ssimu2',
       'delta-d1-d2',
       'centered-d1',
       'zscore-d1',
     ]);
+    for (const preset of ctx.presets) {
+      expect(`${preset.id} ${preset.label} ${preset.description}`).not.toMatch(/av1ate/i);
+    }
   });
 
   it('registers ambiguity errors when multiple datasets share a metric', () => {

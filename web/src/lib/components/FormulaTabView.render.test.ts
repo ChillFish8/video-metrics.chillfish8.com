@@ -191,18 +191,25 @@ describe('FormulaTabView', () => {
 
     expect(container.querySelector('[data-formula-empty-state]')).not.toBeNull();
     expect(container.querySelector('[data-formula-empty-add]')).not.toBeNull();
-    expect(container.querySelector('[data-formula-preset="av1ate-score"]')?.textContent).toContain(
-      'max(norm3, qnorm * 0.85)',
+    expect(container.textContent).not.toMatch(/av1ate/i);
+    expect(container.querySelector('[data-formula-preset="inf-norm-spike-limiter"]')?.textContent).toContain(
+      'norm3 + 0.25 * max(0, max - 2.5)',
     );
-    expect(container.querySelector('[data-formula-preset="av1ate-spike-guard"]')?.textContent).toContain(
-      'if(max > 1.5, max * 0.6, norm3)',
+    expect(container.querySelector('[data-formula-preset="butter-spike-overshoot"]')?.textContent).toContain(
+      'max - norm3',
+    );
+    expect(container.querySelector('[data-formula-preset="combined-quality"]')?.textContent).toContain(
+      'ssimu2 - 10 * norm3',
+    );
+    expect(container.querySelector('[data-formula-preset="clamped-ssimu2"]')?.textContent).toContain(
+      'clamp(ssimu2, 0, 100)',
     );
     expect(container.querySelector('[data-formula-preset="delta-d1-d2"]')?.textContent).toContain('d1 - d2');
 
-    container.querySelector<HTMLButtonElement>('[data-formula-preset="av1ate-score"]')?.click();
+    container.querySelector<HTMLButtonElement>('[data-formula-preset="inf-norm-spike-limiter"]')?.click();
     expect(onAddExpression).toHaveBeenCalledWith({
-      expression: 'max(norm3, qnorm * 0.85)',
-      label: 'av1ate score',
+      expression: 'norm3 + 0.25 * max(0, max - 2.5)',
+      label: 'Inf-norm spike limiter',
     });
   });
 
@@ -215,8 +222,8 @@ describe('FormulaTabView', () => {
     const tab = makeFormulaTab([
       {
         id: 'expr-1',
-        expression: 'max(norm3, qnorm * 0.85)',
-        label: 'av1ate score',
+        expression: 'norm3 + 0.25 * max(0, max - 2.5)',
+        label: 'Inf-norm spike limiter',
         color: '#a78bfa',
         visible: true,
       },
