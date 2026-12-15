@@ -18,6 +18,7 @@ export const SESSIONS_DB_NAME = 'video-metrics-sessions';
 export const SESSIONS_DB_VERSION = 1;
 export const SESSIONS_META_STORE = 'sessions_meta';
 export const SESSIONS_DATA_STORE = 'sessions_data';
+export const AUTOSAVE_SESSION_ID = '__autosave_active__';
 
 export interface SavedSessionDataset {
   id: string;
@@ -640,7 +641,8 @@ export function createIndexedDbSessionsAdapter(idbFactory?: IDBFactory | null): 
         const transaction = database.transaction(SESSIONS_META_STORE, 'readonly');
         const store = transaction.objectStore(SESSIONS_META_STORE);
         const rows = await runRequest<StoredSessionMetadata[]>(store.getAll());
-        const normalized = rows.map((row) => normalizeSessionMetadata(row));
+        const visibleRows = rows.filter((row) => row.id !== AUTOSAVE_SESSION_ID);
+        const normalized = visibleRows.map((row) => normalizeSessionMetadata(row));
         return sortMetadataNewestFirst(normalized);
       } catch {
         return [];
@@ -740,6 +742,10 @@ export function createMemorySessionsAdapter(): SessionsStorageAdapter {
     async listSessions(): Promise<SavedSessionMetadata[]> {
       const items: SavedSessionMetadata[] = [];
       for (const record of records.values()) {
+        if (record.id === AUTOSAVE_SESSION_ID) {
+          continue;
+        }
+
         items.push(normalizeSessionMetadata(record));
       }
 
@@ -837,7 +843,8 @@ export function isSessionsStorageAvailable(adapter: SessionsStorageAdapter = def
 export async function listSavedSessions(
   adapter: SessionsStorageAdapter = defaultAdapter,
 ): Promise<SavedSessionMetadata[]> {
-  return adapter.listSessions();
+  const sessions = await adapter.listSessions();
+  return sessions.filter((session) => session.id !== AUTOSAVE_SESSION_ID);
 }
 
 export async function saveWorkspaceSession(
@@ -907,4 +914,63 @@ export async function loadSavedSession(
 
 export async function deleteSavedSession(id: string, adapter: SessionsStorageAdapter = defaultAdapter): Promise<void> {
   return adapter.deleteSession(id);
+}
+
+export async function saveActiveDraftSession(
+  snapshot: SavedSessionSnapshot,
+  adapter: SessionsStorageAdapter = defaultAdapter,
+  now: number = Date.now(),
+): Promise<boolean> {
+  if (!adapter.isAvailable()) {
+    return false;
+  }
+
+  try {
+    const cleanSnapshot = cloneSessionSnapshot(snapshot);
+    const frameCount = cleanSnapshot.datasets[0]?.frameCount ?? 0;
+    const approxBytes = estimateSnapshotBytes(cleanSnapshot);
+    const record: SavedSessionRecord = {
+      id: AUTOSAVE_SESSION_ID,
+      name: AUTOSAVE_SESSION_ID,
+      savedAt: now,
+      createdAt: now,
+      lastUsedAt: now,
+      datasetCount: cleanSnapshot.datasets.length,
+      frameCount,
+      approxBytes,
+      snapshot: cleanSnapshot,
+    };
+
+    await adapter.putSession(record);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function loadActiveDraftSession(
+  adapter: SessionsStorageAdapter = defaultAdapter,
+): Promise<SavedSessionSnapshot | null> {
+  if (!adapter.isAvailable()) {
+    return null;
+  }
+
+  try {
+    const record = await adapter.getSession(AUTOSAVE_SESSION_ID);
+    return record !== null ? record.snapshot : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function clearActiveDraftSession(adapter: SessionsStorageAdapter = defaultAdapter): Promise<void> {
+  if (!adapter.isAvailable()) {
+    return;
+  }
+
+  try {
+    await adapter.deleteSession(AUTOSAVE_SESSION_ID);
+  } catch {
+    return;
+  }
 }

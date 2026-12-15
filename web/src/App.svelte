@@ -7,16 +7,22 @@
   import LandingView from './lib/components/LandingView.svelte';
   import Toaster from './lib/components/Toaster.svelte';
   import {
+    clearActiveDraftSession,
     deleteSavedSession,
     listSavedSessions,
+    loadActiveDraftSession,
     loadSavedSession,
+    saveActiveDraftSession,
     saveWorkspaceSession,
     type SavedSessionMetadata,
   } from './lib/storage/sessionsDb';
   import { importSessionsFromZip, type ImportedZipSession } from './lib/storage/zipArchive';
   import { workspace, type WorkspaceStore } from './lib/store/workspace.svelte';
   import { toast } from './lib/toast.svelte';
+  import { extractSharePayloadFromUrl } from './lib/urlShare';
   import { initWasm } from './lib/wasm/client';
+
+  const AUTOSAVE_DEBOUNCE_MS = 800;
 
   let {
     store = workspace,
@@ -27,8 +33,29 @@
   let loading = $state(false);
   let fileDragDepth = $state(0);
   let savedSessions = $state<SavedSessionMetadata[]>([]);
+  let bootFinished = $state(false);
+  let autosaveTimer: ReturnType<typeof setTimeout> | null = null;
+  let hasPendingAutosave = false;
 
   const showDropOverlay = $derived(store.hasDatasets && fileDragDepth > 0);
+
+  function cancelPendingAutosave(): void {
+    if (autosaveTimer !== null) {
+      clearTimeout(autosaveTimer);
+      autosaveTimer = null;
+    }
+
+    hasPendingAutosave = false;
+  }
+
+  function flushPendingAutosave(): void {
+    if (!hasPendingAutosave) return;
+    cancelPendingAutosave();
+    if (!bootFinished || !store.hasDatasets) return;
+
+    const snapshot = store.exportSessionSnapshot();
+    void saveActiveDraftSession(snapshot);
+  }
 
   async function refreshSavedSessions(): Promise<void> {
     try {
@@ -44,8 +71,72 @@
     return Array.from(types).includes('Files');
   }
 
+  $effect(() => {
+    if (!bootFinished) return;
+
+    void store.datasets;
+    void store.panes;
+    void store.layoutTree;
+    void store.windowStart;
+    void store.windowEnd;
+    void store.fps;
+    void store.highlightRanges;
+    void store.startFrameOffset;
+    void store.activePaneId;
+    void store.paneOrientation;
+    void store.rowHeights;
+
+    if (!store.hasDatasets) {
+      cancelPendingAutosave();
+      void clearActiveDraftSession();
+      return;
+    }
+
+    cancelPendingAutosave();
+    hasPendingAutosave = true;
+    autosaveTimer = setTimeout(() => {
+      autosaveTimer = null;
+      hasPendingAutosave = false;
+      if (!store.hasDatasets) return;
+
+      const snapshot = store.exportSessionSnapshot();
+      void saveActiveDraftSession(snapshot);
+    }, AUTOSAVE_DEBOUNCE_MS);
+  });
+
   onMount(() => {
     let cancelled = false;
+
+    const bootWorkspace = async (): Promise<void> => {
+      try {
+        await initWasm();
+        if (cancelled) return;
+
+        const urlPayload = extractSharePayloadFromUrl();
+        if (urlPayload !== null) {
+          store.hydrateFromUrl();
+        } else {
+          const draft = await loadActiveDraftSession();
+          if (cancelled) return;
+
+          if (draft !== null && Array.isArray(draft.datasets) && draft.datasets.length > 0 && !store.hasDatasets) {
+            try {
+              store.hydrateFromSessionSnapshot(draft);
+            } catch {
+              void clearActiveDraftSession();
+            }
+          }
+        }
+
+        if (!cancelled) {
+          bootFinished = true;
+        }
+      } catch (error: unknown) {
+        if (cancelled) return;
+        const message = error instanceof Error ? error.message : String(error);
+        store.bootError = `Failed to initialize WASM engine: ${message}`;
+      }
+    };
 
     const hydrateCurrentLocation = () => {
       void initWasm()
@@ -60,13 +151,18 @@
         });
     };
 
-    hydrateCurrentLocation();
+    void bootWorkspace();
     void refreshSavedSessions();
     window.addEventListener('hashchange', hydrateCurrentLocation);
+    window.addEventListener('beforeunload', flushPendingAutosave);
+    window.addEventListener('pagehide', flushPendingAutosave);
 
     return () => {
       cancelled = true;
+      cancelPendingAutosave();
       window.removeEventListener('hashchange', hydrateCurrentLocation);
+      window.removeEventListener('beforeunload', flushPendingAutosave);
+      window.removeEventListener('pagehide', flushPendingAutosave);
     };
   });
 

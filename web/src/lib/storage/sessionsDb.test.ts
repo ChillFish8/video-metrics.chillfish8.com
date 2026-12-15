@@ -2,6 +2,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { EditorPaneState, GraphTab, LayoutNode, WorkspaceDataset } from '../types';
 import {
+  AUTOSAVE_SESSION_ID,
+  clearActiveDraftSession,
   clonePanes,
   createIndexedDbSessionsAdapter,
   createMemorySessionsAdapter,
@@ -12,9 +14,11 @@ import {
   getStoragePersistenceStatus,
   isSessionsStorageAvailable,
   listSavedSessions,
+  loadActiveDraftSession,
   loadSavedSession,
   maxSnapshotIdSuffix,
   resetPersistentStorageRequest,
+  saveActiveDraftSession,
   saveWorkspaceSession,
   serializeWorkspaceSnapshot,
   toFloat64Array,
@@ -694,5 +698,101 @@ describe('sessionsDb', () => {
       expect(normalized.expressions[0].visible).toBe(true);
       expect(normalized.expressions[1].visible).toBe(false);
     }
+  });
+
+  it('round-trips active draft sessions with Float32Array datasets, layout, formula tabs, window, and fps', async () => {
+    const adapter = createIndexedDbSessionsAdapter(createMockIdbFactory());
+    const base = makeRichSnapshot();
+    const snapshot: SavedSessionSnapshot = {
+      ...base,
+      panes: [
+        {
+          ...base.panes[0],
+          tabs: [
+            ...base.panes[0].tabs,
+            {
+              id: 'tab-formula-draft',
+              kind: 'formula',
+              title: 'Draft Formula',
+              invertY: true,
+              expressions: [
+                {
+                  id: 'expr-1',
+                  expression: 'd1 - d2',
+                  label: 'Delta',
+                  color: '#38bdf8',
+                  visible: true,
+                },
+              ],
+            },
+          ],
+        },
+        base.panes[1],
+      ],
+    };
+
+    expect(AUTOSAVE_SESSION_ID).toBe('__autosave_active__');
+    expect(await loadActiveDraftSession(adapter)).toBeNull();
+
+    const saved = await saveActiveDraftSession(snapshot, adapter);
+    expect(saved).toBe(true);
+
+    const loaded = await loadActiveDraftSession(adapter);
+    expect(loaded).not.toBeNull();
+    expect(loaded?.datasets[0].primary).toBeInstanceOf(Float32Array);
+    expect(loaded?.datasets[1].qnorm).toBeInstanceOf(Float32Array);
+    expect(loaded?.datasets[1].infNorm).toBeInstanceOf(Float32Array);
+    expect(loaded?.layoutTree).toEqual(snapshot.layoutTree);
+    expect(loaded?.panes).toEqual(snapshot.panes);
+    expect(loaded?.activePaneId).toBe('pane-2');
+    expect(loaded?.paneOrientation).toBe('vertical');
+    expect(loaded?.startFrameOffset).toBe(120);
+    expect(loaded?.windowStart).toBe(1);
+    expect(loaded?.windowEnd).toBe(3);
+    expect(loaded?.fps).toBe(23.976);
+
+    await clearActiveDraftSession(adapter);
+    expect(await loadActiveDraftSession(adapter)).toBeNull();
+  });
+
+  it('excludes AUTOSAVE_SESSION_ID from listSavedSessions and adapter.listSessions', async () => {
+    const idbAdapter = createIndexedDbSessionsAdapter(createMockIdbFactory());
+    const memoryAdapter = createMemorySessionsAdapter();
+    const snapshot = makeRichSnapshot();
+
+    for (const adapter of [idbAdapter, memoryAdapter]) {
+      const saved = await saveWorkspaceSession({ name: 'User Session', snapshot, now: 1_000 }, adapter);
+      const draftSaved = await saveActiveDraftSession(snapshot, adapter);
+      expect(draftSaved).toBe(true);
+
+      const listedViaHelper = await listSavedSessions(adapter);
+      expect(listedViaHelper.map((item) => item.id)).toEqual([saved.id]);
+
+      const listedViaAdapter = await adapter.listSessions();
+      expect(listedViaAdapter.map((item) => item.id)).toEqual([saved.id]);
+
+      const loadedDraft = await loadActiveDraftSession(adapter);
+      expect(loadedDraft).not.toBeNull();
+    }
+  });
+
+  it('degrades gracefully for active draft helpers when IndexedDB is unavailable or fails', async () => {
+    const snapshot = makeRichSnapshot();
+    const unavailableAdapter = createIndexedDbSessionsAdapter(null);
+
+    expect(await saveActiveDraftSession(snapshot, unavailableAdapter)).toBe(false);
+    expect(await loadActiveDraftSession(unavailableAdapter)).toBeNull();
+    await expect(clearActiveDraftSession(unavailableAdapter)).resolves.toBeUndefined();
+
+    const failingFactory = {
+      open() {
+        throw new Error('SecurityError: IndexedDB denied in private mode');
+      },
+    } as unknown as IDBFactory;
+    const failingAdapter = createIndexedDbSessionsAdapter(failingFactory);
+
+    expect(await saveActiveDraftSession(snapshot, failingAdapter)).toBe(false);
+    expect(await loadActiveDraftSession(failingAdapter)).toBeNull();
+    await expect(clearActiveDraftSession(failingAdapter)).resolves.toBeUndefined();
   });
 });
