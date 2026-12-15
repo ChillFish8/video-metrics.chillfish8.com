@@ -459,7 +459,7 @@ describe('FormulaTabView', () => {
     expect(container.querySelector('[data-formula-sidebar]')).not.toBeNull();
   });
 
-  it('places Formula Help and Presets at the top-left of the toolbar and applies gated presets from the dropdown', () => {
+  it('places Formula Help at top-left and Presets at top-right of the toolbar and applies gated presets from the dropdown', () => {
     const butter = makeButteraugliDataset('ds-b', 'butter.json', '#a78bfa');
     const onAddExpression = vi.fn(() => null);
 
@@ -479,14 +479,15 @@ describe('FormulaTabView', () => {
     });
 
     const toolbar = container.querySelector('[data-formula-toolbar]')!;
-    const toolbarButtons = toolbar.querySelectorAll('button');
+    const toolbarButtons = Array.from(toolbar.querySelectorAll('button'));
     expect(toolbarButtons[0]?.hasAttribute('data-formula-fn-help-trigger')).toBe(true);
     expect(toolbarButtons[0]?.textContent).toContain('Formula Help');
-    expect(toolbarButtons[1]?.hasAttribute('data-formula-presets-trigger')).toBe(true);
-    expect(toolbarButtons[1]?.textContent).toContain('Presets');
+    const presetsTrigger = toolbarButtons.at(-1)!;
+    expect(presetsTrigger?.hasAttribute('data-formula-presets-trigger')).toBe(true);
+    expect(presetsTrigger?.textContent).toContain('Presets');
 
     // Open Presets dropdown, verify click-inside stays open, and apply a Butteraugli preset.
-    toolbarButtons[1].click();
+    presetsTrigger.click();
     flushSync();
     const presetsPopover = container.querySelector<HTMLElement>('[data-formula-presets-popover]')!;
     expect(presetsPopover).not.toBeNull();

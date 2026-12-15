@@ -1,6 +1,8 @@
 <script lang="ts">
   import { Columns2, Plus, SquareFunction } from '@lucide/svelte';
   import { tick } from 'svelte';
+  import { flip } from 'svelte/animate';
+  import { cubicOut } from 'svelte/easing';
 
   import type { FormulaContext, FormulaPreset } from '../formulaVars';
   import { MAX_FORMULA_EXPRESSIONS } from '../store/formulaTab';
@@ -10,6 +12,8 @@
   import FormulaExprRow from './FormulaExprRow.svelte';
 
   const FORMULA_EXPR_DRAG_MIME = 'application/x-video-metrics-formula-expr';
+  const DRAG_FLIP_DURATION_MS = 180;
+  const DRAG_SWAP_COOLDOWN_MS = 200;
 
   interface Props {
     tab: FormulaTab;
@@ -40,11 +44,35 @@
   let focusedExprId = $state<string | null>(null);
   let focusedInputEl: HTMLInputElement | null = null;
   let rowRefs = $state<Record<string, FormulaExprRow | undefined>>({});
-  let draggedIndex = $state<number | null>(null);
-  let dropTarget = $state<{ index: number; edge: 'before' | 'after' } | null>(null);
+  let draggedExprId = $state<string | null>(null);
+  let dragOriginIndex = $state<number | null>(null);
+  let previewTargetIndex = $state<number | null>(null);
+  let lastDisplacedExprId: string | null = null;
+  let lastSwapAt = 0;
 
   const atMaxExpressions = $derived(tab.expressions.length >= MAX_FORMULA_EXPRESSIONS);
   const canReorder = $derived(onReorderExpressions !== undefined && tab.expressions.length > 1);
+
+  const displayedExpressions = $derived.by(() => {
+    if (draggedExprId === null || previewTargetIndex === null) {
+      return tab.expressions;
+    }
+
+    const fromIndex = tab.expressions.findIndex((entry) => entry.id === draggedExprId);
+    if (fromIndex === -1) {
+      return tab.expressions;
+    }
+
+    const clampedTarget = Math.max(0, Math.min(previewTargetIndex, tab.expressions.length - 1));
+    if (fromIndex === clampedTarget) {
+      return tab.expressions;
+    }
+
+    const next = [...tab.expressions];
+    const [moved] = next.splice(fromIndex, 1);
+    next.splice(clampedTarget, 0, moved);
+    return next;
+  });
 
   export async function focusExpression(exprId: string): Promise<void> {
     focusedExprId = exprId;
@@ -114,63 +142,87 @@
   }
 
   function clearDragState(): void {
-    draggedIndex = null;
-    dropTarget = null;
+    draggedExprId = null;
+    dragOriginIndex = null;
+    previewTargetIndex = null;
+    lastDisplacedExprId = null;
+    lastSwapAt = 0;
   }
 
-  function handleRowDragStart(event: DragEvent, index: number): void {
-    draggedIndex = index;
+  function handleRowDragStart(event: DragEvent, exprId: string, index: number): void {
+    draggedExprId = exprId;
+    dragOriginIndex = index;
+    previewTargetIndex = index;
+    lastDisplacedExprId = null;
+    lastSwapAt = 0;
+
     if (event.dataTransfer) {
       event.dataTransfer.effectAllowed = 'move';
       event.dataTransfer.setData(FORMULA_EXPR_DRAG_MIME, String(index));
     }
   }
 
-  function resolveRowDropEdge(event: DragEvent, targetEl: HTMLElement, targetIndex: number): 'before' | 'after' {
-    const rect = targetEl.getBoundingClientRect();
-    if (rect.height > 0) {
-      return event.clientY < rect.top + rect.height / 2 ? 'before' : 'after';
-    }
-
-    if (draggedIndex !== null) {
-      return draggedIndex < targetIndex ? 'after' : 'before';
-    }
-
-    return 'before';
-  }
-
-  function handleRowDragOver(event: DragEvent, index: number): void {
-    if (draggedIndex === null) {
+  function handleRowDragOver(event: DragEvent, targetExprId: string, targetIndex: number): void {
+    if (draggedExprId === null) {
       return;
     }
 
     event.preventDefault();
     event.stopPropagation();
-    const edge = resolveRowDropEdge(event, event.currentTarget as HTMLElement, index);
-    dropTarget = { index, edge };
+
+    if (targetExprId === draggedExprId || previewTargetIndex === targetIndex) {
+      return;
+    }
+
+    const now = performance.now();
+    if (lastDisplacedExprId === targetExprId && now - lastSwapAt < DRAG_SWAP_COOLDOWN_MS) {
+      return;
+    }
+
+    previewTargetIndex = targetIndex;
+    lastDisplacedExprId = targetExprId;
+    lastSwapAt = now;
+  }
+
+  function commitDragReorder(event: DragEvent, fallbackTargetIndex: number | null): void {
+    const rawIndex = event.dataTransfer?.getData(FORMULA_EXPR_DRAG_MIME);
+    const parsedFrom = rawIndex ? Number.parseInt(rawIndex, 10) : Number.NaN;
+    const fromIndex = Number.isInteger(parsedFrom) ? parsedFrom : dragOriginIndex;
+
+    if (fromIndex !== null && onReorderExpressions) {
+      const toIndex =
+        previewTargetIndex !== null && previewTargetIndex !== fromIndex
+          ? previewTargetIndex
+          : (fallbackTargetIndex ?? fromIndex);
+      if (toIndex !== fromIndex) {
+        onReorderExpressions(fromIndex, toIndex);
+      }
+    }
+
+    clearDragState();
   }
 
   function handleRowDrop(event: DragEvent, targetIndex: number): void {
     event.preventDefault();
     event.stopPropagation();
+    commitDragReorder(event, targetIndex);
+  }
 
-    const rawIndex = event.dataTransfer?.getData(FORMULA_EXPR_DRAG_MIME);
-    const parsedFrom = rawIndex ? Number.parseInt(rawIndex, 10) : Number.NaN;
-    const fromIndex = Number.isInteger(parsedFrom) ? parsedFrom : draggedIndex;
-    const edge =
-      dropTarget?.index === targetIndex
-        ? dropTarget.edge
-        : resolveRowDropEdge(event, event.currentTarget as HTMLElement, targetIndex);
-
-    if (fromIndex !== null && onReorderExpressions) {
-      const rawInsertIndex = edge === 'after' ? targetIndex + 1 : targetIndex;
-      const adjustedTarget = fromIndex < rawInsertIndex ? rawInsertIndex - 1 : rawInsertIndex;
-      if (adjustedTarget !== fromIndex) {
-        onReorderExpressions(fromIndex, adjustedTarget);
-      }
+  function handleListDragOver(event: DragEvent): void {
+    if (draggedExprId === null) {
+      return;
     }
 
-    clearDragState();
+    event.preventDefault();
+  }
+
+  function handleListDrop(event: DragEvent): void {
+    if (draggedExprId === null) {
+      return;
+    }
+
+    event.preventDefault();
+    commitDragReorder(event, null);
   }
 </script>
 
@@ -209,7 +261,12 @@
     </div>
   </div>
 
-  <div class="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto p-2">
+  <div
+    role="presentation"
+    ondragover={handleListDragOver}
+    ondrop={handleListDrop}
+    class="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto p-2"
+  >
     {#if tab.expressions.length === 0}
       <div
         data-formula-empty-state
@@ -249,35 +306,34 @@
         {/if}
       </div>
     {:else}
-      {#each tab.expressions as expr, index (expr.id)}
-        {@const showDropEdge =
-          dropTarget !== null && dropTarget.index === index && draggedIndex !== index ? dropTarget.edge : null}
-        <FormulaExprRow
-          bind:this={rowRefs[expr.id]}
-          {expr}
-          {index}
-          totalCount={tab.expressions.length}
-          isLast={index === tab.expressions.length - 1}
-          isFocused={focusedExprId === expr.id}
-          evalResult={evalResults.get(expr.id) ?? null}
-          {formulaContext}
-          {canReorder}
-          isDragging={draggedIndex === index}
-          dropEdge={showDropEdge}
-          onChangeExpression={(expression) => onUpdateExpression(expr.id, { expression }, false)}
-          onChangeLabel={(label) => onUpdateExpression(expr.id, { label }, false)}
-          onChangeColor={(color, recordHistory) => onUpdateExpression(expr.id, { color }, recordHistory)}
-          onToggleVisible={() => onUpdateExpression(expr.id, { visible: !expr.visible }, true)}
-          onRemove={() => handleRemoveRow(expr.id)}
-          onAddAfter={handleAddEmptyExpression}
-          onFocusInput={(inputEl) => handleFocusRowInput(expr.id, inputEl)}
-          onMoveUp={onReorderExpressions ? () => onReorderExpressions(index, index - 1) : undefined}
-          onMoveDown={onReorderExpressions ? () => onReorderExpressions(index, index + 1) : undefined}
-          onDragStartRow={(event) => handleRowDragStart(event, index)}
-          onDragOverRow={(event) => handleRowDragOver(event, index)}
-          onDropRow={(event) => handleRowDrop(event, index)}
-          onDragEndRow={clearDragState}
-        />
+      {#each displayedExpressions as expr, index (expr.id)}
+        <div animate:flip={{ duration: DRAG_FLIP_DURATION_MS, easing: cubicOut }}>
+          <FormulaExprRow
+            bind:this={rowRefs[expr.id]}
+            {expr}
+            {index}
+            totalCount={displayedExpressions.length}
+            isLast={index === displayedExpressions.length - 1}
+            isFocused={focusedExprId === expr.id}
+            evalResult={evalResults.get(expr.id) ?? null}
+            {formulaContext}
+            {canReorder}
+            isDragging={draggedExprId === expr.id}
+            onChangeExpression={(expression) => onUpdateExpression(expr.id, { expression }, false)}
+            onChangeLabel={(label) => onUpdateExpression(expr.id, { label }, false)}
+            onChangeColor={(color, recordHistory) => onUpdateExpression(expr.id, { color }, recordHistory)}
+            onToggleVisible={() => onUpdateExpression(expr.id, { visible: !expr.visible }, true)}
+            onRemove={() => handleRemoveRow(expr.id)}
+            onAddAfter={handleAddEmptyExpression}
+            onFocusInput={(inputEl) => handleFocusRowInput(expr.id, inputEl)}
+            onMoveUp={onReorderExpressions ? () => onReorderExpressions(index, index - 1) : undefined}
+            onMoveDown={onReorderExpressions ? () => onReorderExpressions(index, index + 1) : undefined}
+            onDragStartRow={(event) => handleRowDragStart(event, expr.id, index)}
+            onDragOverRow={(event) => handleRowDragOver(event, expr.id, index)}
+            onDropRow={(event) => handleRowDrop(event, index)}
+            onDragEndRow={clearDragState}
+          />
+        </div>
       {/each}
     {/if}
   </div>

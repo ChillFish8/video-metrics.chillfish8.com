@@ -271,7 +271,7 @@
   class="relative flex rounded-md border transition-colors {isDragging ? 'opacity-50' : ''} {hasError
     ? 'border-danger/60 bg-page/80'
     : isFocused
-      ? 'border-accent/60 bg-page/90'
+      ? 'border-white/20 bg-page/90'
       : 'border-rule bg-page/65 hover:border-rule-strong'}"
 >
   {#if dropEdge !== null}
@@ -406,7 +406,7 @@
         placeholder="f{index + 1}"
         value={expr.label}
         oninput={(event) => onChangeLabel((event.currentTarget as HTMLInputElement).value)}
-        class="h-5 min-w-0 flex-1 rounded border border-transparent bg-transparent px-1 text-[11px] font-medium text-muted placeholder:text-hint/70 hover:border-rule focus:border-accent focus:bg-well focus:text-fg focus:outline-none"
+        class="h-5 min-w-0 flex-1 rounded border border-transparent bg-transparent px-1 text-[11px] font-medium text-muted outline-none placeholder:text-hint/70 hover:border-rule focus:border-white/20 focus:bg-well focus:text-fg focus:outline-none"
       />
 
       {#if canReorder && totalCount > 1}
@@ -454,7 +454,7 @@
       <div
         class="relative h-7 w-full overflow-hidden rounded border bg-well transition-colors {hasError
           ? 'border-danger/70 focus-within:border-danger'
-          : 'border-rule-strong focus-within:border-accent'}"
+          : 'border-rule-strong focus-within:border-white/20'}"
       >
         {#if errorHighlight !== null}
           <div
