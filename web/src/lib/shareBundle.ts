@@ -255,6 +255,8 @@ function filterLayoutForDatasets(
         if (filteredIds.length > 0) {
           tabs.push({ ...tab, datasetIds: filteredIds });
         }
+      } else if (tab.kind === 'formula') {
+        tabs.push(tab);
       } else if (includedIds.has(tab.datasetId)) {
         tabs.push(tab);
       }

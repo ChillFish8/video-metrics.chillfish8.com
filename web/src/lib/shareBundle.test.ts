@@ -319,4 +319,82 @@ describe('downloadShareBundle', () => {
     expect(createObjectURL).toHaveBeenCalledTimes(1);
     expect(revokeObjectURL).toHaveBeenCalledWith('blob:mock-share-bundle');
   });
+
+  it('round-trips formula tabs in lossless and compressed bundles (including >512B formulas), subset exports, and sanitizes malformed JSON', () => {
+    const source = new WorkspaceStore();
+    source.loadDemoDatasets();
+
+    const firstPaneId = source.panes[0].id;
+    const formulaTab = source.openFormulaTab(firstPaneId);
+    source.updateFormulaTab(firstPaneId, formulaTab.id, { title: 'Custom Formula', invertY: true });
+    const longExpr = `${'d1 + '.repeat(204)}d1`;
+    expect(longExpr.length).toBeGreaterThan(512);
+
+    source.addFormulaExpression(firstPaneId, formulaTab.id, { expression: longExpr, label: 'Long' });
+    const row2 = source.addFormulaExpression(firstPaneId, formulaTab.id, { expression: 'd1 - d2', label: 'Delta' })!;
+    source.updateFormulaExpression(firstPaneId, formulaTab.id, row2.id, { visible: false }, true);
+
+    // 1. Lossless bundle round-trip + subset dataset export keeps formula tab intact.
+    const lossless = source.buildShareBundle({
+      quality: 'lossless',
+      datasetIds: [source.datasets[0].id],
+      includeLayout: true,
+    });
+    const parsedLossless = parseShareBundle(lossless.json);
+    expect(parsedLossless.datasets).toHaveLength(1);
+    const restoredLosslessFormula = parsedLossless.panes
+      .flatMap((pane) => pane.tabs)
+      .find((tab) => tab.kind === 'formula');
+    expect(restoredLosslessFormula?.kind).toBe('formula');
+    if (restoredLosslessFormula?.kind === 'formula') {
+      expect(restoredLosslessFormula.title).toBe('Custom Formula');
+      expect(restoredLosslessFormula.invertY).toBe(true);
+      expect(restoredLosslessFormula.expressions[0].expression).toBe(longExpr);
+      expect(restoredLosslessFormula.expressions[1].visible).toBe(false);
+    }
+
+    // 2. Compressed bundle round-trip preserves >512B formula via BUNDLE_LIMITS (even when JSON panes are stripped -> fallbackLayout).
+    const compressed = source.buildShareBundle({ quality: 'high', includeLayout: true });
+    const rawDoc = JSON.parse(compressed.json) as Record<string, unknown>;
+    rawDoc.panes = [];
+    const parsedFromFallback = parseShareBundle(JSON.stringify(rawDoc));
+    const fallbackTarget = new WorkspaceStore();
+    fallbackTarget.hydrateFromShareBundle(parsedFromFallback);
+    const hydratedFallbackFormula = fallbackTarget.panes
+      .flatMap((pane) => pane.tabs)
+      .find((tab) => tab.kind === 'formula');
+    expect(hydratedFallbackFormula?.kind).toBe('formula');
+    if (hydratedFallbackFormula?.kind === 'formula') {
+      expect(hydratedFallbackFormula.title).toBe('Custom Formula');
+      expect(hydratedFallbackFormula.invertY).toBe(true);
+      expect(hydratedFallbackFormula.expressions[0].expression).toBe(longExpr);
+      expect(hydratedFallbackFormula.expressions[1].visible).toBe(false);
+    }
+
+    // 3. Malformed JSON formula tab sanitization on parseShareBundle.
+    const malformedDoc = JSON.parse(lossless.json) as Record<string, unknown>;
+    malformedDoc.panes = [
+      {
+        id: 'pane-1',
+        activeTabId: 'tab-formula-bad',
+        tabs: [
+          {
+            id: 'tab-formula-bad',
+            kind: 'formula',
+            title: '',
+            invertY: 'yes',
+            expressions: [{ id: '', expression: 'd1', label: 42, color: 'invalid', visible: true }],
+          },
+        ],
+      },
+    ];
+    const sanitized = parseShareBundle(JSON.stringify(malformedDoc));
+    const sanitizedTab = sanitized.panes[0].tabs[0];
+    expect(sanitizedTab.kind).toBe('formula');
+    if (sanitizedTab.kind === 'formula') {
+      expect(sanitizedTab.title).toBe('Formula');
+      expect(sanitizedTab.expressions[0].color).toMatch(/^#[0-9a-f]{6}$/i);
+      expect(sanitizedTab.expressions[0].label).toBe('');
+    }
+  });
 });

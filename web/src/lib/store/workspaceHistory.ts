@@ -40,6 +40,13 @@ function cloneTab(tab: EditorTab): EditorTab {
     };
   }
 
+  if (tab.kind === 'formula') {
+    return {
+      ...tab,
+      expressions: tab.expressions.map((expr) => ({ ...expr })),
+    };
+  }
+
   return { ...tab };
 }
 

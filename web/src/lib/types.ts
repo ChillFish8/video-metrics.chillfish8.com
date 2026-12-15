@@ -16,7 +16,7 @@ export type ShiftUnit = 'score' | 'jod_per_frame';
 export type OutlierDisplayMode = 'markers' | 'raw' | 'prune';
 export type PaneOrientation = 'horizontal' | 'vertical';
 export type DropZoneDirection = 'left' | 'right' | 'top' | 'bottom' | 'center';
-export type EditorTabKind = 'graph' | 'analytics';
+export type EditorTabKind = 'graph' | 'analytics' | 'formula';
 export type SharePaneOrientation = PaneOrientation;
 
 export interface LayoutLeafNode {
@@ -164,9 +164,17 @@ export interface ShareGraphSettings {
   showInfNorm: boolean;
 }
 
+export interface ShareFormulaExpression {
+  expression: string;
+  label?: string | null;
+  color?: string | null;
+  visible: boolean;
+}
+
 export type ShareEditorTab =
   | { kind: 'graph'; title: string; datasetIndices: number[]; settings?: ShareGraphSettings | null }
-  | { kind: 'analytics'; title: string; datasetIndex: number };
+  | { kind: 'analytics'; title: string; datasetIndex: number }
+  | { kind: 'formula'; title: string; invertY: boolean; expressions: ShareFormulaExpression[] };
 
 export interface ShareLayoutPane {
   activeTabIndex: number;
@@ -228,7 +236,40 @@ export interface AnalyticsTab {
   datasetId: string;
 }
 
-export type EditorTab = GraphTab | AnalyticsTab;
+export interface FormulaExpression {
+  id: string;
+  expression: string;
+  label: string;
+  color: string;
+  visible: boolean;
+}
+
+export interface FormulaTab {
+  id: string;
+  kind: 'formula';
+  title: string;
+  expressions: FormulaExpression[];
+  invertY: boolean;
+}
+
+export type EditorTab = GraphTab | AnalyticsTab | FormulaTab;
+
+export interface ShareBannerInfo {
+  precision: ShareBundleQuality;
+  datasetCount: number;
+  startFrameOffset: number;
+  frameCount: number;
+}
+
+export interface IngestError {
+  filename: string;
+  message: string;
+}
+
+export interface IngestResult {
+  added: WorkspaceDataset[];
+  errors: IngestError[];
+}
 
 export interface EditorPaneState {
   id: string;

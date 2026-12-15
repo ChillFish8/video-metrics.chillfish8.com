@@ -8,20 +8,33 @@ import {
   removeLeafFromTree,
 } from '../layoutTree';
 import { pickNonConflictingOklchColor } from '../oklchColor';
-import { cloneLayoutTree, clonePanes, maxSnapshotIdSuffix, toFloat64Array } from '../storage/sessionsDb';
+import {
+  cloneLayoutTree,
+  clonePanes,
+  maxSnapshotIdSuffix,
+  toFloat64Array,
+  type SavedSessionSnapshot,
+} from '../storage/sessionsDb';
+import type { ParsedShareBundle } from '../shareBundle';
 import type {
   AnalyticsReport,
   AnalyticsTab,
   EditorPaneState,
   EditorTab,
+  FormulaTab,
   GraphTab,
   HighlightRange,
   LayoutNode,
   MetricKind,
   PaneOrientation,
+  ParsedDataset,
+  ShareBannerInfo,
+  ShareBundleQuality,
+  ShareDecodeResult,
   ShareEditorTab,
   ShareEncodeDatasetInput,
   ShareEncodeRequest,
+  ShareFormulaExpression,
   ShareGraphSettings,
   ShareLayoutNode,
   ShareLayoutPane,
@@ -65,6 +78,12 @@ export interface HydrateSharePanesInput {
     settings?: ShareGraphSettings | null,
   ) => GraphTab;
   buildAnalyticsTab: (dataset: WorkspaceDataset, title?: string) => AnalyticsTab;
+  buildFormulaTab: (
+    title?: string,
+    expressions?: readonly ShareFormulaExpression[],
+    invertY?: boolean,
+    datasetColors?: readonly string[],
+  ) => FormulaTab;
 }
 
 export interface HydrateSharePanesResult {
@@ -113,6 +132,7 @@ export function duplicateTabInPanes(
   paneId: string,
   tabId: string,
   createTabId: () => string,
+  createExprId?: () => string,
 ): { panes: EditorPaneState[]; duplicated: EditorTab } | null {
   const pane = panes.find((entry) => entry.id === paneId);
   if (!pane) return null;
@@ -121,10 +141,24 @@ export function duplicateTabInPanes(
   if (sourceIndex === -1) return null;
 
   const source = pane.tabs[sourceIndex];
-  const duplicated: EditorTab =
-    source.kind === 'graph'
-      ? { ...source, id: createTabId(), title: `${source.title} copy`, datasetIds: [...source.datasetIds] }
-      : { ...source, id: createTabId(), title: `${source.title} copy` };
+  const duplicatedId = createTabId();
+  let duplicated: EditorTab;
+
+  if (source.kind === 'graph') {
+    duplicated = { ...source, id: duplicatedId, title: `${source.title} copy`, datasetIds: [...source.datasetIds] };
+  } else if (source.kind === 'formula') {
+    duplicated = {
+      ...source,
+      id: duplicatedId,
+      title: `${source.title} copy`,
+      expressions: source.expressions.map((expr, idx) => ({
+        ...expr,
+        id: createExprId ? createExprId() : `${duplicatedId}-expr-${idx + 1}`,
+      })),
+    };
+  } else {
+    duplicated = { ...source, id: duplicatedId, title: `${source.title} copy` };
+  }
 
   const nextTabs = pane.tabs.slice();
   nextTabs.splice(sourceIndex + 1, 0, duplicated);
@@ -388,6 +422,11 @@ export function pruneDatasetFromWorkspaceState(input: {
   const updatedPanes: EditorPaneState[] = input.panes.map((pane) => {
     const nextTabs: EditorTab[] = [];
     for (const tab of pane.tabs) {
+      if (tab.kind === 'formula') {
+        nextTabs.push(tab);
+        continue;
+      }
+
       if (tab.kind === 'analytics') {
         if (tab.datasetId !== datasetId) nextTabs.push(tab);
         continue;
@@ -614,6 +653,21 @@ export function buildShareEncodeRequest(input: BuildShareRequestInput): ShareEnc
               settings: buildShareGraphSettings(tab),
             });
           }
+        } else if (tab.kind === 'formula') {
+          if (tab.id === pane.activeTabId) {
+            activeTabIndex = survivingTabs.length;
+          }
+          survivingTabs.push({
+            kind: 'formula',
+            title: tab.title,
+            invertY: tab.invertY,
+            expressions: tab.expressions.map((expr) => ({
+              expression: expr.expression,
+              label: expr.label.trim().length > 0 ? expr.label : null,
+              color: expr.color || null,
+              visible: expr.visible,
+            })),
+          });
         } else {
           const datasetIndex = indexById.get(tab.datasetId);
           if (datasetIndex !== undefined) {
@@ -668,8 +722,16 @@ export function buildShareEncodeRequest(input: BuildShareRequestInput): ShareEnc
 }
 
 export function hydrateSharePanes(input: HydrateSharePanesInput): HydrateSharePanesResult {
-  const { decodedLayout, datasets, startFrameOffset, createPaneId, createSplitId, buildGraphTab, buildAnalyticsTab } =
-    input;
+  const {
+    decodedLayout,
+    datasets,
+    startFrameOffset,
+    createPaneId,
+    createSplitId,
+    buildGraphTab,
+    buildAnalyticsTab,
+    buildFormulaTab,
+  } = input;
   const hydratedPanes: EditorPaneState[] = [];
   const paneIdByOriginalIndex = new Map<number, string>();
   let orientation: PaneOrientation = 'horizontal';
@@ -709,6 +771,9 @@ export function hydrateSharePanes(input: HydrateSharePanesInput): HydrateSharePa
             const overlayIds = overlays.map((entry) => entry.id);
             tabs.push(buildGraphTab(primary, overlayIds, shareTab.title, settings));
           }
+        } else if (shareTab.kind === 'formula') {
+          const datasetColors = datasets.map((dataset) => dataset.color);
+          tabs.push(buildFormulaTab(shareTab.title, shareTab.expressions, shareTab.invertY, datasetColors));
         } else {
           const dataset = datasets[shareTab.datasetIndex];
           if (dataset) {
@@ -816,6 +881,12 @@ export interface HydrateSnapshotInput {
     settings?: ShareGraphSettings | null,
   ) => GraphTab;
   buildAnalyticsTab: (dataset: WorkspaceDataset, title?: string) => AnalyticsTab;
+  buildFormulaTab: (
+    title?: string,
+    expressions?: readonly ShareFormulaExpression[],
+    invertY?: boolean,
+    datasetColors?: readonly string[],
+  ) => FormulaTab;
 }
 
 export interface HydrateSnapshotResult {
@@ -943,6 +1014,7 @@ export function hydrateRestoredWorkspace(input: HydrateSnapshotInput): HydrateSn
       createSplitId: input.createSplitId,
       buildGraphTab: input.buildGraphTab,
       buildAnalyticsTab: input.buildAnalyticsTab,
+      buildFormulaTab: input.buildFormulaTab,
     });
     paneOrientation = hydrated.orientation;
     panes = hydrated.panes;
@@ -967,5 +1039,155 @@ export function hydrateRestoredWorkspace(input: HydrateSnapshotInput): HydrateSn
     highlightRanges: normalizeHighlightRanges(input.highlightRanges),
     expectedFrameCount,
     maxIdSuffix,
+  };
+}
+
+export interface HydrateEncodedShareInput {
+  decoded: ShareDecodeResult;
+  buildDataset: (parsed: ParsedDataset, index: number, frameOffset: number) => WorkspaceDataset;
+  createPaneId: () => string;
+  createSplitId: () => string;
+  buildGraphTab: (
+    dataset: WorkspaceDataset,
+    extraDatasetIds?: string[],
+    title?: string,
+    settings?: ShareGraphSettings | null,
+  ) => GraphTab;
+  buildAnalyticsTab: (dataset: WorkspaceDataset, title?: string) => AnalyticsTab;
+  buildFormulaTab: (
+    title?: string,
+    expressions?: readonly ShareFormulaExpression[],
+    invertY?: boolean,
+    datasetColors?: readonly string[],
+  ) => FormulaTab;
+}
+
+export interface HydrateEncodedShareResult {
+  datasets: WorkspaceDataset[];
+  panes: EditorPaneState[];
+  layoutTree: LayoutNode | null;
+  activePaneId: string | null;
+  paneOrientation: PaneOrientation;
+  startFrameOffset: number;
+  fps: number | null;
+  windowStart: number;
+  windowEnd: number;
+  highlightRanges: HighlightRange[];
+  sharedBanner: ShareBannerInfo;
+}
+
+export function hydrateEncodedShareState(input: HydrateEncodedShareInput): HydrateEncodedShareResult {
+  const { decoded } = input;
+  if (decoded.datasets.length === 0) {
+    throw new Error('Shared payload contains no datasets.');
+  }
+
+  const expectedFrameCount = decoded.datasets[0].frameCount;
+  for (const parsed of decoded.datasets) {
+    if (parsed.frameCount !== expectedFrameCount) {
+      throw new Error(
+        `Shared payload has mismatched frame counts: expected ${expectedFrameCount}, got ${parsed.frameCount}.`,
+      );
+    }
+  }
+
+  const hydratedDatasets = decoded.datasets.map((parsed, index) =>
+    input.buildDataset(parsed, index, decoded.startFrameOffset),
+  );
+
+  const {
+    panes: hydratedPanes,
+    layoutTree: hydratedLayoutTree,
+    orientation: paneOrientation,
+  } = hydrateSharePanes({
+    decodedLayout: decoded.layout,
+    datasets: hydratedDatasets,
+    startFrameOffset: decoded.startFrameOffset,
+    createPaneId: input.createPaneId,
+    createSplitId: input.createSplitId,
+    buildGraphTab: input.buildGraphTab,
+    buildAnalyticsTab: input.buildAnalyticsTab,
+    buildFormulaTab: input.buildFormulaTab,
+  });
+
+  const maxFrame = Math.max(expectedFrameCount - 1, 0);
+  const windowStart =
+    decoded.windowStart !== null && decoded.windowEnd !== null
+      ? Math.max(0, Math.min(maxFrame, Math.trunc(decoded.windowStart)))
+      : 0;
+  const windowEnd =
+    decoded.windowStart !== null && decoded.windowEnd !== null
+      ? Math.max(windowStart, Math.min(maxFrame, Math.trunc(decoded.windowEnd)))
+      : maxFrame;
+
+  return {
+    datasets: hydratedDatasets,
+    panes: hydratedPanes,
+    layoutTree: hydratedLayoutTree,
+    activePaneId: hydratedPanes[0]?.id ?? null,
+    paneOrientation,
+    startFrameOffset: decoded.startFrameOffset,
+    fps: decoded.fps ?? null,
+    windowStart,
+    windowEnd,
+    highlightRanges: normalizeHighlightRanges(decoded.highlightRanges),
+    sharedBanner: {
+      precision: decoded.precision,
+      datasetCount: hydratedDatasets.length,
+      startFrameOffset: decoded.startFrameOffset,
+      frameCount: expectedFrameCount,
+    },
+  };
+}
+
+export interface RestoredSnapshotSource {
+  datasets: RestorableDatasetEntry[];
+  layoutTree: LayoutNode | null;
+  panes: EditorPaneState[];
+  activePaneId: string | null;
+  paneOrientation: PaneOrientation;
+  startFrameOffset: number;
+  windowStart: number;
+  windowEnd: number;
+  fps: number | null;
+  highlightRanges: HighlightRange[];
+  bannerPrecision: ShareBundleQuality | null;
+  fallbackLayout: ParsedShareBundle['fallbackLayout'];
+  label: string;
+}
+
+export function buildSessionRestoreSource(snapshot: SavedSessionSnapshot): RestoredSnapshotSource {
+  return {
+    datasets: snapshot.datasets,
+    layoutTree: snapshot.layoutTree,
+    panes: snapshot.panes,
+    activePaneId: snapshot.activePaneId,
+    paneOrientation: snapshot.paneOrientation,
+    startFrameOffset: snapshot.startFrameOffset,
+    windowStart: snapshot.windowStart,
+    windowEnd: snapshot.windowEnd,
+    fps: snapshot.fps,
+    highlightRanges: [],
+    bannerPrecision: null,
+    fallbackLayout: null,
+    label: 'Saved session',
+  };
+}
+
+export function buildBundleRestoreSource(bundle: ParsedShareBundle): RestoredSnapshotSource {
+  return {
+    datasets: bundle.datasets,
+    layoutTree: bundle.layoutTree,
+    panes: bundle.panes,
+    activePaneId: bundle.activePaneId,
+    paneOrientation: bundle.paneOrientation,
+    startFrameOffset: bundle.startFrameOffset,
+    windowStart: bundle.windowStart,
+    windowEnd: bundle.windowEnd,
+    fps: bundle.fps,
+    highlightRanges: bundle.highlightRanges,
+    bannerPrecision: bundle.quality,
+    fallbackLayout: bundle.fallbackLayout,
+    label: 'Workspace bundle',
   };
 }

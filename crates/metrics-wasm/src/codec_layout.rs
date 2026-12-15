@@ -1,6 +1,7 @@
 use crate::types::{
     OutlierDisplayMode,
     ShareEditorTab,
+    ShareFormulaExpression,
     ShareGraphSettings,
     ShareLayoutNode,
     ShareLayoutPane,
@@ -12,6 +13,8 @@ pub const MAX_PANES: usize = 8;
 pub const MAX_TABS_PER_PANE: usize = 16;
 pub const MAX_TOTAL_TABS: usize = 32;
 pub const MAX_TREE_DEPTH: usize = 16;
+pub const MAX_FORMULA_EXPRESSIONS_PER_TAB: usize = 16;
+pub const MAX_TOTAL_FORMULA_EXPRESSIONS: usize = 32;
 
 const MAX_TITLE_BYTES: usize = 32;
 const MAX_TILE_DATASETS: usize = 8;
@@ -33,6 +36,21 @@ const MAX_TREE_RATIO_U8: u8 = 254;
 const TAB_KIND_GRAPH: u8 = 0;
 const TAB_KIND_ANALYTICS: u8 = 1;
 const TAB_KIND_GRAPH_WITH_SETTINGS: u8 = 2;
+const TAB_KIND_FORMULA: u8 = 3;
+
+const FORMULA_FLAG_INVERT_Y: u8 = 0x01;
+const FORMULA_FLAG_RESERVED_MASK: u8 = 0xFE;
+
+const EXPR_FLAG_VISIBLE: u8 = 0x01;
+const EXPR_FLAG_HAS_COLOR: u8 = 0x02;
+const EXPR_FLAG_HAS_LABEL: u8 = 0x04;
+const EXPR_FLAG_RESERVED_MASK: u8 = 0xF8;
+
+#[derive(Debug, Copy, Clone, Eq, PartialEq)]
+pub(crate) struct FormulaCodecLimits {
+    pub max_expr_bytes: usize,
+    pub max_total_bytes: usize,
+}
 
 const SETTINGS_INVERT_Y: u16 = 0x0001;
 const SETTINGS_ROLLING_BASELINE: u16 = 0x0002;
@@ -207,9 +225,97 @@ fn encode_layout_tree(tree: &ShareLayoutNode, pane_count: usize, out: &mut Vec<u
     Ok(())
 }
 
+fn encode_formula_tab(
+    title: &str,
+    invert_y: bool,
+    expressions: &[ShareFormulaExpression],
+    formula_limits: FormulaCodecLimits,
+    total_formula_exprs: &mut usize,
+    total_formula_bytes: &mut usize,
+    out: &mut Vec<u8>,
+) -> Result<(), String> {
+    if expressions.len() > MAX_FORMULA_EXPRESSIONS_PER_TAB {
+        return Err(format!(
+            "formula tab expression count must be 0..={MAX_FORMULA_EXPRESSIONS_PER_TAB}"
+        ));
+    }
+
+    *total_formula_exprs += expressions.len();
+    if *total_formula_exprs > MAX_TOTAL_FORMULA_EXPRESSIONS {
+        return Err(format!(
+            "total formula expression count exceeds {MAX_TOTAL_FORMULA_EXPRESSIONS}"
+        ));
+    }
+
+    out.push(TAB_KIND_FORMULA);
+
+    let title_bytes = truncate_utf8(title, MAX_TITLE_BYTES);
+    out.push(title_bytes.len() as u8);
+    out.extend_from_slice(title_bytes);
+
+    let formula_flags = if invert_y { FORMULA_FLAG_INVERT_Y } else { 0u8 };
+    out.push(formula_flags);
+    out.push(expressions.len() as u8);
+
+    for expr in expressions {
+        let label_bytes = expr
+            .label
+            .as_deref()
+            .map(|raw| truncate_utf8(raw.trim(), MAX_TITLE_BYTES))
+            .filter(|bytes| !bytes.is_empty());
+
+        let expr_bytes = expr.expression.as_bytes();
+        if expr_bytes.len() > formula_limits.max_expr_bytes || expr_bytes.len() > usize::from(u16::MAX) {
+            return Err(format!(
+                "formula expression length {} exceeds {}",
+                expr_bytes.len(),
+                formula_limits.max_expr_bytes
+            ));
+        }
+
+        *total_formula_bytes = total_formula_bytes
+            .checked_add(expr_bytes.len())
+            .ok_or("formula byte count overflow")?;
+        if *total_formula_bytes > formula_limits.max_total_bytes {
+            return Err(format!(
+                "total formula expression bytes exceed {}",
+                formula_limits.max_total_bytes
+            ));
+        }
+
+        let mut row_flags = 0u8;
+        if expr.visible {
+            row_flags |= EXPR_FLAG_VISIBLE;
+        }
+        if expr.color.is_some() {
+            row_flags |= EXPR_FLAG_HAS_COLOR;
+        }
+        if label_bytes.is_some() {
+            row_flags |= EXPR_FLAG_HAS_LABEL;
+        }
+        out.push(row_flags);
+
+        if let Some(rgb) = expr.color {
+            out.extend_from_slice(&rgb);
+        }
+
+        if let Some(bytes) = label_bytes {
+            out.push(bytes.len() as u8);
+            out.extend_from_slice(bytes);
+        }
+
+        let expr_len = expr_bytes.len() as u16;
+        out.extend_from_slice(&expr_len.to_le_bytes());
+        out.extend_from_slice(expr_bytes);
+    }
+
+    Ok(())
+}
+
 pub(crate) fn encode_layout_v2(
     layout: &ShareWorkspaceLayout,
     dataset_count: usize,
+    formula_limits: FormulaCodecLimits,
     out: &mut Vec<u8>,
 ) -> Result<(), String> {
     if layout.panes.is_empty() || layout.panes.len() > MAX_PANES {
@@ -228,6 +334,8 @@ pub(crate) fn encode_layout_v2(
     out.push(layout.panes.len() as u8);
 
     let mut total_tabs = 0usize;
+    let mut total_formula_exprs = 0usize;
+    let mut total_formula_bytes = 0usize;
     for pane in &layout.panes {
         if pane.tabs.is_empty() || pane.tabs.len() > MAX_TABS_PER_PANE {
             return Err(format!("pane tab count must be 1..={MAX_TABS_PER_PANE}"));
@@ -290,6 +398,21 @@ pub(crate) fn encode_layout_v2(
                     out.push(title_bytes.len() as u8);
                     out.extend_from_slice(title_bytes);
                     out.push(*dataset_index as u8);
+                },
+                ShareEditorTab::Formula {
+                    title,
+                    invert_y,
+                    expressions,
+                } => {
+                    encode_formula_tab(
+                        title,
+                        *invert_y,
+                        expressions,
+                        formula_limits,
+                        &mut total_formula_exprs,
+                        &mut total_formula_bytes,
+                        out,
+                    )?;
                 },
             }
         }
@@ -400,9 +523,99 @@ fn decode_layout_tree(reader: &mut ByteReader<'_>, pane_count: usize) -> Result<
     Ok(root)
 }
 
+fn decode_formula_tab(
+    reader: &mut ByteReader<'_>,
+    title: String,
+    formula_limits: FormulaCodecLimits,
+    total_formula_exprs: &mut usize,
+    total_formula_bytes: &mut usize,
+) -> Result<ShareEditorTab, String> {
+    let formula_flags = reader.read_u8()?;
+    if (formula_flags & FORMULA_FLAG_RESERVED_MASK) != 0 {
+        return Err(format!("invalid formula tab flags: {formula_flags:#04x}"));
+    }
+
+    let invert_y = (formula_flags & FORMULA_FLAG_INVERT_Y) != 0;
+    let expr_count = usize::from(reader.read_u8()?);
+    if expr_count > MAX_FORMULA_EXPRESSIONS_PER_TAB {
+        return Err(format!("invalid formula expression count: {expr_count}"));
+    }
+
+    *total_formula_exprs += expr_count;
+    if *total_formula_exprs > MAX_TOTAL_FORMULA_EXPRESSIONS {
+        return Err(format!(
+            "total formula expression count exceeds {MAX_TOTAL_FORMULA_EXPRESSIONS}"
+        ));
+    }
+
+    let mut expressions = Vec::with_capacity(expr_count);
+    for _ in 0..expr_count {
+        let row_flags = reader.read_u8()?;
+        if (row_flags & EXPR_FLAG_RESERVED_MASK) != 0 {
+            return Err(format!("invalid formula row flags: {row_flags:#04x}"));
+        }
+
+        let visible = (row_flags & EXPR_FLAG_VISIBLE) != 0;
+        let has_color = (row_flags & EXPR_FLAG_HAS_COLOR) != 0;
+        let has_label = (row_flags & EXPR_FLAG_HAS_LABEL) != 0;
+
+        let color = if has_color {
+            let rgb = reader.read_slice(3)?;
+            Some([rgb[0], rgb[1], rgb[2]])
+        } else {
+            None
+        };
+
+        let label = if has_label {
+            let raw_label = reader.read_utf8(MAX_TITLE_BYTES)?;
+            (!raw_label.is_empty()).then_some(raw_label)
+        } else {
+            None
+        };
+
+        let len_bytes = reader.read_slice(2)?;
+        let expr_len = usize::from(u16::from_le_bytes([len_bytes[0], len_bytes[1]]));
+        if expr_len > formula_limits.max_expr_bytes {
+            return Err(format!(
+                "formula expression length {expr_len} exceeds {}",
+                formula_limits.max_expr_bytes
+            ));
+        }
+
+        *total_formula_bytes = total_formula_bytes
+            .checked_add(expr_len)
+            .ok_or("formula byte count overflow")?;
+        if *total_formula_bytes > formula_limits.max_total_bytes {
+            return Err(format!(
+                "total formula expression bytes exceed {}",
+                formula_limits.max_total_bytes
+            ));
+        }
+
+        let expr_slice = reader.read_slice(expr_len)?;
+        let expression = std::str::from_utf8(expr_slice)
+            .map(str::to_string)
+            .map_err(|err| format!("invalid UTF-8 formula expression: {err}"))?;
+
+        expressions.push(ShareFormulaExpression {
+            expression,
+            label,
+            color,
+            visible,
+        });
+    }
+
+    Ok(ShareEditorTab::Formula {
+        title,
+        invert_y,
+        expressions,
+    })
+}
+
 pub(crate) fn decode_layout_v2(
     reader: &mut ByteReader<'_>,
     dataset_count: usize,
+    formula_limits: FormulaCodecLimits,
 ) -> Result<ShareWorkspaceLayout, String> {
     let layout_flags = reader.read_u8()?;
     if (layout_flags & LAYOUT_FLAG_RESERVED_MASK) != 0 {
@@ -423,6 +636,8 @@ pub(crate) fn decode_layout_v2(
 
     let mut panes = Vec::with_capacity(pane_count);
     let mut total_tabs = 0usize;
+    let mut total_formula_exprs = 0usize;
+    let mut total_formula_bytes = 0usize;
 
     for _ in 0..pane_count {
         let tab_count = usize::from(reader.read_u8()?);
@@ -483,6 +698,16 @@ pub(crate) fn decode_layout_v2(
                     }
 
                     tabs.push(ShareEditorTab::Analytics { title, dataset_index });
+                },
+                TAB_KIND_FORMULA => {
+                    let tab = decode_formula_tab(
+                        reader,
+                        title,
+                        formula_limits,
+                        &mut total_formula_exprs,
+                        &mut total_formula_bytes,
+                    )?;
+                    tabs.push(tab);
                 },
                 other => return Err(format!("invalid tab kind: {other}")),
             }

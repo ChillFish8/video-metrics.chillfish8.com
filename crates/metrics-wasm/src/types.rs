@@ -334,6 +334,14 @@ pub struct ShareGraphSettings {
     pub show_inf_norm: bool,
 }
 
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub struct ShareFormulaExpression {
+    pub expression: String,
+    pub label: Option<String>,
+    pub color: Option<[u8; 3]>,
+    pub visible: bool,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum ShareEditorTab {
     Graph {
@@ -344,6 +352,11 @@ pub enum ShareEditorTab {
     Analytics {
         title: String,
         dataset_index: usize,
+    },
+    Formula {
+        title: String,
+        invert_y: bool,
+        expressions: Vec<ShareFormulaExpression>,
     },
 }
 

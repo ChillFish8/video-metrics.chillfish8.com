@@ -260,7 +260,7 @@ describe('WASM client end-to-end', () => {
           if (tab.settings !== null && tab.settings !== undefined) {
             expect(tab.settings instanceof Map).toBe(false);
           }
-        } else {
+        } else if (tab.kind === 'analytics') {
           expect(typeof tab.datasetIndex).toBe('number');
         }
       }
@@ -499,6 +499,103 @@ describe('WASM client end-to-end', () => {
         expect(root.first.first).toEqual({ kind: 'leaf', paneIndex: 0 });
         expect(root.first.second).toEqual({ kind: 'leaf', paneIndex: 1 });
       }
+    }
+  });
+
+  it('round-trips formula tabs in URL share codec and uncapped bundle codec with #rgb/#rrggbb colors', () => {
+    const [ssimu2Sample] = generateSampleDatasets();
+    const ssimu2 = parseFfvshipJson(ssimu2Sample.raw, ssimu2Sample.filename);
+
+    const layout = {
+      orientation: 'horizontal' as const,
+      panes: [
+        {
+          activeTabIndex: 1,
+          tabs: [
+            { kind: 'graph' as const, title: 'Main', datasetIndices: [0], settings: null },
+            {
+              kind: 'formula' as const,
+              title: 'av1ate score',
+              invertY: true,
+              expressions: [
+                { expression: 'max(norm3, qnorm * 0.85)', label: 'Score', color: '#38bdf8', visible: true },
+                { expression: '', label: '   ', color: '#f50', visible: false },
+                { expression: 'd1 - mean(d1)', label: null, color: 'not-a-color', visible: true },
+              ],
+            },
+          ],
+        },
+      ],
+      tree: null,
+    };
+
+    const encoded = encodeSharePayload({
+      precision: 'high',
+      datasets: [
+        {
+          name: ssimu2.name,
+          metric: ssimu2.metric,
+          qnormExp: ssimu2.qnormExp,
+          primary: ssimu2.primary,
+          qnorm: ssimu2.qnorm,
+          infNorm: ssimu2.infNorm,
+        },
+      ],
+      layout,
+    });
+
+    expect(encoded.allowed).toBe(true);
+    const decoded = decodeSharePayload(encoded.encoded!);
+    const formulaTab = decoded.layout?.panes[0].tabs[1];
+    expect(formulaTab?.kind).toBe('formula');
+    if (formulaTab?.kind === 'formula') {
+      expect(formulaTab.title).toBe('av1ate score');
+      expect(formulaTab.invertY).toBe(true);
+      expect(formulaTab.expressions).toEqual([
+        { expression: 'max(norm3, qnorm * 0.85)', label: 'Score', color: '#38bdf8', visible: true },
+        { expression: '', label: null, color: '#ff5500', visible: false },
+        { expression: 'd1 - mean(d1)', label: null, color: null, visible: true },
+      ]);
+    }
+
+    const longFormula = `${'d1 + '.repeat(204)}d1`;
+    expect(longFormula.length).toBeGreaterThan(512);
+    const bundleEncoded = encodeBundlePayload({
+      precision: 'high',
+      datasets: [
+        {
+          name: ssimu2.name,
+          metric: ssimu2.metric,
+          qnormExp: ssimu2.qnormExp,
+          primary: ssimu2.primary,
+          qnorm: ssimu2.qnorm,
+          infNorm: ssimu2.infNorm,
+        },
+      ],
+      layout: {
+        orientation: 'horizontal',
+        panes: [
+          {
+            activeTabIndex: 0,
+            tabs: [
+              {
+                kind: 'formula',
+                title: 'Long Formula',
+                invertY: false,
+                expressions: [{ expression: longFormula, label: 'Long', color: '#123456', visible: true }],
+              },
+            ],
+          },
+        ],
+        tree: null,
+      },
+    });
+    expect(bundleEncoded.allowed).toBe(true);
+    const bundleDecoded = decodeBundlePayload(bundleEncoded.encoded!);
+    const decodedLongTab = bundleDecoded.layout?.panes[0].tabs[0];
+    expect(decodedLongTab?.kind).toBe('formula');
+    if (decodedLongTab?.kind === 'formula') {
+      expect(decodedLongTab.expressions[0].expression).toBe(longFormula);
     }
   });
 });

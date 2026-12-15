@@ -17,6 +17,7 @@ use crate::types::{
     SecondaryCadence,
     ShareEditorTab,
     ShareEncodeResult,
+    ShareFormulaExpression,
     ShareGraphSettings,
     ShareLayoutNode,
     ShareLayoutPane,
@@ -162,6 +163,54 @@ fn get_req_bool(target: &JsValue, key: &str) -> Result<bool, JsValue> {
             Err(JsValue::from_str(&message))
         },
     }
+}
+
+fn get_opt_bool(target: &JsValue, key: &str) -> Result<Option<bool>, JsValue> {
+    let value = get_prop(target, key)?;
+    if is_missing(&value) {
+        return Ok(None);
+    }
+
+    match value.as_bool() {
+        Some(flag) => Ok(Some(flag)),
+        None => {
+            let message = format!("field '{key}' must be a boolean");
+            Err(JsValue::from_str(&message))
+        },
+    }
+}
+
+fn parse_hex_nibble(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn parse_hex_color(raw: &str) -> Option<[u8; 3]> {
+    let hex = raw.trim().strip_prefix('#')?;
+    let bytes = hex.as_bytes();
+    match bytes.len() {
+        3 => {
+            let red = parse_hex_nibble(bytes[0])?;
+            let green = parse_hex_nibble(bytes[1])?;
+            let blue = parse_hex_nibble(bytes[2])?;
+            Some([red * 17, green * 17, blue * 17])
+        },
+        6 => {
+            let red = (parse_hex_nibble(bytes[0])? << 4) | parse_hex_nibble(bytes[1])?;
+            let green = (parse_hex_nibble(bytes[2])? << 4) | parse_hex_nibble(bytes[3])?;
+            let blue = (parse_hex_nibble(bytes[4])? << 4) | parse_hex_nibble(bytes[5])?;
+            Some([red, green, blue])
+        },
+        _ => None,
+    }
+}
+
+fn format_hex_color(rgb: [u8; 3]) -> String {
+    format!("#{:02x}{:02x}{:02x}", rgb[0], rgb[1], rgb[2])
 }
 
 fn get_req_f64(target: &JsValue, key: &str) -> Result<f64, JsValue> {
@@ -427,6 +476,17 @@ fn graph_settings_to_js(settings: &ShareGraphSettings) -> Result<JsValue, JsValu
     Ok(object)
 }
 
+fn formula_expression_to_js(expr: &ShareFormulaExpression) -> Result<JsValue, JsValue> {
+    let object = new_object();
+    set_str(&object, "expression", &expr.expression)?;
+    set_opt_str(&object, "label", expr.label.as_deref())?;
+
+    let formatted_color = expr.color.map(format_hex_color);
+    set_opt_str(&object, "color", formatted_color.as_deref())?;
+    set_bool(&object, "visible", expr.visible)?;
+    Ok(object)
+}
+
 fn editor_tab_to_js(tab: &ShareEditorTab) -> Result<JsValue, JsValue> {
     let object = new_object();
     match tab {
@@ -455,6 +515,22 @@ fn editor_tab_to_js(tab: &ShareEditorTab) -> Result<JsValue, JsValue> {
             set_str(&object, "kind", "analytics")?;
             set_str(&object, "title", title)?;
             set_usize(&object, "datasetIndex", *dataset_index)?;
+        },
+        ShareEditorTab::Formula {
+            title,
+            invert_y,
+            expressions,
+        } => {
+            set_str(&object, "kind", "formula")?;
+            set_str(&object, "title", title)?;
+            set_bool(&object, "invertY", *invert_y)?;
+
+            let expr_array = Array::new();
+            for expr in expressions {
+                let expr_js = formula_expression_to_js(expr)?;
+                expr_array.push(&expr_js);
+            }
+            set_prop(&object, "expressions", &expr_array.into())?;
         },
     }
 
@@ -573,6 +649,25 @@ fn parse_graph_settings(value: &JsValue) -> Result<ShareGraphSettings, JsValue> 
     })
 }
 
+fn parse_formula_expression(value: &JsValue) -> Result<ShareFormulaExpression, JsValue> {
+    if !value.is_object() || value.is_null() {
+        return Err(JsValue::from_str("formula expression entry must be an object"));
+    }
+
+    let expression = get_req_str(value, "expression")?;
+    let label = get_opt_str(value, "label")?;
+    let raw_color = get_opt_str(value, "color")?;
+    let color = raw_color.as_deref().and_then(parse_hex_color);
+    let visible = get_opt_bool(value, "visible")?.unwrap_or(true);
+
+    Ok(ShareFormulaExpression {
+        expression,
+        label,
+        color,
+        visible,
+    })
+}
+
 fn parse_editor_tab(value: &JsValue) -> Result<ShareEditorTab, JsValue> {
     let kind = get_req_str(value, "kind")?;
     let title = get_req_str(value, "title")?;
@@ -604,6 +699,23 @@ fn parse_editor_tab(value: &JsValue) -> Result<ShareEditorTab, JsValue> {
         "analytics" => {
             let dataset_index = get_req_usize(value, "datasetIndex")?;
             Ok(ShareEditorTab::Analytics { title, dataset_index })
+        },
+        "formula" => {
+            let invert_y = get_opt_bool(value, "invertY")?.unwrap_or(false);
+            let expr_array = get_req_array(value, "expressions")?;
+            let count = expr_array.length();
+            let mut expressions = Vec::with_capacity(count as usize);
+            for index in 0..count {
+                let entry = expr_array.get(index);
+                let parsed = parse_formula_expression(&entry)?;
+                expressions.push(parsed);
+            }
+
+            Ok(ShareEditorTab::Formula {
+                title,
+                invert_y,
+                expressions,
+            })
         },
         other => {
             let message = format!("unknown editor tab kind: {other}");

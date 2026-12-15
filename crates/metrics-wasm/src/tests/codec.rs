@@ -17,6 +17,7 @@ use crate::bitpack::{
     zigzag_decode,
     zigzag_encode,
 };
+use crate::bundle::{decode_bundle, encode_bundle};
 use crate::codec::{
     MAX_PANES,
     MAX_SHARE_ENCODED_BYTES,
@@ -27,16 +28,19 @@ use crate::codec::{
     decode_share,
     encode_share,
 };
+use crate::codec_layout::{MAX_FORMULA_EXPRESSIONS_PER_TAB, MAX_TOTAL_FORMULA_EXPRESSIONS};
 use crate::types::{
     CodecDataset,
     MetricKind,
     OutlierDisplayMode,
     ShareEditorTab,
+    ShareFormulaExpression,
     ShareGraphSettings,
     ShareLayoutNode,
     ShareLayoutPane,
     SharePaneOrientation,
     SharePrecision,
+    ShareViewState,
     ShareWorkspaceLayout,
 };
 
@@ -730,8 +734,9 @@ fn codec_rejects_dos_and_malformed_payloads() {
     assert!(decode_share(&make_v2_with_layout(&[0, 1, (MAX_TABS_PER_PANE + 1) as u8, 0])).is_err());
     // active_tab_index >= tab_count
     assert!(decode_share(&make_v2_with_layout(&[0, 1, 1, 1, 1, 1, b'a', 0])).is_err());
-    // tab_kind = 3 (invalid)
+    // tab_kind = 3 (truncated formula tab) and tab_kind = 4 (invalid)
     assert!(decode_share(&make_v2_with_layout(&[0, 1, 1, 0, 3, 1, b'a', 0])).is_err());
+    assert!(decode_share(&make_v2_with_layout(&[0, 1, 1, 0, 4, 1, b'a', 0])).is_err());
     // Analytics dataset_index out of range
     assert!(decode_share(&make_v2_with_layout(&[0, 1, 1, 0, 1, 1, b'a', 1])).is_err());
     // Graph settings reserved bit 0x0200
@@ -1375,4 +1380,270 @@ fn codec_v2_round_trips_nested_layout_tree_and_rejects_malformed_trees() {
             .is_err()
         );
     }
+}
+
+#[test]
+fn codec_v2_round_trips_formula_tabs_and_enforces_limits() {
+    let datasets = vec![
+        simple_dataset("clip_ssimu2", MetricKind::Ssimu2, 32),
+        simple_dataset("clip_butteraugli", MetricKind::Butteraugli, 32),
+    ];
+
+    let layout = ShareWorkspaceLayout {
+        orientation: SharePaneOrientation::Horizontal,
+        panes: vec![
+            ShareLayoutPane {
+                active_tab_index: 1,
+                tabs: vec![
+                    ShareEditorTab::Graph {
+                        title: String::from("Main"),
+                        dataset_indices: vec![0, 1],
+                        settings: None,
+                    },
+                    ShareEditorTab::Formula {
+                        title: String::from("av1ate score"),
+                        invert_y: true,
+                        expressions: vec![
+                            ShareFormulaExpression {
+                                expression: String::from("max(norm3, qnorm * 0.85)"),
+                                label: Some(String::from("Score")),
+                                color: Some([0x38, 0xbd, 0xf8]),
+                                visible: true,
+                            },
+                            ShareFormulaExpression {
+                                expression: String::new(),
+                                label: Some(String::from("   ")),
+                                color: None,
+                                visible: false,
+                            },
+                            ShareFormulaExpression {
+                                expression: String::from("if(max > 1.5, max * 0.6, norm3)"),
+                                label: Some(String::new()),
+                                color: Some([0xff, 0x55, 0x00]),
+                                visible: true,
+                            },
+                        ],
+                    },
+                ],
+            },
+            ShareLayoutPane {
+                active_tab_index: 1,
+                tabs: vec![
+                    ShareEditorTab::Analytics {
+                        title: String::from("Stats"),
+                        dataset_index: 0,
+                    },
+                    ShareEditorTab::Formula {
+                        title: String::from("Empty Formula"),
+                        invert_y: false,
+                        expressions: Vec::new(),
+                    },
+                ],
+            },
+        ],
+        tree: Some(ShareLayoutNode::Split {
+            orientation: SharePaneOrientation::Horizontal,
+            ratio: 0.6,
+            first: Box::new(ShareLayoutNode::Leaf { pane_index: 0 }),
+            second: Box::new(ShareLayoutNode::Leaf { pane_index: 1 }),
+        }),
+    };
+
+    let encoded = encode_share(
+        &datasets,
+        0,
+        Some(24.0),
+        Some(&layout),
+        Some(SharePrecision::High),
+    )
+    .expect("encode formula share");
+    assert!(encoded.allowed);
+    assert!(encoded.fragment_bytes < MAX_SHARE_FRAGMENT_BYTES);
+
+    let token = encoded.encoded.expect("encoded formula token");
+    let decoded = decode_share(&token).expect("decode formula share");
+    let decoded_layout = decoded.layout.expect("decoded formula layout");
+    assert_eq!(decoded_layout.panes.len(), 2);
+
+    let expected_formula = ShareEditorTab::Formula {
+        title: String::from("av1ate score"),
+        invert_y: true,
+        expressions: vec![
+            ShareFormulaExpression {
+                expression: String::from("max(norm3, qnorm * 0.85)"),
+                label: Some(String::from("Score")),
+                color: Some([0x38, 0xbd, 0xf8]),
+                visible: true,
+            },
+            ShareFormulaExpression {
+                expression: String::new(),
+                label: None,
+                color: None,
+                visible: false,
+            },
+            ShareFormulaExpression {
+                expression: String::from("if(max > 1.5, max * 0.6, norm3)"),
+                label: None,
+                color: Some([0xff, 0x55, 0x00]),
+                visible: true,
+            },
+        ],
+    };
+    assert_eq!(decoded_layout.panes[0].tabs[1], expected_formula);
+    assert_eq!(
+        decoded_layout.panes[1].tabs[1],
+        ShareEditorTab::Formula {
+            title: String::from("Empty Formula"),
+            invert_y: false,
+            expressions: Vec::new(),
+        }
+    );
+
+    // URL_LIMITS rejects > 512 B formula expression, while BUNDLE_LIMITS round-trips 1,024 B cleanly.
+    let long_expr = "d1 + ".repeat(204) + "d2";
+    assert!(long_expr.len() > 512 && long_expr.len() <= 1024);
+    let long_layout = ShareWorkspaceLayout {
+        orientation: SharePaneOrientation::Horizontal,
+        panes: vec![ShareLayoutPane {
+            active_tab_index: 0,
+            tabs: vec![ShareEditorTab::Formula {
+                title: String::from("Long"),
+                invert_y: false,
+                expressions: vec![ShareFormulaExpression {
+                    expression: long_expr.clone(),
+                    label: Some(String::from("Big")),
+                    color: Some([0x11, 0x22, 0x33]),
+                    visible: true,
+                }],
+            }],
+        }],
+        tree: None,
+    };
+
+    assert!(encode_share(&datasets, 0, None, Some(&long_layout), Some(SharePrecision::High)).is_err());
+
+    let bundle_res = encode_bundle(
+        &datasets,
+        &ShareViewState::default(),
+        Some(&long_layout),
+        Some(SharePrecision::High),
+    )
+    .expect("bundle encode >512B formula");
+    assert!(bundle_res.allowed);
+    let bundle_token = bundle_res.encoded.expect("bundle token");
+    let bundle_decoded = decode_bundle(&bundle_token).expect("bundle decode >512B formula");
+    assert_eq!(bundle_decoded.layout, Some(long_layout));
+
+    // Encode validation: > 16 expressions in a single tab.
+    let too_many_in_tab = ShareWorkspaceLayout {
+        orientation: SharePaneOrientation::Horizontal,
+        panes: vec![ShareLayoutPane {
+            active_tab_index: 0,
+            tabs: vec![ShareEditorTab::Formula {
+                title: String::from("TooMany"),
+                invert_y: false,
+                expressions: (0..=MAX_FORMULA_EXPRESSIONS_PER_TAB)
+                    .map(|idx| ShareFormulaExpression {
+                        expression: format!("d1 + {idx}"),
+                        label: None,
+                        color: None,
+                        visible: true,
+                    })
+                    .collect(),
+            }],
+        }],
+        tree: None,
+    };
+    assert!(encode_share(&datasets, 0, None, Some(&too_many_in_tab), None).is_err());
+
+    // Encode validation: > 32 total expressions across tabs.
+    let make_formula_tab = |count: usize| ShareEditorTab::Formula {
+        title: String::from("F"),
+        invert_y: false,
+        expressions: (0..count)
+            .map(|idx| ShareFormulaExpression {
+                expression: format!("d1 + {idx}"),
+                label: None,
+                color: None,
+                visible: true,
+            })
+            .collect(),
+    };
+    let too_many_total = ShareWorkspaceLayout {
+        orientation: SharePaneOrientation::Horizontal,
+        panes: vec![ShareLayoutPane {
+            active_tab_index: 0,
+            tabs: vec![make_formula_tab(16), make_formula_tab(16), make_formula_tab(1)],
+        }],
+        tree: None,
+    };
+    const { assert!(16 + 16 + 1 > MAX_TOTAL_FORMULA_EXPRESSIONS) };
+    assert!(encode_share(&datasets, 0, None, Some(&too_many_total), None).is_err());
+
+    // Encode validation: cumulative formula bytes > 4096 under URL_LIMITS (9 x 480 = 4320 > 4096).
+    let chunk_480 = "x".repeat(480);
+    let too_many_bytes = ShareWorkspaceLayout {
+        orientation: SharePaneOrientation::Horizontal,
+        panes: vec![ShareLayoutPane {
+            active_tab_index: 0,
+            tabs: vec![ShareEditorTab::Formula {
+                title: String::from("Bytes"),
+                invert_y: false,
+                expressions: (0..9)
+                    .map(|_| ShareFormulaExpression {
+                        expression: chunk_480.clone(),
+                        label: None,
+                        color: None,
+                        visible: true,
+                    })
+                    .collect(),
+            }],
+        }],
+        tree: None,
+    };
+    assert!(encode_share(&datasets, 0, None, Some(&too_many_bytes), None).is_err());
+
+    // Decode validation: reserved bits, expr_count > 16, total_exprs > 32, expr_len > 512, total_bytes > 4096.
+    let ds1 = minimal_v2_dataset_bytes(1);
+    let make_v2_with_layout = |layout_bytes: &[u8]| {
+        let mut raw = vec![0x01u8, 1];
+        raw.extend_from_slice(&ds1);
+        raw.extend_from_slice(layout_bytes);
+        encode_v2_raw_b64(&raw)
+    };
+
+    // Reserved formula_flags bit 0x02
+    assert!(decode_share(&make_v2_with_layout(&[0, 1, 1, 0, 3, 1, b'f', 0x02, 0])).is_err());
+    // Reserved row_flags bit 0x08
+    assert!(
+        decode_share(&make_v2_with_layout(&[
+            0, 1, 1, 0, 3, 1, b'f', 0x00, 1, 0x08, 0, 0
+        ]))
+        .is_err()
+    );
+    // expr_count = 17 > 16
+    assert!(decode_share(&make_v2_with_layout(&[0, 1, 1, 0, 3, 1, b'f', 0x00, 17])).is_err());
+    // expr_len = 513 > 512 under URL_LIMITS
+    let mut over_expr_len = vec![0, 1, 1, 0, 3, 1, b'f', 0x00, 1, 0x01];
+    over_expr_len.extend_from_slice(&513u16.to_le_bytes());
+    over_expr_len.extend(std::iter::repeat_n(b'a', 513));
+    assert!(decode_share(&make_v2_with_layout(&over_expr_len)).is_err());
+
+    // Canonical decode: has_label with empty label_len maps to None cleanly.
+    let canon_empty_label = [0, 1, 1, 0, 3, 1, b'f', 0x00, 1, 0x05, 0, 0, 0];
+    let decoded_empty_label = decode_share(&make_v2_with_layout(&canon_empty_label)).expect("empty label");
+    let decoded_tab = &decoded_empty_label.layout.expect("layout").panes[0].tabs[0];
+    assert_eq!(
+        decoded_tab,
+        &ShareEditorTab::Formula {
+            title: String::from("f"),
+            invert_y: false,
+            expressions: vec![ShareFormulaExpression {
+                expression: String::new(),
+                label: None,
+                color: None,
+                visible: true,
+            }],
+        }
+    );
 }

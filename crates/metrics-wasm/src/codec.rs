@@ -18,6 +18,7 @@ use crate::bitpack::{
 };
 use crate::codec_layout::{
     ByteReader,
+    FormulaCodecLimits,
     decode_layout_v1_as_v2,
     decode_layout_v2,
     encode_layout_v2,
@@ -55,6 +56,8 @@ const MAX_TOTAL_SAMPLES: usize = 500_000;
 const MAX_HIGHLIGHT_FRAME: usize = MAX_START_FRAME_OFFSET + MAX_FRAMES;
 const MAX_NAME_BYTES: usize = 48;
 const MAX_FPS_X1000: u32 = 1_000_000;
+const MAX_URL_FORMULA_EXPR_BYTES: usize = 512;
+const MAX_URL_TOTAL_FORMULA_BYTES: usize = 4096;
 
 const FLAG_HAS_LAYOUT: u8 = 0x01;
 const FLAG_HAS_OFFSET: u8 = 0x08;
@@ -72,6 +75,8 @@ pub(crate) struct CodecLimits {
     pub max_total_samples: usize,
     pub fragment_limit_bytes: Option<usize>,
     pub encoded_limit_bytes: usize,
+    pub max_formula_expr_bytes: usize,
+    pub max_total_formula_bytes: usize,
 }
 
 const URL_LIMITS: CodecLimits = CodecLimits {
@@ -81,6 +86,8 @@ const URL_LIMITS: CodecLimits = CodecLimits {
     max_total_samples: MAX_TOTAL_SAMPLES,
     fragment_limit_bytes: Some(MAX_SHARE_FRAGMENT_BYTES),
     encoded_limit_bytes: MAX_SHARE_ENCODED_BYTES,
+    max_formula_expr_bytes: MAX_URL_FORMULA_EXPR_BYTES,
+    max_total_formula_bytes: MAX_URL_TOTAL_FORMULA_BYTES,
 };
 
 /// Encodes datasets, frame offset, optional FPS, and editor layout into a Base64URL payload under 4,096 fragment bytes.
@@ -358,7 +365,11 @@ fn encode_binary_v2(
     encode_datasets(datasets, precision, limits, &mut out)?;
 
     if let Some(workspace_layout) = layout {
-        encode_layout_v2(workspace_layout, datasets.len(), &mut out)?;
+        let formula_limits = FormulaCodecLimits {
+            max_expr_bytes: limits.max_formula_expr_bytes,
+            max_total_bytes: limits.max_total_formula_bytes,
+        };
+        encode_layout_v2(workspace_layout, datasets.len(), formula_limits, &mut out)?;
     }
 
     if let Some((win_start, win_end)) = window_bounds {
@@ -607,7 +618,11 @@ fn decode_binary_v2(raw: &[u8], limits: CodecLimits) -> Result<DecodedShareData,
     let frame_count = datasets[0].frame_count;
 
     let layout = if has_layout {
-        Some(decode_layout_v2(&mut reader, dataset_count)?)
+        let formula_limits = FormulaCodecLimits {
+            max_expr_bytes: limits.max_formula_expr_bytes,
+            max_total_bytes: limits.max_total_formula_bytes,
+        };
+        Some(decode_layout_v2(&mut reader, dataset_count, formula_limits)?)
     } else {
         None
     };

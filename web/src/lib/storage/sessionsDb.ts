@@ -1,12 +1,18 @@
+import { pickNonConflictingOklchColor } from '../oklchColor';
 import type {
   EditorPaneState,
   EditorTab,
+  FormulaExpression,
+  FormulaTab,
   GraphTab,
   LayoutNode,
   MetricKind,
   PaneOrientation,
   WorkspaceDataset,
 } from '../types';
+
+const MAX_FORMULA_EXPRESSIONS = 16;
+const HEX_COLOR_PATTERN = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/;
 
 export const SESSIONS_DB_NAME = 'video-metrics-sessions';
 export const SESSIONS_DB_VERSION = 1;
@@ -139,25 +145,85 @@ function cloneGraphTab(tab: GraphTab): GraphTab {
   };
 }
 
-function cloneEditorTab(tab: EditorTab): EditorTab {
+function cloneFormulaTab(tab: FormulaTab): FormulaTab {
+  const raw = tab as unknown as Record<string, unknown>;
+  const tabId = typeof raw.id === 'string' && raw.id.length > 0 ? raw.id : 'tab-formula';
+  const title = typeof raw.title === 'string' && raw.title.trim().length > 0 ? raw.title : 'Formula';
+  const invertY = Boolean(raw.invertY);
+  const rawExpressions = Array.isArray(raw.expressions) ? raw.expressions : [];
+  const usedColors: string[] = [];
+  const expressions: FormulaExpression[] = [];
+
+  for (const item of rawExpressions) {
+    if (expressions.length >= MAX_FORMULA_EXPRESSIONS) {
+      break;
+    }
+    if (item === null || typeof item !== 'object') {
+      continue;
+    }
+
+    const entry = item as Record<string, unknown>;
+    const exprId =
+      typeof entry.id === 'string' && entry.id.length > 0 ? entry.id : `${tabId}-expr-${expressions.length + 1}`;
+    const expression = typeof entry.expression === 'string' ? entry.expression : '';
+    const label = typeof entry.label === 'string' ? entry.label : '';
+    const rawColor = typeof entry.color === 'string' ? entry.color.trim() : '';
+    const color = HEX_COLOR_PATTERN.test(rawColor) ? rawColor : pickNonConflictingOklchColor(usedColors);
+    usedColors.push(color);
+
+    expressions.push({
+      id: exprId,
+      expression,
+      label,
+      color,
+      visible: entry.visible !== false,
+    });
+  }
+
+  return {
+    id: tabId,
+    kind: 'formula',
+    title,
+    expressions,
+    invertY,
+  };
+}
+
+function cloneEditorTab(tab: EditorTab): EditorTab | null {
+  if (!tab || typeof tab !== 'object') {
+    return null;
+  }
+
   if (tab.kind === 'graph') {
     return cloneGraphTab(tab);
   }
 
-  return {
-    id: tab.id,
-    kind: 'analytics',
-    title: tab.title,
-    datasetId: tab.datasetId,
-  };
+  if (tab.kind === 'analytics') {
+    return {
+      id: tab.id,
+      kind: 'analytics',
+      title: tab.title,
+      datasetId: tab.datasetId,
+    };
+  }
+
+  if (tab.kind === 'formula') {
+    return cloneFormulaTab(tab);
+  }
+
+  return null;
 }
 
 export function clonePanes(panes: EditorPaneState[]): EditorPaneState[] {
-  return panes.map((pane) => ({
-    id: pane.id,
-    activeTabId: pane.activeTabId,
-    tabs: pane.tabs.map((tab) => cloneEditorTab(tab)),
-  }));
+  return panes.map((pane) => {
+    const tabs = pane.tabs.map((tab) => cloneEditorTab(tab)).filter((tab): tab is EditorTab => tab !== null);
+    const activeStillExists = pane.activeTabId !== null && tabs.some((tab) => tab.id === pane.activeTabId);
+    return {
+      id: pane.id,
+      activeTabId: activeStillExists ? pane.activeTabId : (tabs[0]?.id ?? null),
+      tabs,
+    };
+  });
 }
 
 export function cloneSavedDataset(dataset: SavedSessionDataset): SavedSessionDataset {
@@ -221,6 +287,13 @@ export function maxSnapshotIdSuffix(snapshot: SavedSessionSnapshot): number {
     maxSuffix = Math.max(maxSuffix, parseNumericSuffix(pane.id));
     for (const tab of pane.tabs) {
       maxSuffix = Math.max(maxSuffix, parseNumericSuffix(tab.id));
+      if (tab.kind === 'formula' && Array.isArray(tab.expressions)) {
+        for (const expr of tab.expressions) {
+          if (typeof expr?.id === 'string') {
+            maxSuffix = Math.max(maxSuffix, parseNumericSuffix(expr.id));
+          }
+        }
+      }
     }
   }
 

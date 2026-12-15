@@ -963,4 +963,98 @@ describe('WorkspaceStore', () => {
     expect(partialRoot.first).toEqual({ kind: 'leaf', paneId: partialTarget.panes[0].id });
     expect(partialRoot.second).toEqual({ kind: 'leaf', paneId: partialTarget.panes[1].id });
   });
+
+  it('manages FormulaTab lifecycle, undo/redo, split fallback, duplicateTab, removeDataset, and URL share round-trip', () => {
+    const store = new WorkspaceStore();
+
+    // Opening and splitting a FormulaTab when no datasets are loaded falls back to another FormulaTab.
+    const emptyFormula = store.openFormulaTab();
+    expect(emptyFormula.kind).toBe('formula');
+    expect(emptyFormula.title).toBe('Formula');
+    expect(emptyFormula.expressions).toEqual([]);
+    const emptyPaneId = store.panes[0].id;
+    const splitWhenEmpty = store.splitPane(emptyPaneId, 'horizontal');
+    expect(splitWhenEmpty).not.toBeNull();
+    expect(splitWhenEmpty!.tabs[0].kind).toBe('formula');
+
+    // Load datasets and test full formula workflow.
+    store.clearAll();
+    store.ingestRawFiles([
+      { filename: 'clip_ssimu2.json', raw: makeSeriesJson(48, 84) },
+      { filename: 'clip_butter.json', raw: makeSeriesJson(48, 1.2) },
+    ]);
+
+    const paneId = store.panes[0].id;
+    const formulaTab = store.openFormulaTab(paneId);
+    expect(store.panes[0].activeTabId).toBe(formulaTab.id);
+
+    const expr1 = store.addFormulaExpression(paneId, formulaTab.id, {
+      expression: 'd1 - d2',
+      label: 'Delta',
+    })!;
+    expect(expr1.id).toMatch(/^expr-/);
+    expect(expr1.color).toMatch(/^#[0-9a-f]{6}$/i);
+
+    // Live typing (recordHistory = false) mutates expression without pushing undo history.
+    store.updateFormulaExpression(paneId, formulaTab.id, expr1.id, { expression: 'd1 - d2 * 2' }, false);
+    expect(store.undo()).toBe(true);
+    // Undoing rolls back to before addFormulaExpression (typing did not create its own entry).
+    const afterUndoTab = store.panes[0].tabs.find((tab) => tab.id === formulaTab.id);
+    expect(afterUndoTab?.kind === 'formula' && afterUndoTab.expressions).toHaveLength(0);
+
+    // Redo restores the expression.
+    expect(store.redo()).toBe(true);
+    const afterRedoTab = store.panes[0].tabs.find((tab) => tab.id === formulaTab.id);
+    expect(afterRedoTab?.kind === 'formula' && afterRedoTab.expressions[0].expression).toBe('d1 - d2 * 2');
+
+    // Discrete edit (recordHistory = true) pushes undo history.
+    store.updateFormulaExpression(paneId, formulaTab.id, expr1.id, { visible: false }, true);
+    store.updateFormulaTab(paneId, formulaTab.id, { invertY: true, title: 'My Formula' });
+    expect(store.undo()).toBe(true);
+    const afterInvertUndo = store.panes[0].tabs.find((tab) => tab.id === formulaTab.id);
+    expect(afterInvertUndo?.kind === 'formula' && afterInvertUndo.invertY).toBe(false);
+    expect(store.redo()).toBe(true);
+
+    // Duplicate creates distinct expression IDs.
+    const duplicated = store.duplicateTab(paneId, formulaTab.id);
+    expect(duplicated?.kind).toBe('formula');
+    if (duplicated?.kind === 'formula') {
+      expect(duplicated.expressions).toHaveLength(1);
+      expect(duplicated.expressions[0].id).not.toBe(expr1.id);
+    }
+
+    // Add a second expression then remove it.
+    const expr2 = store.addFormulaExpression(paneId, formulaTab.id, { expression: 'mean(d1)' })!;
+    store.removeFormulaExpression(paneId, formulaTab.id, expr2.id);
+    const afterRemove = store.panes[0].tabs.find((tab) => tab.id === formulaTab.id);
+    expect(afterRemove?.kind === 'formula' && afterRemove.expressions).toHaveLength(1);
+
+    // Split a pane whose only tab is a FormulaTab -> falls back to GraphTab for datasets[0].
+    const soloFormulaPane = store.openFormulaTab(paneId, 'vertical');
+    const soloPane = store.panes.find((pane) => pane.tabs.some((tab) => tab.id === soloFormulaPane.id))!;
+    const splitFromFormula = store.splitPane(soloPane.id, 'horizontal');
+    expect(splitFromFormula).not.toBeNull();
+    expect(splitFromFormula!.tabs[0].kind).toBe('graph');
+
+    // Removing one dataset preserves formula tabs intact.
+    store.removeDataset(store.datasets[1].id);
+    const survivingFormula = store.panes.flatMap((pane) => pane.tabs).find((tab) => tab.id === formulaTab.id);
+    expect(survivingFormula?.kind).toBe('formula');
+
+    // Full URL share round-trip preserves formula tabs and expressions.
+    const share = store.buildSharePayload({ precision: 'high' });
+    expect(share.allowed).toBe(true);
+    const restored = new WorkspaceStore();
+    restored.hydrateFromEncodedShare(share.encoded!);
+    const restoredFormula = restored.panes
+      .flatMap((pane) => pane.tabs)
+      .find((tab) => tab.kind === 'formula' && tab.title === 'My Formula');
+    expect(restoredFormula?.kind).toBe('formula');
+    if (restoredFormula?.kind === 'formula') {
+      expect(restoredFormula.invertY).toBe(true);
+      expect(restoredFormula.expressions).toHaveLength(1);
+      expect(restoredFormula.expressions[0].expression).toBe('d1 - d2 * 2');
+      expect(restoredFormula.expressions[0].visible).toBe(false);
+    }
+  });
 });

@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { EditorPaneState, GraphTab, LayoutNode, WorkspaceDataset } from '../types';
 import {
+  clonePanes,
   createIndexedDbSessionsAdapter,
   createMemorySessionsAdapter,
   deleteSavedSession,
@@ -12,6 +13,7 @@ import {
   isSessionsStorageAvailable,
   listSavedSessions,
   loadSavedSession,
+  maxSnapshotIdSuffix,
   resetPersistentStorageRequest,
   saveWorkspaceSession,
   serializeWorkspaceSnapshot,
@@ -586,5 +588,111 @@ describe('sessionsDb', () => {
       },
     });
     expect(await getStoragePersistenceStatus()).toBe('unsupported');
+  });
+
+  it('round-trips formula tabs, isolates clones, scans expr-N IDs, and normalizes malformed formula tabs', async () => {
+    const adapter = createMemorySessionsAdapter();
+    const base = makeRichSnapshot();
+    const snapshot: SavedSessionSnapshot = {
+      ...base,
+      panes: [
+        {
+          id: 'pane-1',
+          activeTabId: 'tab-formula-1',
+          tabs: [
+            ...base.panes[0].tabs,
+            {
+              id: 'tab-formula-1',
+              kind: 'formula',
+              title: 'av1ate',
+              invertY: true,
+              expressions: [
+                {
+                  id: 'expr-42',
+                  expression: 'max(norm3, qnorm * 0.85)',
+                  label: 'Score',
+                  color: '#38bdf8',
+                  visible: true,
+                },
+                {
+                  id: 'expr-99',
+                  expression: '',
+                  label: '',
+                  color: '#f50',
+                  visible: false,
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    };
+
+    expect(maxSnapshotIdSuffix(snapshot)).toBe(99);
+
+    const meta = await saveWorkspaceSession({ name: 'Formula Session', snapshot, now: 1_000 }, adapter);
+    const loaded = await loadSavedSession(meta.id, adapter, 2_000);
+    expect(loaded).not.toBeNull();
+
+    const formulaTab = loaded!.snapshot.panes[0].tabs.find((tab) => tab.kind === 'formula');
+    expect(formulaTab?.kind).toBe('formula');
+    if (formulaTab?.kind === 'formula') {
+      expect(formulaTab.invertY).toBe(true);
+      expect(formulaTab.expressions).toHaveLength(2);
+      expect(formulaTab.expressions[0].expression).toBe('max(norm3, qnorm * 0.85)');
+      expect(formulaTab.expressions[1].visible).toBe(false);
+
+      // Mutating loaded clone does not affect stored record.
+      formulaTab.expressions[0].expression = 'mutated';
+      const reloaded = await loadSavedSession(meta.id, adapter, 3_000);
+      const reloadedFormula = reloaded!.snapshot.panes[0].tabs.find((tab) => tab.kind === 'formula');
+      expect(reloadedFormula?.kind === 'formula' && reloadedFormula.expressions[0].expression).toBe(
+        'max(norm3, qnorm * 0.85)',
+      );
+    }
+
+    // Defensive normalization of untrusted / malformed formula tabs and unknown tab kinds.
+    const malformedPanes = clonePanes([
+      {
+        id: 'pane-bad',
+        activeTabId: 'unknown-tab',
+        tabs: [
+          { id: 'unknown-tab', kind: 'bogus' } as unknown as SavedSessionSnapshot['panes'][0]['tabs'][0],
+          {
+            id: 'tab-f',
+            kind: 'formula',
+            title: '   ',
+            invertY: 1,
+            expressions: [
+              null,
+              { id: '', expression: 123, label: null, color: 'bad-color', visible: true },
+              ...Array.from({ length: 20 }, (_, idx) => ({
+                id: `e-${idx}`,
+                expression: `d1 + ${idx}`,
+                label: 'ok',
+                color: '#112233',
+                visible: false,
+              })),
+            ],
+          } as unknown as SavedSessionSnapshot['panes'][0]['tabs'][0],
+        ],
+      },
+    ]);
+
+    expect(malformedPanes[0].tabs).toHaveLength(1);
+    expect(malformedPanes[0].activeTabId).toBe('tab-f');
+    const normalized = malformedPanes[0].tabs[0];
+    expect(normalized.kind).toBe('formula');
+    if (normalized.kind === 'formula') {
+      expect(normalized.title).toBe('Formula');
+      expect(normalized.invertY).toBe(true);
+      expect(normalized.expressions).toHaveLength(16);
+      expect(normalized.expressions[0].id).toBe('tab-f-expr-1');
+      expect(normalized.expressions[0].expression).toBe('');
+      expect(normalized.expressions[0].label).toBe('');
+      expect(normalized.expressions[0].color).toMatch(/^#[0-9a-f]{6}$/i);
+      expect(normalized.expressions[0].visible).toBe(true);
+      expect(normalized.expressions[1].visible).toBe(false);
+    }
   });
 });

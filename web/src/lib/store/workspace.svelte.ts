@@ -4,7 +4,6 @@ import {
   clampRowHeight,
   closeTabInLayout,
   collectLeafPaneIds,
-  createLeafNode,
   DEFAULT_ROW_HEIGHT_PX,
   dockPaneAtRootEdge,
   dockPaneInLayout,
@@ -15,7 +14,6 @@ import {
   mergeAllPanesIntoSingle,
   moveTabBetweenPanes,
   removeLeafFromTree,
-  splitLeafInTree,
   splitPaneInLayout,
   updateSplitRatio,
   type PaneLayoutMutationResult,
@@ -36,30 +34,51 @@ import type {
   DropZoneDirection,
   EditorPaneState,
   EditorTab,
+  FormulaExpression,
+  FormulaTab,
   GraphTab,
   HighlightRange,
+  IngestError,
+  IngestResult,
   LayoutNode,
   MetricKind,
   PaneOrientation,
   ParsedDataset,
-  ShareBundleQuality,
+  ShareBannerInfo,
   ShareDecodeResult,
   ShareEncodeResult,
+  ShareFormulaExpression,
   ShareGraphSettings,
   WorkspaceDataset,
 } from '../types';
 import { serializeWorkspaceSnapshot, type SavedSessionSnapshot } from '../storage/sessionsDb';
 import { clearShareHashFromHistory, extractSharePayloadFromUrl } from '../urlShare';
 import { analyzeSeries, decodeSharePayload, encodeSharePayload, parseFfvshipJson } from '../wasm/client';
+import {
+  addFormulaExpressionInPanes,
+  buildAnalyticsTab as createAnalyticsTab,
+  buildFormulaTab as createFormulaTab,
+  buildGraphTab as createGraphTab,
+  ensureActivePaneInWorkspace,
+  insertTabIntoPanes,
+  removeFormulaExpressionInPanes,
+  renameTabInPanes,
+  resolveSplitFallbackTab,
+  updateFormulaExpressionInPanes,
+  updateFormulaTabInPanes,
+  updateGraphTabInPanes,
+} from './formulaTab';
 import { applyHistorySnapshot, WorkspaceHistory } from './workspaceHistory';
 import {
   appendHighlightRange,
+  buildBundleRestoreSource,
+  buildSessionRestoreSource,
   buildShareEncodeRequest,
   buildStackedInitialLayout,
   duplicateTabInPanes,
   findPrimaryGraphTab,
+  hydrateEncodedShareState,
   hydrateRestoredWorkspace,
-  hydrateSharePanes,
   normalizeHighlightRanges,
   offsetReportFrames,
   patchHighlightRange,
@@ -67,7 +86,7 @@ import {
   reorderList,
   toggleOverlayInPanes,
   type BuildShareOptions,
-  type RestorableDatasetEntry,
+  type RestoredSnapshotSource,
 } from './workspaceShare';
 
 export type { BuildShareBundleOptions, ShareBundleBuildResult } from '../shareBundle';
@@ -78,31 +97,19 @@ export type {
   EditorPaneState,
   EditorTab,
   EditorTabKind,
+  FormulaExpression,
+  FormulaTab,
   GraphTab,
   HighlightRange,
+  IngestError,
+  IngestResult,
   LayoutNode,
   OutlierDisplayMode,
   PaneOrientation,
+  ShareBannerInfo,
   ShareBundleQuality,
   WorkspaceDataset,
 } from '../types';
-
-export interface ShareBannerInfo {
-  precision: ShareBundleQuality;
-  datasetCount: number;
-  startFrameOffset: number;
-  frameCount: number;
-}
-
-export interface IngestError {
-  filename: string;
-  message: string;
-}
-
-export interface IngestResult {
-  added: WorkspaceDataset[];
-  errors: IngestError[];
-}
 
 export const MAX_EDITOR_PANES = 8;
 
@@ -267,82 +274,60 @@ export class WorkspaceStore {
     title?: string,
     settings?: ShareGraphSettings | null,
   ): GraphTab {
-    const datasetIds = [dataset.id, ...extraDatasetIds.filter((id) => id !== dataset.id)];
-    return {
-      id: this.createId('tab'),
-      kind: 'graph',
-      title: title?.trim() || dataset.name,
-      datasetIds,
-      invertY: settings?.invertY ?? defaultInvertY(dataset.metric),
-      showThreeNorm: settings?.showThreeNorm ?? true,
-      showQnorm: settings?.showQnorm ?? false,
-      showInfNorm: settings?.showInfNorm ?? false,
-      outlierMode: settings?.outlierMode ?? 'markers',
-      showShifts: settings?.showShifts ?? true,
-      showRollingBaseline: settings?.showRollingBaseline ?? false,
-      showReferenceBands: settings?.showReferenceBands ?? false,
-      outlierSigma: settings?.outlierSigma ?? dataset.outlierSigma,
-    };
+    return createGraphTab(() => this.createId('tab'), dataset, extraDatasetIds, title, settings);
   }
 
   private buildAnalyticsTab(dataset: WorkspaceDataset, title?: string): AnalyticsTab {
-    return {
-      id: this.createId('tab'),
-      kind: 'analytics',
-      title: title?.trim() || `${dataset.name} Analytics`,
-      datasetId: dataset.id,
-    };
+    return createAnalyticsTab(() => this.createId('tab'), dataset, title);
+  }
+
+  private buildFormulaTab(
+    title?: string,
+    expressions?: readonly ShareFormulaExpression[],
+    invertY = false,
+    datasetColors?: readonly string[],
+  ): FormulaTab {
+    const colors = datasetColors ?? this.datasets.map((dataset) => dataset.color);
+    return createFormulaTab(
+      () => this.createId('tab'),
+      () => this.createId('expr'),
+      title,
+      expressions,
+      invertY,
+      colors,
+    );
   }
 
   private ensureActivePane(): EditorPaneState {
-    const existing = this.activePane;
-    if (existing !== null) {
-      this.activePaneId = existing.id;
-      if (this.layoutTree === null) {
-        this.layoutTree = buildBalancedSplitTree(
-          this.panes.map((pane) => pane.id),
-          this.paneOrientation,
-          () => this.createId('split'),
-        );
-      }
-      return existing;
-    }
-
-    const pane: EditorPaneState = { id: this.createId('pane'), tabs: [], activeTabId: null };
-    this.layoutTree = createLeafNode(pane.id);
-    this.panes = [pane];
-    this.activePaneId = pane.id;
-    return pane;
+    const ensured = ensureActivePaneInWorkspace({
+      panes: this.panes,
+      layoutTree: this.layoutTree,
+      activePane: this.activePane,
+      paneOrientation: this.paneOrientation,
+      createPaneId: () => this.createId('pane'),
+      createSplitId: () => this.createId('split'),
+    });
+    this.panes = ensured.panes;
+    this.layoutTree = ensured.layoutTree;
+    this.activePaneId = ensured.activePaneId;
+    return ensured.pane;
   }
 
   private insertTabIntoWorkspace(tab: EditorTab, paneId?: string, splitOrientation?: PaneOrientation): void {
-    if (splitOrientation && this.panes.length < MAX_EDITOR_PANES) {
-      const anchorPane = (paneId ? this.panes.find((pane) => pane.id === paneId) : undefined) ?? this.activePane;
-      if (anchorPane !== null) {
-        const newPane: EditorPaneState = { id: this.createId('pane'), tabs: [tab], activeTabId: tab.id };
-        const baseTree = this.layoutTree ?? createLeafNode(anchorPane.id);
-        const nextTree = splitLeafInTree(
-          baseTree,
-          anchorPane.id,
-          newPane.id,
-          splitOrientation,
-          'after',
-          this.createId('split'),
-        );
-        const paneMap = new Map(this.panes.map((pane) => [pane.id, pane]));
-        paneMap.set(newPane.id, newPane);
-        this.paneOrientation = splitOrientation;
-        this.syncTreeAndPanes(nextTree, paneMap);
-        this.activePaneId = newPane.id;
-        return;
-      }
-    }
-
-    const targetPane = (paneId ? this.panes.find((pane) => pane.id === paneId) : undefined) ?? this.ensureActivePane();
-    this.panes = this.panes.map((pane) =>
-      pane.id === targetPane.id ? { ...pane, tabs: [...pane.tabs, tab], activeTabId: tab.id } : pane,
-    );
-    this.activePaneId = targetPane.id;
+    const next = insertTabIntoPanes({
+      panes: this.panes,
+      layoutTree: this.layoutTree,
+      activePane: this.activePane,
+      paneOrientation: this.paneOrientation,
+      tab,
+      paneId,
+      splitOrientation,
+      maxPanes: MAX_EDITOR_PANES,
+      createPaneId: () => this.createId('pane'),
+      createSplitId: () => this.createId('split'),
+      ensureActivePane: () => this.ensureActivePane(),
+    });
+    this.applyLayoutMutation(next);
   }
 
   ingestRawFiles(files: { filename: string; raw: string }[]): IngestResult {
@@ -616,14 +601,14 @@ export class WorkspaceStore {
       maxPanes: MAX_EDITOR_PANES,
       createPaneId: () => this.createId('pane'),
       createSplitId: () => this.createId('split'),
-      createFallbackTab: (sourcePane) => {
-        const onlyTab = sourcePane.tabs[0];
-        if (onlyTab) {
-          const ds = this.getDatasetById(onlyTab.kind === 'graph' ? onlyTab.datasetIds[0] : onlyTab.datasetId);
-          return ds ? (onlyTab.kind === 'graph' ? this.buildAnalyticsTab(ds) : this.buildGraphTab(ds)) : null;
-        }
-        return this.datasets[0] ? this.buildGraphTab(this.datasets[0]) : null;
-      },
+      createFallbackTab: (sourcePane) =>
+        resolveSplitFallbackTab(
+          sourcePane,
+          this.datasets,
+          (id) => this.getDatasetById(id),
+          () => this.createId('tab'),
+          () => this.createId('expr'),
+        ),
     });
     if (result === null) return null;
     this.recordUndoCheckpoint();
@@ -703,6 +688,13 @@ export class WorkspaceStore {
     return tab;
   }
 
+  openFormulaTab(paneId?: string, splitOrientation?: PaneOrientation): FormulaTab {
+    this.recordUndoCheckpoint();
+    const tab = this.buildFormulaTab();
+    this.insertTabIntoWorkspace(tab, paneId, splitOrientation);
+    return tab;
+  }
+
   selectTab(paneId: string, tabId: string): void {
     const pane = this.panes.find((entry) => entry.id === paneId);
     if (!pane || !pane.tabs.some((tab) => tab.id === tabId)) return;
@@ -712,22 +704,20 @@ export class WorkspaceStore {
   }
 
   renameTab(paneId: string, tabId: string, title: string): void {
-    const trimmed = title.trim();
-    if (trimmed.length === 0) return;
-
-    const existing = this.panes.find((pane) => pane.id === paneId)?.tabs.find((tab) => tab.id === tabId);
-    if (!existing || existing.title === trimmed) return;
-
+    const nextPanes = renameTabInPanes(this.panes, paneId, tabId, title);
+    if (nextPanes === null) return;
     this.recordUndoCheckpoint();
-    this.panes = this.panes.map((pane) =>
-      pane.id === paneId
-        ? { ...pane, tabs: pane.tabs.map((tab) => (tab.id === tabId ? { ...tab, title: trimmed } : tab)) }
-        : pane,
-    );
+    this.panes = nextPanes;
   }
 
   duplicateTab(paneId: string, tabId: string): EditorTab | null {
-    const result = duplicateTabInPanes(this.panes, paneId, tabId, () => this.createId('tab'));
+    const result = duplicateTabInPanes(
+      this.panes,
+      paneId,
+      tabId,
+      () => this.createId('tab'),
+      () => this.createId('expr'),
+    );
     if (result === null) return null;
     this.recordUndoCheckpoint();
     this.panes = result.panes;
@@ -924,17 +914,50 @@ export class WorkspaceStore {
   }
 
   updateGraphTab(paneId: string, tabId: string, patch: Partial<Omit<GraphTab, 'id' | 'kind'>>): void {
-    const target = this.panes.find((pane) => pane.id === paneId)?.tabs.find((tab) => tab.id === tabId);
-    if (!target || target.kind !== 'graph') return;
+    const nextPanes = updateGraphTabInPanes(this.panes, paneId, tabId, patch);
+    if (nextPanes === null) return;
     this.recordUndoCheckpoint();
-    this.panes = this.panes.map((pane) =>
-      pane.id === paneId
-        ? {
-            ...pane,
-            tabs: pane.tabs.map((tab) => (tab.id === tabId && tab.kind === 'graph' ? { ...tab, ...patch } : tab)),
-          }
-        : pane,
-    );
+    this.panes = nextPanes;
+  }
+
+  updateFormulaTab(paneId: string, tabId: string, patch: Partial<Omit<FormulaTab, 'id' | 'kind'>>): void {
+    const nextPanes = updateFormulaTabInPanes(this.panes, paneId, tabId, patch);
+    if (nextPanes === null) return;
+    this.recordUndoCheckpoint();
+    this.panes = nextPanes;
+  }
+
+  addFormulaExpression(
+    paneId: string,
+    tabId: string,
+    initial?: { expression?: string; label?: string },
+  ): FormulaExpression | null {
+    const colors = this.datasets.map((dataset) => dataset.color);
+    const result = addFormulaExpressionInPanes(this.panes, paneId, tabId, () => this.createId('expr'), initial, colors);
+    if (result === null) return null;
+    this.recordUndoCheckpoint();
+    this.panes = result.panes;
+    return result.added;
+  }
+
+  updateFormulaExpression(
+    paneId: string,
+    tabId: string,
+    exprId: string,
+    patch: Partial<Omit<FormulaExpression, 'id'>>,
+    recordHistory = false,
+  ): void {
+    const nextPanes = updateFormulaExpressionInPanes(this.panes, paneId, tabId, exprId, patch);
+    if (nextPanes === null) return;
+    if (recordHistory) this.recordUndoCheckpoint();
+    this.panes = nextPanes;
+  }
+
+  removeFormulaExpression(paneId: string, tabId: string, exprId: string): void {
+    const nextPanes = removeFormulaExpressionInPanes(this.panes, paneId, tabId, exprId);
+    if (nextPanes === null) return;
+    this.recordUndoCheckpoint();
+    this.panes = nextPanes;
   }
 
   toggleOverlayOnGraphTab(paneId: string, tabId: string, datasetId: string): void {
@@ -1014,62 +1037,31 @@ export class WorkspaceStore {
 
   hydrateFromEncodedShare(encoded: string): ShareDecodeResult {
     const decoded = decodeSharePayload(encoded);
-    if (decoded.datasets.length === 0) {
-      throw new Error('Shared payload contains no datasets.');
-    }
-
-    const expectedFrameCount = decoded.datasets[0].frameCount;
-    for (const parsed of decoded.datasets) {
-      if (parsed.frameCount !== expectedFrameCount) {
-        throw new Error(
-          `Shared payload has mismatched frame counts: expected ${expectedFrameCount}, got ${parsed.frameCount}.`,
-        );
-      }
-    }
-
-    const hydratedDatasets: WorkspaceDataset[] = decoded.datasets.map((parsed, index) =>
-      this.buildDataset(parsed, DEFAULT_OUTLIER_SIGMA, decoded.startFrameOffset, index),
-    );
-
-    const {
-      panes: hydratedPanes,
-      layoutTree: hydratedLayoutTree,
-      orientation: nextOrientation,
-    } = hydrateSharePanes({
-      decodedLayout: decoded.layout,
-      datasets: hydratedDatasets,
-      startFrameOffset: decoded.startFrameOffset,
+    const hydrated = hydrateEncodedShareState({
+      decoded,
+      buildDataset: (parsed, index, frameOffset) =>
+        this.buildDataset(parsed, DEFAULT_OUTLIER_SIGMA, frameOffset, index),
       createPaneId: () => this.createId('pane'),
       createSplitId: () => this.createId('split'),
       buildGraphTab: (dataset, extraIds, title, settings) => this.buildGraphTab(dataset, extraIds, title, settings),
       buildAnalyticsTab: (dataset, title) => this.buildAnalyticsTab(dataset, title),
+      buildFormulaTab: (title, expressions, invertY, colors) =>
+        this.buildFormulaTab(title, expressions, invertY, colors),
     });
 
-    this.colorCursor = hydratedDatasets.length;
-    this.startFrameOffset = decoded.startFrameOffset;
-    this.fps = decoded.fps ?? null;
-    this.datasets = hydratedDatasets;
-    this.paneOrientation = nextOrientation;
-    this.panes = hydratedPanes;
-    this.layoutTree = hydratedLayoutTree;
-    this.activePaneId = hydratedPanes[0]?.id ?? null;
-
-    const maxFrame = Math.max(expectedFrameCount - 1, 0);
-    if (decoded.windowStart !== null && decoded.windowEnd !== null) {
-      this.setGlobalWindow(decoded.windowStart, decoded.windowEnd);
-    } else {
-      this.windowStart = 0;
-      this.windowEnd = maxFrame;
-    }
-
-    this.highlightRanges = normalizeHighlightRanges(decoded.highlightRanges);
+    this.colorCursor = hydrated.datasets.length;
+    this.startFrameOffset = hydrated.startFrameOffset;
+    this.fps = hydrated.fps;
+    this.datasets = hydrated.datasets;
+    this.paneOrientation = hydrated.paneOrientation;
+    this.panes = hydrated.panes;
+    this.layoutTree = hydrated.layoutTree;
+    this.activePaneId = hydrated.activePaneId;
+    this.windowStart = hydrated.windowStart;
+    this.windowEnd = hydrated.windowEnd;
+    this.highlightRanges = hydrated.highlightRanges;
     this.rowHeights = {};
-    this.sharedBanner = {
-      precision: decoded.precision,
-      datasetCount: hydratedDatasets.length,
-      startFrameOffset: decoded.startFrameOffset,
-      frameCount: expectedFrameCount,
-    };
+    this.sharedBanner = hydrated.sharedBanner;
     this.bootError = null;
     this.clearHistory();
 
@@ -1105,57 +1097,15 @@ export class WorkspaceStore {
   }
 
   hydrateFromSessionSnapshot(snapshot: SavedSessionSnapshot): void {
-    this.applyRestoredSnapshot({
-      datasets: snapshot.datasets,
-      layoutTree: snapshot.layoutTree,
-      panes: snapshot.panes,
-      activePaneId: snapshot.activePaneId,
-      paneOrientation: snapshot.paneOrientation,
-      startFrameOffset: snapshot.startFrameOffset,
-      windowStart: snapshot.windowStart,
-      windowEnd: snapshot.windowEnd,
-      fps: snapshot.fps,
-      highlightRanges: [],
-      bannerPrecision: null,
-      fallbackLayout: null,
-      label: 'Saved session',
-    });
+    this.applyRestoredSnapshot(buildSessionRestoreSource(snapshot));
   }
 
   hydrateFromShareBundle(bundle: ParsedShareBundle): WorkspaceDataset[] {
-    this.applyRestoredSnapshot({
-      datasets: bundle.datasets,
-      layoutTree: bundle.layoutTree,
-      panes: bundle.panes,
-      activePaneId: bundle.activePaneId,
-      paneOrientation: bundle.paneOrientation,
-      startFrameOffset: bundle.startFrameOffset,
-      windowStart: bundle.windowStart,
-      windowEnd: bundle.windowEnd,
-      fps: bundle.fps,
-      highlightRanges: bundle.highlightRanges,
-      bannerPrecision: bundle.quality,
-      fallbackLayout: bundle.fallbackLayout,
-      label: 'Workspace bundle',
-    });
+    this.applyRestoredSnapshot(buildBundleRestoreSource(bundle));
     return this.datasets;
   }
 
-  private applyRestoredSnapshot(source: {
-    datasets: RestorableDatasetEntry[];
-    layoutTree: LayoutNode | null;
-    panes: EditorPaneState[];
-    activePaneId: string | null;
-    paneOrientation: PaneOrientation;
-    startFrameOffset: number;
-    windowStart: number;
-    windowEnd: number;
-    fps: number | null;
-    highlightRanges: HighlightRange[];
-    bannerPrecision: ShareBundleQuality | null;
-    fallbackLayout: ParsedShareBundle['fallbackLayout'];
-    label: string;
-  }): void {
+  private applyRestoredSnapshot(source: RestoredSnapshotSource): void {
     const restored = hydrateRestoredWorkspace({
       ...source,
       defaultOutlierSigma: DEFAULT_OUTLIER_SIGMA,
@@ -1163,6 +1113,8 @@ export class WorkspaceStore {
       createSplitId: () => this.createId('split'),
       buildGraphTab: (dataset, extraIds, title, settings) => this.buildGraphTab(dataset, extraIds, title, settings),
       buildAnalyticsTab: (dataset, title) => this.buildAnalyticsTab(dataset, title),
+      buildFormulaTab: (title, expressions, invertY, colors) =>
+        this.buildFormulaTab(title, expressions, invertY, colors),
     });
 
     this.nextId = Math.max(this.nextId, restored.maxIdSuffix + 1);

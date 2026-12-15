@@ -20,6 +20,8 @@ pub const MAX_BUNDLE_ENCODED_BYTES: usize = 4 * 1024 * 1024;
 pub const MAX_BUNDLE_DECOMPRESSED_BYTES: usize = 16 * 1024 * 1024;
 pub const MAX_BUNDLE_FRAMES: usize = 500_000;
 pub const MAX_BUNDLE_TOTAL_SAMPLES: usize = 2_000_000;
+pub const MAX_BUNDLE_FORMULA_EXPR_BYTES: usize = 4096;
+pub const MAX_BUNDLE_TOTAL_FORMULA_BYTES: usize = 65_536;
 pub const MAX_RAW_DEFLATE_INPUT_BYTES: usize = 32 * 1024 * 1024;
 pub const MAX_RAW_INFLATE_OUTPUT_BYTES: usize = 32 * 1024 * 1024;
 
@@ -30,6 +32,8 @@ const BUNDLE_LIMITS: CodecLimits = CodecLimits {
     max_total_samples: MAX_BUNDLE_TOTAL_SAMPLES,
     fragment_limit_bytes: None,
     encoded_limit_bytes: MAX_BUNDLE_ENCODED_BYTES,
+    max_formula_expr_bytes: MAX_BUNDLE_FORMULA_EXPR_BYTES,
+    max_total_formula_bytes: MAX_BUNDLE_TOTAL_FORMULA_BYTES,
 };
 
 /// Encodes datasets, view state, and layout into a Base64URL bundle payload without the 4 KB URL cap.
